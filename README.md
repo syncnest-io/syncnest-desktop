@@ -1,0 +1,48 @@
+# SyncNest Desktop
+
+SyncNest 是一个基于 Wails v3、Go 和 React 的桌面文件夹同步客户端。目前实现的是第一阶段的本地文件夹管理：
+
+- 使用系统原生目录选择器添加文件夹
+- 显示已添加文件夹的名称、路径和状态
+- 自动保存列表，重启应用后仍然保留
+- 避免重复添加同一路径
+- 按名称或路径搜索
+- 使用 Wails v3 内置更新器自动检查、下载、校验并安装更新
+
+远端服务器连接和文件同步尚未实现，界面会明确显示为“本地模式”。软件更新来自本仓库的 GitHub Releases，每 6 小时自动检查一次，也可以从侧边栏手动检查。
+
+## 开发
+
+需要 Go 1.26+、Node.js 20+ 和 Wails v3 CLI。
+
+```bash
+cd frontend
+npm install
+cd ..
+wails3 dev
+```
+
+## 验证
+
+```bash
+cd frontend && npm run build
+cd .. && go test ./...
+```
+
+添加的文件夹保存在系统用户配置目录下的 `SyncNest/folders.json`。
+
+## 发布更新
+
+构建时通过 `APP_VERSION` 设置版本号，版本号需要与 GitHub Release 标签一致：
+
+```bash
+wails3 build APP_VERSION=0.2.0
+```
+
+Release 标签可以使用 `v0.2.0` 或 `0.2.0`。上传的资产名必须同时包含平台和架构，例如：
+
+- `syncnest-darwin-arm64.zip`
+- `syncnest-windows-amd64.exe`
+- `syncnest-linux-amd64.tar.gz`
+
+同一个 Release 必须包含 `SHA256SUMS`，每行使用标准的 `sha256  filename` 格式。Wails 更新器会在替换程序前校验下载文件；macOS 资产应把签名后的 `.app` 打包到 zip 中。

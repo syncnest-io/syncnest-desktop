@@ -1,0 +1,476 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronRight,
+  Cloud,
+  File,
+  FileArchive,
+  FileCode2,
+  FileImage,
+  FileText,
+  Folder,
+  FolderOpen,
+  Grid2X2,
+  List,
+  Plus,
+  RefreshCw,
+  Search,
+} from 'lucide-react'
+import { FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
+import type {
+  DirectoryEntry,
+  Folder as SyncedFolder,
+  UpdateStatus,
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services/models'
+
+type ViewMode = 'list' | 'grid'
+
+function compactPath(path: string) {
+  const homeMatch = path.match(/^\/Users\/[^/]+/)
+  return homeMatch ? path.replace(homeMatch[0], '~') : path
+}
+
+function formatSize(size: number) {
+  if (size < 1024) return `${size} B`
+  if (size < 1024 ** 2) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`
+  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(size < 10 * 1024 ** 2 ? 1 : 0)} MB`
+  return `${(size / 1024 ** 3).toFixed(1)} GB`
+}
+
+function formatDate(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}
+
+function fileExtension(name: string) {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot + 1).toLocaleLowerCase() : ''
+}
+
+function fileKind(entry: DirectoryEntry) {
+  if (entry.isDirectory) return '文件夹'
+  const extension = fileExtension(entry.name)
+  return extension ? `${extension.toLocaleUpperCase()} 文件` : '文件'
+}
+
+function EntryIcon({ entry, size }: { entry: DirectoryEntry; size: number }) {
+  if (entry.isDirectory) return <Folder size={size} fill="currentColor" strokeWidth={1.6} />
+
+  const extension = fileExtension(entry.name)
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'heic'].includes(extension)) {
+    return <FileImage size={size} strokeWidth={1.55} />
+  }
+  if (['zip', 'rar', '7z', 'tar', 'gz'].includes(extension)) {
+    return <FileArchive size={size} strokeWidth={1.55} />
+  }
+  if (['go', 'ts', 'tsx', 'js', 'jsx', 'json', 'html', 'css', 'sh', 'py'].includes(extension)) {
+    return <FileCode2 size={size} strokeWidth={1.55} />
+  }
+  if (['md', 'txt', 'pdf', 'doc', 'docx', 'rtf'].includes(extension)) {
+    return <FileText size={size} strokeWidth={1.55} />
+  }
+  return <File size={size} strokeWidth={1.55} />
+}
+
+function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) {
+  if (!root) return []
+  const separator = root.path.includes('\\') ? '\\' : '/'
+  const cleanRoot = root.path.replace(/[\\/]+$/, '')
+  const cleanCurrent = currentPath.replace(/[\\/]+$/, '')
+  const crumbs = [{ name: root.name, path: root.path }]
+
+  if (cleanCurrent === cleanRoot || !cleanCurrent.startsWith(`${cleanRoot}${separator}`)) {
+    return crumbs
+  }
+
+  let nextPath = cleanRoot
+  const relativeSegments = cleanCurrent.slice(cleanRoot.length + 1).split(/[\\/]/).filter(Boolean)
+  for (const segment of relativeSegments) {
+    nextPath += `${separator}${segment}`
+    crumbs.push({ name: segment, path: nextPath })
+  }
+  return crumbs
+}
+
+function App() {
+  const [folders, setFolders] = useState<SyncedFolder[]>([])
+  const [selectedRoot, setSelectedRoot] = useState('')
+  const [currentPath, setCurrentPath] = useState('')
+  const [entries, setEntries] = useState<DirectoryEntry[]>([])
+  const [selectedEntryPath, setSelectedEntryPath] = useState('')
+  const [query, setQuery] = useState('')
+  const [viewMode, setViewMode] = useState<ViewMode>('list')
+  const [loading, setLoading] = useState(true)
+  const [browserLoading, setBrowserLoading] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [error, setError] = useState('')
+  const [browserError, setBrowserError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateError, setUpdateError] = useState('')
+
+  const loadFolders = async () => {
+    try {
+      setError('')
+      const result = (await FolderService.ListFolders()) ?? []
+      setFolders(result)
+      const selection = result.find((folder) => folder.path === selectedRoot) ?? result[0]
+      if (selection && selection.path !== selectedRoot) {
+        setSelectedRoot(selection.path)
+        setCurrentPath(selection.path)
+      }
+      if (!selection) {
+        setSelectedRoot('')
+        setCurrentPath('')
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '无法读取文件夹列表')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadFolders()
+    void UpdateService.GetStatus().then(setUpdateStatus).catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    if (!selectedRoot || !currentPath) {
+      setEntries([])
+      return
+    }
+
+    let cancelled = false
+    setBrowserLoading(true)
+    setBrowserError('')
+    setSelectedEntryPath('')
+    void FolderService.ListDirectory(selectedRoot, currentPath)
+      .then((listing) => {
+        if (!cancelled) setEntries(listing?.entries ?? [])
+      })
+      .catch((reason) => {
+        if (!cancelled) {
+          setEntries([])
+          setBrowserError(reason instanceof Error ? reason.message : '无法读取目录内容')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setBrowserLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedRoot, currentPath, reloadKey])
+
+  const checkForUpdates = async () => {
+    setCheckingUpdate(true)
+    setUpdateError('')
+    try {
+      await UpdateService.CheckForUpdates()
+      setUpdateStatus(await UpdateService.GetStatus())
+    } catch (reason) {
+      setUpdateError(reason instanceof Error ? reason.message : '检查更新失败')
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  const openRoot = (folder: SyncedFolder) => {
+    setSelectedRoot(folder.path)
+    setCurrentPath(folder.path)
+    setQuery('')
+  }
+
+  const addFolder = async () => {
+    setAdding(true)
+    setError('')
+    try {
+      const folder = await FolderService.AddFolder()
+      if (folder) {
+        setFolders((current) => [folder, ...current.filter((item) => item.path !== folder.path)])
+        openRoot(folder)
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '添加文件夹失败')
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const selectedFolder = folders.find((folder) => folder.path === selectedRoot)
+  const breadcrumbs = useMemo(
+    () => createBreadcrumbs(selectedFolder, currentPath),
+    [selectedFolder, currentPath],
+  )
+  const visibleEntries = useMemo(() => {
+    const keyword = query.trim().toLocaleLowerCase()
+    if (!keyword) return entries
+    return entries.filter((entry) => entry.name.toLocaleLowerCase().includes(keyword))
+  }, [entries, query])
+  const selectedEntry = entries.find((entry) => entry.path === selectedEntryPath)
+  const canGoUp = breadcrumbs.length > 1
+
+  const openEntry = (entry: DirectoryEntry) => {
+    if (entry.isDirectory) {
+      setCurrentPath(entry.path)
+      setQuery('')
+    }
+  }
+
+  const goUp = () => {
+    if (canGoUp) {
+      setCurrentPath(breadcrumbs[breadcrumbs.length - 2].path)
+      setQuery('')
+    }
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="window-drag-region" aria-hidden="true" />
+        <div className="brand-row">
+          <div className="brand-mark"><Cloud size={17} strokeWidth={2.4} /></div>
+          <span>SyncNest</span>
+        </div>
+
+        <div className="source-heading">
+          <span>文件夹</span>
+          <button
+            className="icon-button subtle"
+            type="button"
+            onClick={() => void addFolder()}
+            disabled={adding}
+            title="添加文件夹"
+            aria-label="添加文件夹"
+          >
+            {adding ? <RefreshCw className="spin" size={14} /> : <Plus size={15} />}
+          </button>
+        </div>
+
+        <nav className="source-list" aria-label="已添加的文件夹">
+          {folders.map((folder) => (
+            <button
+              className={`source-item${folder.path === selectedRoot ? ' active' : ''}`}
+              type="button"
+              key={folder.path}
+              onClick={() => openRoot(folder)}
+              title={folder.path}
+            >
+              <Folder size={17} fill="currentColor" strokeWidth={1.7} />
+              <span>{folder.name}</span>
+            </button>
+          ))}
+          {!loading && folders.length === 0 && <p className="source-empty">还没有文件夹</p>}
+        </nav>
+
+        <div className="sidebar-footer">
+          <button
+            className="update-button"
+            type="button"
+            onClick={() => void checkForUpdates()}
+            disabled={checkingUpdate}
+            title={updateError || '检查软件更新'}
+          >
+            <RefreshCw className={checkingUpdate ? 'spin' : ''} size={15} />
+            <div>
+              <strong>SyncNest {updateStatus ? `v${updateStatus.currentVersion}` : ''}</strong>
+              <span>{checkingUpdate ? '正在检查...' : updateError || '检查更新 · 自动开启'}</span>
+            </div>
+          </button>
+          <div className="connection-status">
+            <div className="connection-dot" />
+            <div>
+              <strong>本地模式</strong>
+              <span>远端服务尚未连接</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <main className="content">
+        <header className="browser-toolbar">
+          <button
+            className="icon-button"
+            type="button"
+            onClick={goUp}
+            disabled={!canGoUp}
+            title="返回上一级"
+            aria-label="返回上一级"
+          >
+            <ArrowLeft size={17} />
+          </button>
+
+          <div className="breadcrumb" aria-label="当前位置">
+            {breadcrumbs.map((crumb, index) => (
+              <span className="breadcrumb-part" key={crumb.path}>
+                {index > 0 && <ChevronRight size={14} />}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCurrentPath(crumb.path)
+                    setQuery('')
+                  }}
+                  title={crumb.path}
+                >
+                  {crumb.name}
+                </button>
+              </span>
+            ))}
+          </div>
+
+          {selectedFolder && (
+            <label className="search-field">
+              <Search size={15} />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索当前文件夹"
+                aria-label="搜索当前文件夹"
+              />
+            </label>
+          )}
+
+          <div className="view-switch" role="group" aria-label="显示方式">
+            <button
+              className={viewMode === 'list' ? 'active' : ''}
+              type="button"
+              onClick={() => setViewMode('list')}
+              title="列表视图"
+              aria-label="列表视图"
+              aria-pressed={viewMode === 'list'}
+            >
+              <List size={16} />
+            </button>
+            <button
+              className={viewMode === 'grid' ? 'active' : ''}
+              type="button"
+              onClick={() => setViewMode('grid')}
+              title="图标视图"
+              aria-label="图标视图"
+              aria-pressed={viewMode === 'grid'}
+            >
+              <Grid2X2 size={15} />
+            </button>
+          </div>
+        </header>
+
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>{error}</span>
+            <button type="button" onClick={() => void loadFolders()}>重试</button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="loading-state"><RefreshCw className="spin" size={20} /> 正在读取...</div>
+        ) : folders.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-folder"><Folder size={52} strokeWidth={1.35} /></div>
+            <h1>添加第一个文件夹</h1>
+            <p>添加后，文件夹会固定在左侧，目录内容显示在这里。</p>
+            <button className="primary-button" type="button" onClick={() => void addFolder()} disabled={adding}>
+              {adding ? <RefreshCw className="spin" size={16} /> : <Plus size={16} />}
+              添加文件夹
+            </button>
+          </div>
+        ) : (
+          <section className="file-browser" aria-label="目录内容">
+            <div className="directory-heading">
+              <div>
+                <h1>{breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name}</h1>
+                <p title={currentPath}>{compactPath(currentPath)}</p>
+              </div>
+              <span>{entries.length} 个项目</span>
+            </div>
+
+            {browserError ? (
+              <div className="browser-message error-message">
+                <FolderOpen size={28} />
+                <span>{browserError}</span>
+                <button type="button" onClick={() => setReloadKey((key) => key + 1)}>重新读取</button>
+              </div>
+            ) : browserLoading ? (
+              <div className="loading-state"><RefreshCw className="spin" size={20} /> 正在读取目录...</div>
+            ) : visibleEntries.length === 0 ? (
+              <div className="browser-message">
+                <FolderOpen size={32} />
+                <span>{query ? `没有匹配“${query}”的项目` : '这个文件夹是空的'}</span>
+              </div>
+            ) : viewMode === 'list' ? (
+              <div className="file-table">
+                <div className="file-table-header" role="row">
+                  <span>名称</span>
+                  <span>种类</span>
+                  <span>大小</span>
+                  <span>修改日期</span>
+                </div>
+                <div className="file-table-body">
+                  {visibleEntries.map((entry) => (
+                    <button
+                      className={`file-row${entry.path === selectedEntryPath ? ' selected' : ''}`}
+                      type="button"
+                      role="row"
+                      key={entry.path}
+                      onClick={() => setSelectedEntryPath(entry.path)}
+                      onDoubleClick={() => openEntry(entry)}
+                      title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
+                    >
+                      <span className={`entry-name ${entry.isDirectory ? 'directory' : ''}`}>
+                        <EntryIcon entry={entry} size={21} />
+                        <span>{entry.name}</span>
+                      </span>
+                      <span>{fileKind(entry)}</span>
+                      <span>{entry.isDirectory ? '—' : formatSize(entry.size)}</span>
+                      <span>{formatDate(entry.modifiedAt)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="file-grid">
+                {visibleEntries.map((entry) => (
+                  <button
+                    className={`file-tile${entry.path === selectedEntryPath ? ' selected' : ''}`}
+                    type="button"
+                    key={entry.path}
+                    onClick={() => setSelectedEntryPath(entry.path)}
+                    onDoubleClick={() => openEntry(entry)}
+                    title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
+                  >
+                    <span className={`tile-icon ${entry.isDirectory ? 'directory' : ''}`}>
+                      <EntryIcon entry={entry} size={44} />
+                    </span>
+                    <span className="tile-name">{entry.name}</span>
+                    <span className="tile-kind">{fileKind(entry)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <footer className="status-bar">
+              <span>{visibleEntries.length} 个项目{query ? `（共 ${entries.length} 个）` : ''}</span>
+              {selectedEntry && (
+                <span className="selection-info">
+                  <CheckCircle2 size={13} />
+                  {selectedEntry.name}{selectedEntry.isDirectory ? '' : ` · ${formatSize(selectedEntry.size)}`}
+                </span>
+              )}
+            </footer>
+          </section>
+        )}
+      </main>
+    </div>
+  )
+}
+
+export default App
