@@ -100,6 +100,85 @@ func TestAddFolderRejectsFile(t *testing.T) {
 	}
 }
 
+func TestRemoveFolderDeletesRecordAndIndexButPreservesFiles(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	filePath := filepath.Join(folderPath, "notes.txt")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if err := service.RemoveFolder(folderPath); err != nil {
+		t.Fatalf("remove folder: %v", err)
+	}
+
+	folders, err := service.ListFolders()
+	if err != nil {
+		t.Fatalf("list folders: %v", err)
+	}
+	if len(folders) != 0 {
+		t.Fatalf("got %d folders after removal, want 0", len(folders))
+	}
+	var indexedEntries int
+	if err := service.store.db.QueryRow(`SELECT COUNT(*) FROM file_entries`).Scan(&indexedEntries); err != nil {
+		t.Fatal(err)
+	}
+	if indexedEntries != 0 {
+		t.Fatalf("got %d indexed entries after removal, want 0", indexedEntries)
+	}
+	if _, err := os.Stat(filePath); err != nil {
+		t.Fatalf("source file was removed: %v", err)
+	}
+}
+
+func TestRemoveFolderRejectsUnknownPath(t *testing.T) {
+	service := newTestFolderService(t, t.TempDir())
+	if err := service.RemoveFolder(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("expected an unknown folder to be rejected")
+	}
+}
+
+func TestRemoveFolderStopsWatchingDirectory(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Watched")
+	if err := os.MkdirAll(filepath.Join(folderPath, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	watcher, err := newFolderWatcher(service)
+	if err != nil {
+		t.Fatalf("start folder watcher: %v", err)
+	}
+	service.watcher = watcher
+	t.Cleanup(watcher.close)
+
+	if err := service.RemoveFolder(folderPath); err != nil {
+		t.Fatalf("remove folder: %v", err)
+	}
+	watcher.mu.Lock()
+	rootCount := len(watcher.roots)
+	watcher.mu.Unlock()
+	if rootCount != 0 {
+		t.Fatalf("watcher has %d roots after removal, want 0", rootCount)
+	}
+	for _, watchedPath := range watcher.watcher.WatchList() {
+		if pathWithinRoot(folderPath, watchedPath) {
+			t.Fatalf("removed folder is still watched: %s", watchedPath)
+		}
+	}
+}
+
 func TestListDirectoryReturnsFoldersFirst(t *testing.T) {
 	tempDir := t.TempDir()
 	rootPath := filepath.Join(tempDir, "Workspace")

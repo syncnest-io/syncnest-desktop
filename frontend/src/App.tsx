@@ -19,6 +19,8 @@ import {
   Rows3,
   Search,
   Settings,
+  Trash2,
+  X,
 } from 'lucide-react'
 import { FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
 import type {
@@ -134,6 +136,9 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [browserLoading, setBrowserLoading] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [folderPendingRemoval, setFolderPendingRemoval] = useState<SyncedFolder | null>(null)
+  const [removing, setRemoving] = useState(false)
+  const [removeError, setRemoveError] = useState('')
   const [error, setError] = useState('')
   const [browserError, setBrowserError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
@@ -178,6 +183,15 @@ function App() {
   useEffect(() => {
     window.localStorage.setItem(preferences.compactList, String(compactList))
   }, [compactList])
+
+  useEffect(() => {
+    if (!folderPendingRemoval) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !removing) setFolderPendingRemoval(null)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [folderPendingRemoval, removing])
 
   useEffect(() => {
     if (!selectedRoot || !currentPath) {
@@ -244,6 +258,34 @@ function App() {
     }
   }
 
+  const requestFolderRemoval = (folder: SyncedFolder) => {
+    setRemoveError('')
+    setFolderPendingRemoval(folder)
+  }
+
+  const removeFolder = async () => {
+    if (!folderPendingRemoval) return
+    setRemoving(true)
+    setRemoveError('')
+    try {
+      await FolderService.RemoveFolder(folderPendingRemoval.path)
+      const remaining = folders.filter((folder) => folder.path !== folderPendingRemoval.path)
+      setFolders(remaining)
+      if (selectedRoot === folderPendingRemoval.path) {
+        const nextFolder = remaining[0]
+        setSelectedRoot(nextFolder?.path ?? '')
+        setCurrentPath(nextFolder?.path ?? '')
+        setEntries([])
+        setQuery('')
+      }
+      setFolderPendingRemoval(null)
+    } catch (reason) {
+      setRemoveError(reason instanceof Error ? reason.message : '移除文件夹失败')
+    } finally {
+      setRemoving(false)
+    }
+  }
+
   const selectedFolder = folders.find((folder) => folder.path === selectedRoot)
   const breadcrumbs = useMemo(
     () => createBreadcrumbs(selectedFolder, currentPath),
@@ -299,16 +341,26 @@ function App() {
 
         <nav className="source-list" aria-label="已添加的文件夹">
           {folders.map((folder) => (
-            <button
-              className={`source-item${appView === 'browser' && folder.path === selectedRoot ? ' active' : ''}`}
-              type="button"
-              key={folder.path}
-              onClick={() => openRoot(folder)}
-              title={folder.path}
-            >
-              <Folder size={17} fill="currentColor" strokeWidth={1.7} />
-              <span>{folder.name}</span>
-            </button>
+            <div className="source-row" key={folder.path}>
+              <button
+                className={`source-item${appView === 'browser' && folder.path === selectedRoot ? ' active' : ''}`}
+                type="button"
+                onClick={() => openRoot(folder)}
+                title={folder.path}
+              >
+                <Folder size={17} fill="currentColor" strokeWidth={1.7} />
+                <span>{folder.name}</span>
+              </button>
+              <button
+                className="source-remove"
+                type="button"
+                onClick={() => requestFolderRemoval(folder)}
+                title={`移除 ${folder.name}`}
+                aria-label={`移除 ${folder.name}`}
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
           ))}
           {!loading && folders.length === 0 && <p className="source-empty">还没有文件夹</p>}
         </nav>
@@ -630,6 +682,64 @@ function App() {
           </>
         )}
       </main>
+
+      {folderPendingRemoval && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={() => {
+            if (!removing) setFolderPendingRemoval(null)
+          }}
+        >
+          <section
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="remove-folder-title"
+            aria-describedby="remove-folder-description"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setFolderPendingRemoval(null)}
+              disabled={removing}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className="dialog-icon"><Trash2 size={20} /></div>
+            <div className="dialog-copy">
+              <h2 id="remove-folder-title">移除“{folderPendingRemoval.name}”？</h2>
+              <p id="remove-folder-description">
+                将从 SyncNest 中移除该目录及其索引，不会删除磁盘上的文件。
+              </p>
+              <span title={folderPendingRemoval.path}>{compactPath(folderPendingRemoval.path)}</span>
+            </div>
+            {removeError && <p className="dialog-error" role="alert">{removeError}</p>}
+            <div className="dialog-actions">
+              <button
+                className="dialog-button"
+                type="button"
+                onClick={() => setFolderPendingRemoval(null)}
+                disabled={removing}
+              >
+                取消
+              </button>
+              <button
+                className="dialog-button danger"
+                type="button"
+                onClick={() => void removeFolder()}
+                disabled={removing}
+                autoFocus
+              >
+                {removing ? <RefreshCw className="spin" size={14} /> : <Trash2 size={14} />}
+                {removing ? '正在移除' : '移除目录'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   )
 }

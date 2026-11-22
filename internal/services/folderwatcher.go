@@ -98,6 +98,38 @@ func (w *folderWatcher) addDirectoryTree(rootPath string) error {
 	})
 }
 
+func (w *folderWatcher) removeRoot(folderID int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	root, exists := w.roots[folderID]
+	if !exists {
+		return
+	}
+	delete(w.roots, folderID)
+	w.generation[folderID]++
+	if timer := w.timers[folderID]; timer != nil {
+		timer.Stop()
+		delete(w.timers, folderID)
+	}
+
+	for _, watchedPath := range w.watcher.WatchList() {
+		if !pathWithinRoot(root.path, watchedPath) || watchedByAnyRoot(w.roots, watchedPath) {
+			continue
+		}
+		_ = w.watcher.Remove(watchedPath)
+	}
+}
+
+func watchedByAnyRoot(roots map[int64]watchedRoot, path string) bool {
+	for _, root := range roots {
+		if pathWithinRoot(root.path, path) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *folderWatcher) run() {
 	defer w.wait.Done()
 	for {

@@ -112,6 +112,31 @@ func (s *FolderService) ListFolders() ([]Folder, error) {
 	return s.store.listFolders()
 }
 
+// RemoveFolder removes a registered folder and its index without deleting files from disk.
+func (s *FolderService) RemoveFolder(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	_, folderID, err := s.store.findFolder(filepath.Clean(absolutePath))
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.store.deleteFolder(folderID); err != nil {
+		return err
+	}
+	if s.watcher != nil {
+		s.watcher.removeRoot(folderID)
+	}
+	return nil
+}
+
 // ListDirectory returns the direct children of path. Both rootPath and path
 // must remain inside a folder that the user previously registered.
 func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing, error) {

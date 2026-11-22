@@ -31,3 +31,10 @@ export function ListDirectory(rootPath: string, path: string): $CancellablePromi
 export function ListFolders(): $CancellablePromise<$models.Folder[] | null> {
     return $Call.ByID(1809643676);
 }
+
+/**
+ * RemoveFolder removes a registered folder and its index without deleting files from disk.
+ */
+export function RemoveFolder(path: string): $CancellablePromise<void> {
+    return $Call.ByID(1754619987, path);
+}

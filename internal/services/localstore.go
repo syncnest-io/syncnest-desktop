@@ -213,7 +213,7 @@ func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
 
 func (s *folderStore) deleteFolder(id int64) error {
 	if _, err := s.db.Exec(`DELETE FROM folders WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("回滚文件夹记录: %w", err)
+		return fmt.Errorf("删除文件夹记录: %w", err)
 	}
 	return nil
 }
