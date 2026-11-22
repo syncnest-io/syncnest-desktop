@@ -30,7 +30,9 @@ cd frontend && npm run build
 cd .. && go test ./...
 ```
 
-本地索引保存在系统用户配置目录下的 `SyncNest/syncnest.db`。首次启动会自动导入旧版
+生产环境的本地索引保存在系统用户配置目录下的 `SyncNest/syncnest.db`。通过 `task dev`
+启动时，调试数据保存在仓库内的 `testdata/dev/syncnest.db`，可使用 `task dev:reset` 清空。
+也可以通过 `SYNCNEST_DATA_DIR` 自定义数据目录。首次启动会自动导入同一目录内的旧版
 `folders.json`，原文件会保留作为迁移备份。
 
 ## 发布更新

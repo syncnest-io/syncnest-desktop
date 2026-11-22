@@ -42,18 +42,35 @@ type FolderService struct {
 	mu      sync.Mutex
 }
 
+const dataDirectoryEnv = "SYNCNEST_DATA_DIR"
+
 func NewFolderService(app *application.App) (*FolderService, error) {
-	configDir, err := os.UserConfigDir()
+	dataDir, err := appDataDirectory()
 	if err != nil {
-		configDir = "."
+		return nil, err
 	}
 
-	appConfigDir := filepath.Join(configDir, "SyncNest")
 	return newFolderService(
 		app,
-		filepath.Join(appConfigDir, "syncnest.db"),
-		filepath.Join(appConfigDir, "folders.json"),
+		filepath.Join(dataDir, "syncnest.db"),
+		filepath.Join(dataDir, "folders.json"),
 	)
+}
+
+func appDataDirectory() (string, error) {
+	if override := strings.TrimSpace(os.Getenv(dataDirectoryEnv)); override != "" {
+		absolutePath, err := filepath.Abs(override)
+		if err != nil {
+			return "", fmt.Errorf("解析数据目录: %w", err)
+		}
+		return filepath.Clean(absolutePath), nil
+	}
+
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("读取用户配置目录: %w", err)
+	}
+	return filepath.Join(configDir, "SyncNest"), nil
 }
 
 func newFolderService(app *application.App, databasePath, legacyConfigPath string) (*FolderService, error) {

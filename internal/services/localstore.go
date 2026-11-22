@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 var scanSequence atomic.Uint64
 
@@ -51,10 +51,18 @@ func openFolderStore(databasePath string) (*folderStore, error) {
 }
 
 func (s *folderStore) initialize() error {
-	statements := []string{
+	pragmas := []string{
 		`PRAGMA journal_mode = WAL`,
 		`PRAGMA foreign_keys = ON`,
 		`PRAGMA busy_timeout = 5000`,
+	}
+	for _, statement := range pragmas {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("配置本地数据库: %w", err)
+		}
+	}
+
+	statements := []string{
 		`CREATE TABLE IF NOT EXISTS app_metadata (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -83,14 +91,70 @@ func (s *folderStore) initialize() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS file_entries_parent_idx
 			ON file_entries(folder_id, parent_path)`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion),
 	}
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("初始化本地数据库: %w", err)
 		}
 	}
+	return s.migrateSchema()
+}
+
+func (s *folderStore) migrateSchema() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始数据库迁移: %w", err)
+	}
+	defer tx.Rollback()
+
+	var version int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("读取数据库版本: %w", err)
+	}
+	if version > schemaVersion {
+		return fmt.Errorf("数据库版本 %d 高于当前支持的版本 %d", version, schemaVersion)
+	}
+
+	hasDeletedAt, err := tableHasColumn(tx, "file_entries", "deleted_at")
+	if err != nil {
+		return err
+	}
+	if !hasDeletedAt {
+		if _, err := tx.Exec(`ALTER TABLE file_entries ADD COLUMN deleted_at TEXT`); err != nil {
+			return fmt.Errorf("迁移文件删除状态: %w", err)
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		return fmt.Errorf("更新数据库版本: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交数据库迁移: %w", err)
+	}
 	return nil
+}
+
+func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false, fmt.Errorf("读取数据表结构: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&id, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, fmt.Errorf("读取数据表结构: %w", err)
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("读取数据表结构: %w", err)
+	}
+	return false, nil
 }
 
 func (s *folderStore) listFolders() ([]Folder, error) {

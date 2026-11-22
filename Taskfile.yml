@@ -37,8 +37,15 @@ tasks:
 
   dev:
     summary: Runs the application in development mode
+    env:
+      SYNCNEST_DATA_DIR: "{{.ROOT_DIR}}/testdata/dev"
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  dev:reset:
+    summary: Removes the local development database and indexes
+    cmds:
+      - rm -rf "{{.ROOT_DIR}}/testdata/dev"
 
   install:msix:tools:
     summary: Installs tools required for Windows MSIX packaging

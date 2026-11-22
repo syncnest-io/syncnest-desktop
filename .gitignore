@@ -36,3 +36,4 @@ go.work.sum
 bin
 frontend/dist
 frontend/node_modules
+/testdata/
