@@ -1,10 +1,30 @@
 package services
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func newTestFolderService(t *testing.T, tempDir string) *FolderService {
+	t.Helper()
+	service, err := newFolderService(
+		nil,
+		filepath.Join(tempDir, "syncnest.db"),
+		filepath.Join(tempDir, "folders.json"),
+	)
+	if err != nil {
+		t.Fatalf("create folder service: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := service.store.db.Close(); err != nil {
+			t.Errorf("close database: %v", err)
+		}
+	})
+	return service
+}
 
 func TestAddFolderPersistsAndDeduplicates(t *testing.T) {
 	tempDir := t.TempDir()
@@ -13,7 +33,7 @@ func TestAddFolderPersistsAndDeduplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	service := &FolderService{configPath: filepath.Join(tempDir, "config", "folders.json")}
+	service := newTestFolderService(t, tempDir)
 	first, err := service.addFolder(folderPath)
 	if err != nil {
 		t.Fatalf("add folder: %v", err)
@@ -45,7 +65,7 @@ func TestAddFolderRejectsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	service := &FolderService{configPath: filepath.Join(tempDir, "folders.json")}
+	service := newTestFolderService(t, tempDir)
 	if _, err := service.addFolder(filePath); err == nil {
 		t.Fatal("expected a file path to be rejected")
 	}
@@ -64,7 +84,7 @@ func TestListDirectoryReturnsFoldersFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	service := &FolderService{configPath: filepath.Join(tempDir, "folders.json")}
+	service := newTestFolderService(t, tempDir)
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
@@ -94,11 +114,263 @@ func TestListDirectoryRejectsPathOutsideRegisteredRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	service := &FolderService{configPath: filepath.Join(tempDir, "folders.json")}
+	service := newTestFolderService(t, tempDir)
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
 	if _, err := service.ListDirectory(rootPath, outsidePath); err == nil {
 		t.Fatal("expected a path outside the registered root to be rejected")
 	}
+}
+
+func TestAddFolderIndexesContents(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.MkdirAll(filepath.Join(rootPath, "Sources"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, "README.md"), []byte("syncnest"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, "Sources", "main.go"), []byte("package main"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	rows, err := service.store.db.Query(`
+		SELECT relative_path, entry_type, size, sync_status
+		FROM file_entries
+		ORDER BY relative_path
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+
+	type indexedFile struct {
+		entryType string
+		size      int64
+		status    string
+	}
+	indexed := make(map[string]indexedFile)
+	for rows.Next() {
+		var path string
+		var file indexedFile
+		if err := rows.Scan(&path, &file.entryType, &file.size, &file.status); err != nil {
+			t.Fatal(err)
+		}
+		indexed[path] = file
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(indexed) != 3 {
+		t.Fatalf("indexed %d entries, want 3", len(indexed))
+	}
+	if got := indexed["README.md"]; got.entryType != "file" || got.size != 8 || got.status != "pending" {
+		t.Fatalf("README.md index = %#v", got)
+	}
+	if got := indexed["Sources"]; got.entryType != "directory" || got.size != 0 {
+		t.Fatalf("Sources index = %#v", got)
+	}
+	if got := indexed["Sources/main.go"]; got.entryType != "file" || got.size != 12 {
+		t.Fatalf("Sources/main.go index = %#v", got)
+	}
+}
+
+func TestListDirectoryRefreshesIndex(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	oldDirectory := filepath.Join(rootPath, "Old")
+	if err := os.MkdirAll(oldDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDirectory, "nested.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	filePath := filepath.Join(rootPath, "new.txt")
+	if err := os.WriteFile(filePath, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("refresh directory: %v", err)
+	}
+
+	var count int
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'new.txt' AND deleted_at IS NULL`,
+	).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("new file index count = %d, want 1", count)
+	}
+
+	if err := os.Remove(filePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("refresh directory after removal: %v", err)
+	}
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'new.txt' AND deleted_at IS NULL`,
+	).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("removed file index count = %d, want 0", count)
+	}
+	var status string
+	var deletedAt string
+	if err := service.store.db.QueryRow(
+		`SELECT sync_status, deleted_at FROM file_entries WHERE relative_path = 'new.txt'`,
+	).Scan(&status, &deletedAt); err != nil {
+		t.Fatal(err)
+	}
+	if status != "deleted" || deletedAt == "" {
+		t.Fatalf("removed file state = %q, deleted_at = %q", status, deletedAt)
+	}
+
+	if err := os.RemoveAll(oldDirectory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("refresh directory after removing subtree: %v", err)
+	}
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries
+		 WHERE (relative_path = 'Old' OR relative_path LIKE 'Old/%')
+		   AND sync_status = 'deleted' AND deleted_at IS NOT NULL`,
+	).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("deleted subtree count = %d, want 2", count)
+	}
+}
+
+func TestFoldersJSONMigratesToSQLite(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, "legacy.txt"), []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	folders := []Folder{{
+		Name:    "Workspace",
+		Path:    rootPath,
+		AddedAt: "2026-11-22T10:00:00Z",
+	}}
+	data, err := json.Marshal(folders)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tempDir, "folders.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	got, err := service.ListFolders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != rootPath {
+		t.Fatalf("migrated folders = %#v", got)
+	}
+
+	var count int
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'legacy.txt'`,
+	).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("legacy file index count = %d, want 1", count)
+	}
+}
+
+func TestFolderWatcherTracksFileChanges(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	watcher, err := newFolderWatcher(service)
+	if err != nil {
+		t.Fatalf("start watcher: %v", err)
+	}
+	service.watcher = watcher
+	t.Cleanup(watcher.close)
+
+	filePath := filepath.Join(rootPath, "watched.txt")
+	if err := os.WriteFile(filePath, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForIndex(t, func() bool {
+		var count int
+		err := service.store.db.QueryRow(
+			`SELECT COUNT(*) FROM file_entries
+			 WHERE relative_path = 'watched.txt' AND deleted_at IS NULL`,
+		).Scan(&count)
+		return err == nil && count == 1
+	})
+
+	if _, err := service.store.db.Exec(
+		`UPDATE file_entries SET sync_status = 'synced' WHERE relative_path = 'watched.txt'`,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("second version"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForIndex(t, func() bool {
+		var status string
+		var size int64
+		err := service.store.db.QueryRow(
+			`SELECT sync_status, size FROM file_entries WHERE relative_path = 'watched.txt'`,
+		).Scan(&status, &size)
+		return err == nil && status == "pending" && size == 14
+	})
+
+	if err := os.Remove(filePath); err != nil {
+		t.Fatal(err)
+	}
+	waitForIndex(t, func() bool {
+		var status string
+		var deletedAt string
+		err := service.store.db.QueryRow(
+			`SELECT sync_status, deleted_at FROM file_entries WHERE relative_path = 'watched.txt'`,
+		).Scan(&status, &deletedAt)
+		return err == nil && status == "deleted" && deletedAt != ""
+	})
+}
+
+func waitForIndex(t *testing.T, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for file index update")
 }

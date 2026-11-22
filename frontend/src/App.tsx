@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Cloud,
+  Eye,
   File,
   FileArchive,
   FileCode2,
@@ -15,7 +16,9 @@ import {
   List,
   Plus,
   RefreshCw,
+  Rows3,
   Search,
+  Settings,
 } from 'lucide-react'
 import { FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
 import type {
@@ -25,6 +28,18 @@ import type {
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services/models'
 
 type ViewMode = 'list' | 'grid'
+type AppView = 'browser' | 'settings'
+
+const preferences = {
+  viewMode: 'syncnest.viewMode',
+  showHiddenFiles: 'syncnest.showHiddenFiles',
+  compactList: 'syncnest.compactList',
+} as const
+
+function storedBoolean(key: string, fallback: boolean) {
+  const value = window.localStorage.getItem(key)
+  return value === null ? fallback : value === 'true'
+}
 
 function compactPath(path: string) {
   const homeMatch = path.match(/^\/Users\/[^/]+/)
@@ -100,13 +115,22 @@ function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) 
 }
 
 function App() {
+  const [appView, setAppView] = useState<AppView>('browser')
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
   const [currentPath, setCurrentPath] = useState('')
   const [entries, setEntries] = useState<DirectoryEntry[]>([])
   const [selectedEntryPath, setSelectedEntryPath] = useState('')
   const [query, setQuery] = useState('')
-  const [viewMode, setViewMode] = useState<ViewMode>('list')
+  const [viewMode, setViewMode] = useState<ViewMode>(() => (
+    window.localStorage.getItem(preferences.viewMode) === 'grid' ? 'grid' : 'list'
+  ))
+  const [showHiddenFiles, setShowHiddenFiles] = useState(() => (
+    storedBoolean(preferences.showHiddenFiles, false)
+  ))
+  const [compactList, setCompactList] = useState(() => (
+    storedBoolean(preferences.compactList, false)
+  ))
   const [loading, setLoading] = useState(true)
   const [browserLoading, setBrowserLoading] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -142,6 +166,18 @@ function App() {
     void loadFolders()
     void UpdateService.GetStatus().then(setUpdateStatus).catch(() => undefined)
   }, [])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.viewMode, viewMode)
+  }, [viewMode])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.showHiddenFiles, String(showHiddenFiles))
+  }, [showHiddenFiles])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.compactList, String(compactList))
+  }, [compactList])
 
   useEffect(() => {
     if (!selectedRoot || !currentPath) {
@@ -186,6 +222,7 @@ function App() {
   }
 
   const openRoot = (folder: SyncedFolder) => {
+    setAppView('browser')
     setSelectedRoot(folder.path)
     setCurrentPath(folder.path)
     setQuery('')
@@ -214,10 +251,13 @@ function App() {
   )
   const visibleEntries = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase()
-    if (!keyword) return entries
-    return entries.filter((entry) => entry.name.toLocaleLowerCase().includes(keyword))
-  }, [entries, query])
-  const selectedEntry = entries.find((entry) => entry.path === selectedEntryPath)
+    return entries.filter((entry) => {
+      if (!showHiddenFiles && entry.name.startsWith('.')) return false
+      return !keyword || entry.name.toLocaleLowerCase().includes(keyword)
+    })
+  }, [entries, query, showHiddenFiles])
+  const selectedEntry = visibleEntries.find((entry) => entry.path === selectedEntryPath)
+  const hasFilteredEntries = visibleEntries.length !== entries.length
   const canGoUp = breadcrumbs.length > 1
 
   const openEntry = (entry: DirectoryEntry) => {
@@ -260,7 +300,7 @@ function App() {
         <nav className="source-list" aria-label="已添加的文件夹">
           {folders.map((folder) => (
             <button
-              className={`source-item${folder.path === selectedRoot ? ' active' : ''}`}
+              className={`source-item${appView === 'browser' && folder.path === selectedRoot ? ' active' : ''}`}
               type="button"
               key={folder.path}
               onClick={() => openRoot(folder)}
@@ -274,19 +314,6 @@ function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <button
-            className="update-button"
-            type="button"
-            onClick={() => void checkForUpdates()}
-            disabled={checkingUpdate}
-            title={updateError || '检查软件更新'}
-          >
-            <RefreshCw className={checkingUpdate ? 'spin' : ''} size={15} />
-            <div>
-              <strong>SyncNest {updateStatus ? `v${updateStatus.currentVersion}` : ''}</strong>
-              <span>{checkingUpdate ? '正在检查...' : updateError || '检查更新 · 自动开启'}</span>
-            </div>
-          </button>
           <div className="connection-status">
             <div className="connection-dot" />
             <div>
@@ -294,10 +321,142 @@ function App() {
               <span>远端服务尚未连接</span>
             </div>
           </div>
+          <button
+            className={`settings-menu-item${appView === 'settings' ? ' active' : ''}`}
+            type="button"
+            onClick={() => setAppView('settings')}
+            aria-current={appView === 'settings' ? 'page' : undefined}
+          >
+            <Settings size={17} />
+            <span>设置</span>
+            <ChevronRight size={14} />
+          </button>
         </div>
       </aside>
 
       <main className="content">
+        {appView === 'settings' ? (
+          <section className="settings-page" aria-labelledby="settings-title">
+            <header className="settings-toolbar">
+              <h1 id="settings-title">设置</h1>
+            </header>
+
+            <div className="settings-scroll">
+              <div className="settings-content">
+                <section className="settings-section" aria-labelledby="browser-settings-title">
+                  <div className="settings-section-heading">
+                    <h2 id="browser-settings-title">浏览</h2>
+                    <p>调整文件在 SyncNest 中的显示方式。</p>
+                  </div>
+
+                  <div className="settings-group">
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <List size={17} />
+                        <div>
+                          <strong>文件显示方式</strong>
+                          <span>打开文件夹时使用的默认布局</span>
+                        </div>
+                      </div>
+                      <div className="preference-segment" role="group" aria-label="文件显示方式">
+                        <button
+                          className={viewMode === 'list' ? 'active' : ''}
+                          type="button"
+                          onClick={() => setViewMode('list')}
+                          aria-pressed={viewMode === 'list'}
+                        >
+                          <List size={14} />
+                          列表
+                        </button>
+                        <button
+                          className={viewMode === 'grid' ? 'active' : ''}
+                          type="button"
+                          onClick={() => setViewMode('grid')}
+                          aria-pressed={viewMode === 'grid'}
+                        >
+                          <Grid2X2 size={14} />
+                          图标
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <Eye size={17} />
+                        <div>
+                          <strong>显示隐藏文件</strong>
+                          <span>显示名称以“.”开头的文件和文件夹</span>
+                        </div>
+                      </div>
+                      <button
+                        className={`toggle${showHiddenFiles ? ' active' : ''}`}
+                        type="button"
+                        role="switch"
+                        aria-checked={showHiddenFiles}
+                        aria-label="显示隐藏文件"
+                        onClick={() => setShowHiddenFiles((value) => !value)}
+                      >
+                        <span />
+                      </button>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <Rows3 size={17} />
+                        <div>
+                          <strong>紧凑列表</strong>
+                          <span>减小列表行距，在屏幕中显示更多项目</span>
+                        </div>
+                      </div>
+                      <button
+                        className={`toggle${compactList ? ' active' : ''}`}
+                        type="button"
+                        role="switch"
+                        aria-checked={compactList}
+                        aria-label="紧凑列表"
+                        onClick={() => setCompactList((value) => !value)}
+                      >
+                        <span />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="settings-section" aria-labelledby="update-settings-title">
+                  <div className="settings-section-heading">
+                    <h2 id="update-settings-title">软件更新</h2>
+                    <p>获取功能改进和安全更新。</p>
+                  </div>
+
+                  <div className="update-panel">
+                    <div className="update-app-mark"><Cloud size={22} strokeWidth={2.3} /></div>
+                    <div className="update-details">
+                      <div className="update-title-line">
+                        <strong>SyncNest</strong>
+                        <span className="version-badge">
+                          {updateStatus ? `v${updateStatus.currentVersion}` : '读取中'}
+                        </span>
+                      </div>
+                      <span>
+                        {updateError || (updateStatus?.automatic ? '已开启自动检查更新' : '当前版本')}
+                      </span>
+                    </div>
+                    <button
+                      className="secondary-button update-action"
+                      type="button"
+                      onClick={() => void checkForUpdates()}
+                      disabled={checkingUpdate}
+                    >
+                      <RefreshCw className={checkingUpdate ? 'spin' : ''} size={15} />
+                      {checkingUpdate ? '正在检查' : '检查并更新'}
+                    </button>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <>
         <header className="browser-toolbar">
           <button
             className="icon-button"
@@ -390,7 +549,7 @@ function App() {
                 <h1>{breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name}</h1>
                 <p title={currentPath}>{compactPath(currentPath)}</p>
               </div>
-              <span>{entries.length} 个项目</span>
+              <span>{visibleEntries.length} 个项目</span>
             </div>
 
             {browserError ? (
@@ -407,7 +566,7 @@ function App() {
                 <span>{query ? `没有匹配“${query}”的项目` : '这个文件夹是空的'}</span>
               </div>
             ) : viewMode === 'list' ? (
-              <div className="file-table">
+              <div className={`file-table${compactList ? ' compact' : ''}`}>
                 <div className="file-table-header" role="row">
                   <span>名称</span>
                   <span>种类</span>
@@ -458,7 +617,7 @@ function App() {
             )}
 
             <footer className="status-bar">
-              <span>{visibleEntries.length} 个项目{query ? `（共 ${entries.length} 个）` : ''}</span>
+              <span>{visibleEntries.length} 个项目{hasFilteredEntries ? `（共 ${entries.length} 个）` : ''}</span>
               {selectedEntry && (
                 <span className="selection-info">
                   <CheckCircle2 size={13} />
@@ -467,6 +626,8 @@ function App() {
               )}
             </footer>
           </section>
+        )}
+          </>
         )}
       </main>
     </div>

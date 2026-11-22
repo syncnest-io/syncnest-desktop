@@ -22,7 +22,10 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
-	folderService := services.NewFolderService(app)
+	folderService, err := services.NewFolderService(app)
+	if err != nil {
+		log.Fatalf("configure local database: %v", err)
+	}
 	updateService, err := services.NewUpdateService(app)
 	if err != nil {
 		log.Fatalf("configure updater: %v", err)

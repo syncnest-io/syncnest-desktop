@@ -1,7 +1,6 @@
 package services
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -37,21 +36,55 @@ type DirectoryListing struct {
 }
 
 type FolderService struct {
-	app        *application.App
-	configPath string
-	mu         sync.Mutex
+	app     *application.App
+	store   *folderStore
+	watcher *folderWatcher
+	mu      sync.Mutex
 }
 
-func NewFolderService(app *application.App) *FolderService {
+func NewFolderService(app *application.App) (*FolderService, error) {
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		configDir = "."
 	}
 
-	return &FolderService{
-		app:        app,
-		configPath: filepath.Join(configDir, "SyncNest", "folders.json"),
+	appConfigDir := filepath.Join(configDir, "SyncNest")
+	return newFolderService(
+		app,
+		filepath.Join(appConfigDir, "syncnest.db"),
+		filepath.Join(appConfigDir, "folders.json"),
+	)
+}
+
+func newFolderService(app *application.App, databasePath, legacyConfigPath string) (*FolderService, error) {
+	store, err := openFolderStore(databasePath)
+	if err != nil {
+		return nil, err
 	}
+	if err := store.migrateFoldersJSON(legacyConfigPath); err != nil {
+		store.db.Close()
+		return nil, err
+	}
+	service := &FolderService{app: app, store: store}
+	if app != nil {
+		watcher, err := newFolderWatcher(service)
+		if err != nil {
+			store.db.Close()
+			return nil, err
+		}
+		service.watcher = watcher
+		app.OnShutdown(service.close)
+	}
+	return service, nil
+}
+
+func (s *FolderService) close() {
+	if s.watcher != nil {
+		s.watcher.close()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.store.db.Close()
 }
 
 // ListFolders returns folders in the order they were added, newest first.
@@ -59,7 +92,7 @@ func (s *FolderService) ListFolders() ([]Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.readFolders()
+	return s.store.listFolders()
 }
 
 // ListDirectory returns the direct children of path. Both rootPath and path
@@ -68,21 +101,15 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	folders, err := s.readFolders()
+	rootPath = filepath.Clean(rootPath)
+	registeredFolder, folderID, err := s.store.findFolder(rootPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("该文件夹尚未添加")
+	}
 	if err != nil {
 		return nil, err
 	}
-
-	registeredRoot := ""
-	for _, folder := range folders {
-		if samePath(folder.Path, rootPath) {
-			registeredRoot = folder.Path
-			break
-		}
-	}
-	if registeredRoot == "" {
-		return nil, errors.New("该文件夹尚未添加")
-	}
+	registeredRoot := registeredFolder.Path
 
 	resolvedRoot, err := filepath.EvalSymlinks(registeredRoot)
 	if err != nil {
@@ -103,6 +130,9 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	items, err := os.ReadDir(resolvedPath)
 	if err != nil {
 		return nil, fmt.Errorf("读取目录内容: %w", err)
+	}
+	if err := s.store.refreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
+		return nil, err
 	}
 	entries := make([]DirectoryEntry, 0, len(items))
 	for _, item := range items {
@@ -164,15 +194,21 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 	if !info.IsDir() {
 		return nil, errors.New("所选路径不是文件夹")
 	}
-
-	folders, err := s.readFolders()
+	resolvedPath, err := filepath.EvalSymlinks(absPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
 	}
-	for i := range folders {
-		if samePath(folders[i].Path, absPath) {
-			return &folders[i], nil
+
+	if folder, folderID, err := s.store.findFolder(absPath); err == nil {
+		if err := s.store.replaceFolderIndex(folderID, resolvedPath); err != nil {
+			return nil, err
 		}
+		if s.watcher != nil {
+			_ = s.watcher.addRoot(folderID, resolvedPath)
+		}
+		return &folder, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 
 	folder := Folder{
@@ -180,49 +216,20 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		Path:    absPath,
 		AddedAt: time.Now().Format(time.RFC3339),
 	}
-	folders = append([]Folder{folder}, folders...)
-	if err := s.writeFolders(folders); err != nil {
+	folderID, err := s.store.upsertFolder(folder)
+	if err != nil {
 		return nil, err
 	}
-
+	if err := s.store.replaceFolderIndex(folderID, resolvedPath); err != nil {
+		if rollbackErr := s.store.deleteFolder(folderID); rollbackErr != nil {
+			return nil, fmt.Errorf("%v; %w", err, rollbackErr)
+		}
+		return nil, err
+	}
+	if s.watcher != nil {
+		_ = s.watcher.addRoot(folderID, resolvedPath)
+	}
 	return &folder, nil
-}
-
-func (s *FolderService) readFolders() ([]Folder, error) {
-	data, err := os.ReadFile(s.configPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return []Folder{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("读取文件夹列表: %w", err)
-	}
-
-	var folders []Folder
-	if err := json.Unmarshal(data, &folders); err != nil {
-		return nil, fmt.Errorf("解析文件夹列表: %w", err)
-	}
-	sort.SliceStable(folders, func(i, j int) bool {
-		return folders[i].AddedAt > folders[j].AddedAt
-	})
-	return folders, nil
-}
-
-func (s *FolderService) writeFolders(folders []Folder) error {
-	if err := os.MkdirAll(filepath.Dir(s.configPath), 0o755); err != nil {
-		return fmt.Errorf("创建配置目录: %w", err)
-	}
-	data, err := json.MarshalIndent(folders, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化文件夹列表: %w", err)
-	}
-	if err := os.WriteFile(s.configPath, data, 0o600); err != nil {
-		return fmt.Errorf("保存文件夹列表: %w", err)
-	}
-	return nil
-}
-
-func samePath(a, b string) bool {
-	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func pathWithinRoot(root, path string) bool {

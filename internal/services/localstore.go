@@ -1,0 +1,499 @@
+package services
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const schemaVersion = 1
+
+var scanSequence atomic.Uint64
+
+type folderStore struct {
+	db *sql.DB
+}
+
+type indexedEntry struct {
+	relativePath string
+	parentPath   string
+	name         string
+	entryType    string
+	size         int64
+	modifiedAt   string
+}
+
+func openFolderStore(databasePath string) (*folderStore, error) {
+	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
+		return nil, fmt.Errorf("创建数据库目录: %w", err)
+	}
+
+	db, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		return nil, fmt.Errorf("打开本地数据库: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+
+	store := &folderStore{db: db}
+	if err := store.initialize(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *folderStore) initialize() error {
+	statements := []string{
+		`PRAGMA journal_mode = WAL`,
+		`PRAGMA foreign_keys = ON`,
+		`PRAGMA busy_timeout = 5000`,
+		`CREATE TABLE IF NOT EXISTS app_metadata (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS folders (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			path TEXT NOT NULL UNIQUE,
+			added_at TEXT NOT NULL,
+			indexed_at TEXT
+		)`,
+		`CREATE TABLE IF NOT EXISTS file_entries (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+			relative_path TEXT NOT NULL,
+			parent_path TEXT NOT NULL,
+			name TEXT NOT NULL,
+			entry_type TEXT NOT NULL CHECK (entry_type IN ('file', 'directory', 'symlink')),
+			size INTEGER NOT NULL,
+			modified_at TEXT NOT NULL,
+			content_hash TEXT,
+			sync_status TEXT NOT NULL DEFAULT 'pending',
+			last_seen_at TEXT NOT NULL,
+			deleted_at TEXT,
+			UNIQUE(folder_id, relative_path)
+		)`,
+		`CREATE INDEX IF NOT EXISTS file_entries_parent_idx
+			ON file_entries(folder_id, parent_path)`,
+		fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion),
+	}
+	for _, statement := range statements {
+		if _, err := s.db.Exec(statement); err != nil {
+			return fmt.Errorf("初始化本地数据库: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *folderStore) listFolders() ([]Folder, error) {
+	rows, err := s.db.Query(`SELECT name, path, added_at FROM folders ORDER BY added_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件夹列表: %w", err)
+	}
+	defer rows.Close()
+
+	folders := make([]Folder, 0)
+	for rows.Next() {
+		var folder Folder
+		if err := rows.Scan(&folder.Name, &folder.Path, &folder.AddedAt); err != nil {
+			return nil, fmt.Errorf("读取文件夹: %w", err)
+		}
+		folders = append(folders, folder)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("读取文件夹列表: %w", err)
+	}
+	return folders, nil
+}
+
+func (s *folderStore) findFolder(path string) (Folder, int64, error) {
+	var folder Folder
+	var id int64
+	err := s.db.QueryRow(
+		`SELECT id, name, path, added_at FROM folders WHERE path = ?`,
+		path,
+	).Scan(&id, &folder.Name, &folder.Path, &folder.AddedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Folder{}, 0, os.ErrNotExist
+	}
+	if err != nil {
+		return Folder{}, 0, fmt.Errorf("读取文件夹: %w", err)
+	}
+	return folder, id, nil
+}
+
+func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
+	_, err := s.db.Exec(
+		`INSERT INTO folders(name, path, added_at)
+		 VALUES(?, ?, ?)
+		 ON CONFLICT(path) DO UPDATE SET name = excluded.name`,
+		folder.Name,
+		folder.Path,
+		folder.AddedAt,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("保存文件夹: %w", err)
+	}
+
+	_, id, err := s.findFolder(folder.Path)
+	return id, err
+}
+
+func (s *folderStore) deleteFolder(id int64) error {
+	if _, err := s.db.Exec(`DELETE FROM folders WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("回滚文件夹记录: %w", err)
+	}
+	return nil
+}
+
+func (s *folderStore) markFolderEntriesDeleted(folderID int64) error {
+	deletedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始文件夹删除事务: %w", err)
+	}
+	defer tx.Rollback()
+
+	_, err = tx.Exec(
+		`UPDATE file_entries
+		 SET sync_status = 'deleted', deleted_at = ?
+		 WHERE folder_id = ? AND deleted_at IS NULL`,
+		deletedAt,
+		folderID,
+	)
+	if err != nil {
+		return fmt.Errorf("标记文件夹内容已删除: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE folders SET indexed_at = ? WHERE id = ?`,
+		deletedAt,
+		folderID,
+	); err != nil {
+		return fmt.Errorf("更新索引时间: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交文件夹删除状态: %w", err)
+	}
+	return nil
+}
+
+func (s *folderStore) replaceFolderIndex(folderID int64, rootPath string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始文件索引事务: %w", err)
+	}
+	defer tx.Rollback()
+
+	scanID, indexedAt := newScanMarker()
+	statement, err := prepareEntryUpsert(tx)
+	if err != nil {
+		return err
+	}
+	defer statement.Close()
+
+	err = filepath.WalkDir(rootPath, func(path string, item os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == rootPath {
+				return walkErr
+			}
+			if item != nil && item.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if path == rootPath {
+			return nil
+		}
+
+		entry, err := indexedEntryFromPath(rootPath, path, item)
+		if err != nil {
+			return nil
+		}
+		return upsertIndexedEntry(statement, folderID, entry, scanID)
+	})
+	if err != nil {
+		return fmt.Errorf("扫描文件夹: %w", err)
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE file_entries
+		 SET sync_status = 'deleted', deleted_at = ?
+		 WHERE folder_id = ? AND last_seen_at <> ? AND deleted_at IS NULL`,
+		indexedAt,
+		folderID,
+		scanID,
+	); err != nil {
+		return fmt.Errorf("标记已删除文件: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE folders SET indexed_at = ? WHERE id = ?`,
+		indexedAt,
+		folderID,
+	); err != nil {
+		return fmt.Errorf("更新索引时间: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交文件索引: %w", err)
+	}
+	return nil
+}
+
+func (s *folderStore) refreshDirectory(folderID int64, rootPath, directoryPath string, items []os.DirEntry) error {
+	parentPath, err := filepath.Rel(rootPath, directoryPath)
+	if err != nil {
+		return fmt.Errorf("解析目录路径: %w", err)
+	}
+	if parentPath == "." {
+		parentPath = ""
+	} else {
+		parentPath = filepath.ToSlash(parentPath)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始目录索引事务: %w", err)
+	}
+	defer tx.Rollback()
+
+	scanID, indexedAt := newScanMarker()
+	statement, err := prepareEntryUpsert(tx)
+	if err != nil {
+		return err
+	}
+	defer statement.Close()
+
+	for _, item := range items {
+		path := filepath.Join(directoryPath, item.Name())
+		entry, err := indexedEntryFromPath(rootPath, path, item)
+		if err != nil {
+			continue
+		}
+		if err := upsertIndexedEntry(statement, folderID, entry, scanID); err != nil {
+			return err
+		}
+	}
+
+	missingDirectories, err := missingDirectoryPaths(tx, folderID, parentPath, scanID)
+	if err != nil {
+		return err
+	}
+	for _, relativePath := range missingDirectories {
+		if _, err := tx.Exec(
+			`UPDATE file_entries
+			 SET sync_status = 'deleted', deleted_at = ?
+			 WHERE folder_id = ? AND deleted_at IS NULL
+			   AND (relative_path = ? OR substr(relative_path, 1, length(?) + 1) = ? || '/')`,
+			indexedAt,
+			folderID,
+			relativePath,
+			relativePath,
+			relativePath,
+		); err != nil {
+			return fmt.Errorf("标记已删除目录: %w", err)
+		}
+	}
+	if _, err := tx.Exec(
+		`UPDATE file_entries
+		 SET sync_status = 'deleted', deleted_at = ?
+		 WHERE folder_id = ? AND parent_path = ?
+		   AND last_seen_at <> ? AND deleted_at IS NULL`,
+		indexedAt,
+		folderID,
+		parentPath,
+		scanID,
+	); err != nil {
+		return fmt.Errorf("标记已删除文件: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE folders SET indexed_at = ? WHERE id = ?`,
+		indexedAt,
+		folderID,
+	); err != nil {
+		return fmt.Errorf("更新索引时间: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交目录索引: %w", err)
+	}
+	return nil
+}
+
+func prepareEntryUpsert(tx *sql.Tx) (*sql.Stmt, error) {
+	statement, err := tx.Prepare(`
+		INSERT INTO file_entries(
+			folder_id, relative_path, parent_path, name, entry_type,
+			size, modified_at, sync_status, last_seen_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+		ON CONFLICT(folder_id, relative_path) DO UPDATE SET
+			parent_path = excluded.parent_path,
+			name = excluded.name,
+			entry_type = excluded.entry_type,
+			size = excluded.size,
+			modified_at = excluded.modified_at,
+			content_hash = CASE
+				WHEN file_entries.deleted_at IS NULL
+				 AND file_entries.size = excluded.size
+				 AND file_entries.modified_at = excluded.modified_at
+				THEN file_entries.content_hash
+				ELSE NULL
+			END,
+			sync_status = CASE
+				WHEN file_entries.deleted_at IS NULL
+				 AND file_entries.size = excluded.size
+				 AND file_entries.modified_at = excluded.modified_at
+				THEN file_entries.sync_status
+				ELSE 'pending'
+			END,
+			last_seen_at = excluded.last_seen_at,
+			deleted_at = NULL
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("准备文件索引: %w", err)
+	}
+	return statement, nil
+}
+
+func missingDirectoryPaths(tx *sql.Tx, folderID int64, parentPath, scanID string) ([]string, error) {
+	rows, err := tx.Query(
+		`SELECT relative_path FROM file_entries
+		 WHERE folder_id = ? AND parent_path = ? AND entry_type = 'directory'
+		   AND last_seen_at <> ? AND deleted_at IS NULL`,
+		folderID,
+		parentPath,
+		scanID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("读取已删除目录: %w", err)
+	}
+	defer rows.Close()
+
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, fmt.Errorf("读取已删除目录: %w", err)
+		}
+		paths = append(paths, path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("读取已删除目录: %w", err)
+	}
+	return paths, nil
+}
+
+func newScanMarker() (string, string) {
+	indexedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	marker := indexedAt + "-" + strconv.FormatUint(scanSequence.Add(1), 10)
+	return marker, indexedAt
+}
+
+func upsertIndexedEntry(statement *sql.Stmt, folderID int64, entry indexedEntry, scanID string) error {
+	_, err := statement.Exec(
+		folderID,
+		entry.relativePath,
+		entry.parentPath,
+		entry.name,
+		entry.entryType,
+		entry.size,
+		entry.modifiedAt,
+		scanID,
+	)
+	if err != nil {
+		return fmt.Errorf("保存文件索引 %q: %w", entry.relativePath, err)
+	}
+	return nil
+}
+
+func indexedEntryFromPath(rootPath, path string, item os.DirEntry) (indexedEntry, error) {
+	info, err := item.Info()
+	if err != nil {
+		return indexedEntry{}, err
+	}
+	relativePath, err := filepath.Rel(rootPath, path)
+	if err != nil {
+		return indexedEntry{}, err
+	}
+	parentPath := filepath.Dir(relativePath)
+	if parentPath == "." {
+		parentPath = ""
+	}
+
+	entryType := "file"
+	size := info.Size()
+	if item.Type()&os.ModeSymlink != 0 {
+		entryType = "symlink"
+	} else if item.IsDir() {
+		entryType = "directory"
+		size = 0
+	}
+
+	return indexedEntry{
+		relativePath: filepath.ToSlash(relativePath),
+		parentPath:   filepath.ToSlash(parentPath),
+		name:         item.Name(),
+		entryType:    entryType,
+		size:         size,
+		modifiedAt:   info.ModTime().UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+func (s *folderStore) migrateFoldersJSON(configPath string) error {
+	var migrated string
+	err := s.db.QueryRow(
+		`SELECT value FROM app_metadata WHERE key = 'folders_json_migrated'`,
+	).Scan(&migrated)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读取迁移状态: %w", err)
+	}
+
+	data, err := os.ReadFile(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return s.markFoldersJSONMigrated()
+	}
+	if err != nil {
+		return fmt.Errorf("读取旧文件夹配置: %w", err)
+	}
+
+	var folders []Folder
+	if err := json.Unmarshal(data, &folders); err != nil {
+		return fmt.Errorf("解析旧文件夹配置: %w", err)
+	}
+	for _, folder := range folders {
+		folder.Path = filepath.Clean(folder.Path)
+		folderID, err := s.upsertFolder(folder)
+		if err != nil {
+			return err
+		}
+		if info, err := os.Stat(folder.Path); err == nil && info.IsDir() {
+			resolvedPath, err := filepath.EvalSymlinks(folder.Path)
+			if err != nil {
+				return fmt.Errorf("解析旧文件夹路径: %w", err)
+			}
+			if err := s.replaceFolderIndex(folderID, resolvedPath); err != nil {
+				return err
+			}
+		}
+	}
+	return s.markFoldersJSONMigrated()
+}
+
+func (s *folderStore) markFoldersJSONMigrated() error {
+	_, err := s.db.Exec(
+		`INSERT INTO app_metadata(key, value) VALUES('folders_json_migrated', '1')
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+	)
+	if err != nil {
+		return fmt.Errorf("保存迁移状态: %w", err)
+	}
+	return nil
+}
