@@ -11,6 +11,7 @@ export {
 export type {
     DirectoryEntry,
     DirectoryListing,
+    FileDetails,
     Folder,
     UpdateStatus
 } from "./models.js";

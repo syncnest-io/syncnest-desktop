@@ -1,7 +1,9 @@
 package services
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -208,6 +210,109 @@ func TestListDirectoryReturnsFoldersFirst(t *testing.T) {
 	}
 	if listing.Entries[1].Name != "README.md" || listing.Entries[1].Size != 8 {
 		t.Fatalf("second entry = %#v, want README.md", listing.Entries[1])
+	}
+}
+
+func TestGetFileDetailsComputesAndPersistsHash(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "hello.txt")
+	contents := []byte("hello")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, contents, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	details, err := service.GetFileDetails(rootPath, filePath)
+	if err != nil {
+		t.Fatalf("get file details: %v", err)
+	}
+	expectedHash := fmt.Sprintf("%x", sha256.Sum256(contents))
+	if details.ContentHash != expectedHash {
+		t.Fatalf("content hash = %q, want %q", details.ContentHash, expectedHash)
+	}
+	if details.Name != "hello.txt" || details.Size != int64(len(contents)) {
+		t.Fatalf("file details = %#v", details)
+	}
+	if details.SyncStatus != "pending" {
+		t.Fatalf("sync status = %q, want pending", details.SyncStatus)
+	}
+	if details.ModifiedAt == "" || details.IndexedAt == "" {
+		t.Fatalf("missing timestamps in details: %#v", details)
+	}
+
+	var storedHash string
+	if err := service.store.db.QueryRow(
+		`SELECT content_hash FROM file_entries WHERE relative_path = 'hello.txt'`,
+	).Scan(&storedHash); err != nil {
+		t.Fatal(err)
+	}
+	if storedHash != expectedHash {
+		t.Fatalf("stored hash = %q, want %q", storedHash, expectedHash)
+	}
+}
+
+func TestDeleteEntryRemovesDiskContentsAndMarksIndexDeleted(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	directoryPath := filepath.Join(rootPath, "Archive")
+	filePath := filepath.Join(directoryPath, "notes.txt")
+	if err := os.MkdirAll(directoryPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if err := service.DeleteEntry(rootPath, directoryPath); err != nil {
+		t.Fatalf("delete entry: %v", err)
+	}
+	if _, err := os.Stat(directoryPath); !os.IsNotExist(err) {
+		t.Fatalf("deleted directory still exists or stat failed unexpectedly: %v", err)
+	}
+	var activeEntries int
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries
+		 WHERE (relative_path = 'Archive' OR relative_path LIKE 'Archive/%')
+		   AND deleted_at IS NULL`,
+	).Scan(&activeEntries); err != nil {
+		t.Fatal(err)
+	}
+	if activeEntries != 0 {
+		t.Fatalf("got %d active index entries after deletion, want 0", activeEntries)
+	}
+}
+
+func TestDeleteEntryRejectsPathOutsideRegisteredRoot(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	outsidePath := filepath.Join(tempDir, "outside.txt")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsidePath, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if err := service.DeleteEntry(rootPath, outsidePath); err == nil {
+		t.Fatal("expected deleting outside the registered root to fail")
+	}
+	if _, err := os.Stat(outsidePath); err != nil {
+		t.Fatalf("outside file was changed: %v", err)
 	}
 }
 

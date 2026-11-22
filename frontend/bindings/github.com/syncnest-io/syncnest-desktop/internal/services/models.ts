@@ -21,6 +21,22 @@ export interface DirectoryListing {
 }
 
 /**
+ * FileDetails describes filesystem and sync metadata for an indexed entry.
+ */
+export interface FileDetails {
+    "name": string;
+    "path": string;
+    "entryType": string;
+    "size": number;
+    "contentHash": string;
+    "syncStatus": string;
+    "createdAt": string;
+    "modifiedAt": string;
+    "indexedAt": string;
+    "permissions": string;
+}
+
+/**
  * Folder is a local folder registered with SyncNest.
  */
 export interface Folder {

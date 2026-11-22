@@ -31,6 +31,12 @@ type indexedEntry struct {
 	modifiedAt   string
 }
 
+type indexedEntryDetails struct {
+	contentHash string
+	syncStatus  string
+	indexedAt   string
+}
+
 func openFolderStore(databasePath string) (*folderStore, error) {
 	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
 		return nil, fmt.Errorf("创建数据库目录: %w", err)
@@ -214,6 +220,41 @@ func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
 func (s *folderStore) deleteFolder(id int64) error {
 	if _, err := s.db.Exec(`DELETE FROM folders WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("删除文件夹记录: %w", err)
+	}
+	return nil
+}
+
+func (s *folderStore) entryDetails(folderID int64, relativePath string) (indexedEntryDetails, error) {
+	var details indexedEntryDetails
+	var contentHash sql.NullString
+	err := s.db.QueryRow(
+		`SELECT content_hash, sync_status, last_seen_at
+		 FROM file_entries
+		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
+		folderID,
+		relativePath,
+	).Scan(&contentHash, &details.syncStatus, &details.indexedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return indexedEntryDetails{}, os.ErrNotExist
+	}
+	if err != nil {
+		return indexedEntryDetails{}, fmt.Errorf("读取文件索引详情: %w", err)
+	}
+	if contentHash.Valid {
+		details.contentHash = contentHash.String
+	}
+	return details, nil
+}
+
+func (s *folderStore) updateEntryHash(folderID int64, relativePath, contentHash string) error {
+	if _, err := s.db.Exec(
+		`UPDATE file_entries SET content_hash = ?
+		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
+		contentHash,
+		folderID,
+		relativePath,
+	); err != nil {
+		return fmt.Errorf("保存文件哈希: %w", err)
 	}
 	return nil
 }

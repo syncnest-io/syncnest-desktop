@@ -1,8 +1,10 @@
 package services
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +35,20 @@ type DirectoryEntry struct {
 type DirectoryListing struct {
 	Path    string           `json:"path"`
 	Entries []DirectoryEntry `json:"entries"`
+}
+
+// FileDetails describes filesystem and sync metadata for an indexed entry.
+type FileDetails struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	EntryType   string `json:"entryType"`
+	Size        int64  `json:"size"`
+	ContentHash string `json:"contentHash"`
+	SyncStatus  string `json:"syncStatus"`
+	CreatedAt   string `json:"createdAt"`
+	ModifiedAt  string `json:"modifiedAt"`
+	IndexedAt   string `json:"indexedAt"`
+	Permissions string `json:"permissions"`
 }
 
 type FolderService struct {
@@ -198,6 +214,136 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	})
 
 	return &DirectoryListing{Path: resolvedPath, Entries: entries}, nil
+}
+
+// GetFileDetails returns current filesystem metadata and indexed sync state.
+func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	registeredRoot, folderID, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.refreshEntryParent(folderID, resolvedRoot, resolvedPath); err != nil {
+		return nil, err
+	}
+	relativePath, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件相对路径: %w", err)
+	}
+	indexed, err := s.store.entryDetails(folderID, filepath.ToSlash(relativePath))
+	if err != nil {
+		return nil, err
+	}
+
+	contentHash := indexed.contentHash
+	if info.Mode().IsRegular() && contentHash == "" {
+		contentHash, err = hashFile(resolvedPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.updateEntryHash(folderID, filepath.ToSlash(relativePath), contentHash); err != nil {
+			return nil, err
+		}
+	}
+
+	entryType := "file"
+	if info.Mode()&os.ModeSymlink != 0 {
+		entryType = "symlink"
+	} else if info.IsDir() {
+		entryType = "directory"
+	}
+	createdAt := ""
+	if created, ok := fileCreationTime(info); ok {
+		createdAt = created.Format(time.RFC3339Nano)
+	}
+	return &FileDetails{
+		Name:        info.Name(),
+		Path:        filepath.Join(registeredRoot.Path, filepath.FromSlash(filepath.ToSlash(relativePath))),
+		EntryType:   entryType,
+		Size:        info.Size(),
+		ContentHash: contentHash,
+		SyncStatus:  indexed.syncStatus,
+		CreatedAt:   createdAt,
+		ModifiedAt:  info.ModTime().Format(time.RFC3339Nano),
+		IndexedAt:   indexed.indexedAt,
+		Permissions: info.Mode().Perm().String(),
+	}, nil
+}
+
+// DeleteEntry permanently deletes a file or child directory inside a registered folder.
+func (s *FolderService) DeleteEntry(rootPath, path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, folderID, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, path)
+	if err != nil {
+		return err
+	}
+	if resolvedPath == resolvedRoot {
+		return errors.New("不能删除已添加的根目录")
+	}
+	if err := os.RemoveAll(resolvedPath); err != nil {
+		return fmt.Errorf("删除文件: %w", err)
+	}
+	if err := s.refreshEntryParent(folderID, resolvedRoot, resolvedPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *FolderService) resolveEntry(rootPath, path string) (Folder, int64, string, string, os.FileInfo, error) {
+	registeredFolder, folderID, err := s.store.findFolder(filepath.Clean(rootPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return Folder{}, 0, "", "", nil, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return Folder{}, 0, "", "", nil, err
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(registeredFolder.Path)
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("读取根文件夹: %w", err)
+	}
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("解析文件路径: %w", err)
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(absolutePath))
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("读取文件目录: %w", err)
+	}
+	if !pathWithinRoot(resolvedRoot, resolvedParent) {
+		return Folder{}, 0, "", "", nil, errors.New("不能操作已添加文件夹之外的路径")
+	}
+	resolvedPath := filepath.Join(resolvedParent, filepath.Base(absolutePath))
+	info, err := os.Lstat(resolvedPath)
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("读取文件: %w", err)
+	}
+	return registeredFolder, folderID, resolvedRoot, resolvedPath, info, nil
+}
+
+func (s *FolderService) refreshEntryParent(folderID int64, resolvedRoot, resolvedPath string) error {
+	parentPath := filepath.Dir(resolvedPath)
+	items, err := os.ReadDir(parentPath)
+	if err != nil {
+		return fmt.Errorf("读取文件目录: %w", err)
+	}
+	return s.store.refreshDirectory(folderID, resolvedRoot, parentPath, items)
+}
+
+func hashFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("读取文件哈希: %w", err)
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", fmt.Errorf("计算文件哈希: %w", err)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
 // AddFolder opens the native folder picker and persists a new selection.

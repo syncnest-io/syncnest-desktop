@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   Folder,
   FolderOpen,
   Grid2X2,
+  Info,
   List,
   Plus,
   RefreshCw,
@@ -25,12 +26,14 @@ import {
 import { FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
 import type {
   DirectoryEntry,
+  FileDetails,
   Folder as SyncedFolder,
   UpdateStatus,
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services/models'
 
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
+type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 
 const preferences = {
   viewMode: 'syncnest.viewMode',
@@ -64,6 +67,27 @@ function formatDate(value: string) {
     hour: '2-digit',
     minute: '2-digit',
   }).format(date)
+}
+
+function formatFullDate(value: string) {
+  if (!value) return '不可用'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '不可用'
+  return new Intl.DateTimeFormat('zh-CN', {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  }).format(date)
+}
+
+function syncStatusLabel(status: string) {
+  const labels: Record<string, string> = {
+    pending: '待同步',
+    synced: '已同步',
+    syncing: '同步中',
+    deleted: '已删除',
+    error: '同步失败',
+  }
+  return labels[status] ?? status
 }
 
 function fileExtension(name: string) {
@@ -117,6 +141,7 @@ function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) 
 }
 
 function App() {
+  const detailsRequest = useRef(0)
   const [appView, setAppView] = useState<AppView>('browser')
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
@@ -145,6 +170,14 @@ function App() {
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [updateError, setUpdateError] = useState('')
+  const [entryContextMenu, setEntryContextMenu] = useState<EntryContextMenu | null>(null)
+  const [detailsTarget, setDetailsTarget] = useState<DirectoryEntry | null>(null)
+  const [fileDetails, setFileDetails] = useState<FileDetails | null>(null)
+  const [detailsLoading, setDetailsLoading] = useState(false)
+  const [detailsError, setDetailsError] = useState('')
+  const [entryPendingDeletion, setEntryPendingDeletion] = useState<DirectoryEntry | null>(null)
+  const [deletingEntry, setDeletingEntry] = useState(false)
+  const [deleteEntryError, setDeleteEntryError] = useState('')
 
   const loadFolders = async () => {
     try {
@@ -192,6 +225,37 @@ function App() {
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [folderPendingRemoval, removing])
+
+  useEffect(() => {
+    if (!entryContextMenu) return
+    const closeMenu = () => setEntryContextMenu(null)
+    const closeMenuOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeMenu()
+    }
+    window.addEventListener('mousedown', closeMenu)
+    window.addEventListener('resize', closeMenu)
+    window.addEventListener('blur', closeMenu)
+    window.addEventListener('scroll', closeMenu, true)
+    window.addEventListener('keydown', closeMenuOnEscape)
+    return () => {
+      window.removeEventListener('mousedown', closeMenu)
+      window.removeEventListener('resize', closeMenu)
+      window.removeEventListener('blur', closeMenu)
+      window.removeEventListener('scroll', closeMenu, true)
+      window.removeEventListener('keydown', closeMenuOnEscape)
+    }
+  }, [entryContextMenu])
+
+  useEffect(() => {
+    if (!detailsTarget && !entryPendingDeletion) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (detailsTarget) setDetailsTarget(null)
+      if (entryPendingDeletion && !deletingEntry) setEntryPendingDeletion(null)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [detailsTarget, entryPendingDeletion, deletingEntry])
 
   useEffect(() => {
     if (!selectedRoot || !currentPath) {
@@ -283,6 +347,58 @@ function App() {
       setRemoveError(reason instanceof Error ? reason.message : '移除文件夹失败')
     } finally {
       setRemoving(false)
+    }
+  }
+
+  const showEntryMenu = (event: ReactMouseEvent, entry: DirectoryEntry) => {
+    event.preventDefault()
+    setSelectedEntryPath(entry.path)
+    setEntryContextMenu({
+      entry,
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 88)),
+    })
+  }
+
+  const showFileDetails = async (entry: DirectoryEntry) => {
+    const request = ++detailsRequest.current
+    setEntryContextMenu(null)
+    setDetailsTarget(entry)
+    setFileDetails(null)
+    setDetailsError('')
+    setDetailsLoading(true)
+    try {
+      const details = await FolderService.GetFileDetails(selectedRoot, entry.path)
+      if (detailsRequest.current === request) setFileDetails(details)
+    } catch (reason) {
+      if (detailsRequest.current === request) {
+        setDetailsError(reason instanceof Error ? reason.message : '无法读取文件详情')
+      }
+    } finally {
+      if (detailsRequest.current === request) setDetailsLoading(false)
+    }
+  }
+
+  const requestEntryDeletion = (entry: DirectoryEntry) => {
+    setEntryContextMenu(null)
+    setDeleteEntryError('')
+    setEntryPendingDeletion(entry)
+  }
+
+  const deleteEntry = async () => {
+    if (!entryPendingDeletion) return
+    setDeletingEntry(true)
+    setDeleteEntryError('')
+    try {
+      await FolderService.DeleteEntry(selectedRoot, entryPendingDeletion.path)
+      setEntries((current) => current.filter((entry) => entry.path !== entryPendingDeletion.path))
+      if (selectedEntryPath === entryPendingDeletion.path) setSelectedEntryPath('')
+      setEntryPendingDeletion(null)
+      setReloadKey((key) => key + 1)
+    } catch (reason) {
+      setDeleteEntryError(reason instanceof Error ? reason.message : '删除文件失败')
+    } finally {
+      setDeletingEntry(false)
     }
   }
 
@@ -634,6 +750,7 @@ function App() {
                       key={entry.path}
                       onClick={() => setSelectedEntryPath(entry.path)}
                       onDoubleClick={() => openEntry(entry)}
+                      onContextMenu={(event) => showEntryMenu(event, entry)}
                       title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
                     >
                       <span className={`entry-name ${entry.isDirectory ? 'directory' : ''}`}>
@@ -656,6 +773,7 @@ function App() {
                     key={entry.path}
                     onClick={() => setSelectedEntryPath(entry.path)}
                     onDoubleClick={() => openEntry(entry)}
+                    onContextMenu={(event) => showEntryMenu(event, entry)}
                     title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
                   >
                     <span className={`tile-icon ${entry.isDirectory ? 'directory' : ''}`}>
@@ -682,6 +800,141 @@ function App() {
           </>
         )}
       </main>
+
+      {entryContextMenu && (
+        <div
+          className="entry-context-menu"
+          role="menu"
+          aria-label={`${entryContextMenu.entry.name} 操作`}
+          style={{ left: entryContextMenu.x, top: entryContextMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button type="button" role="menuitem" onClick={() => void showFileDetails(entryContextMenu.entry)}>
+            <Info size={15} />
+            查看详情
+          </button>
+          <div className="context-separator" />
+          <button
+            className="danger"
+            type="button"
+            role="menuitem"
+            onClick={() => requestEntryDeletion(entryContextMenu.entry)}
+          >
+            <Trash2 size={15} />
+            删除
+          </button>
+        </div>
+      )}
+
+      {detailsTarget && (
+        <div className="dialog-backdrop" onMouseDown={() => setDetailsTarget(null)}>
+          <section
+            className="details-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="file-details-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setDetailsTarget(null)}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className={`details-file-icon${detailsTarget.isDirectory ? ' directory' : ''}`}>
+              <EntryIcon entry={detailsTarget} size={28} />
+            </div>
+            <div className="details-heading">
+              <h2 id="file-details-title">{detailsTarget.name}</h2>
+              <p title={detailsTarget.path}>{compactPath(detailsTarget.path)}</p>
+            </div>
+
+            {detailsLoading ? (
+              <div className="details-loading"><RefreshCw className="spin" size={18} /> 正在读取详情...</div>
+            ) : detailsError ? (
+              <div className="details-error" role="alert">{detailsError}</div>
+            ) : fileDetails && (
+              <dl className="details-grid">
+                <div><dt>名称</dt><dd>{fileDetails.name}</dd></div>
+                <div><dt>类型</dt><dd>{fileDetails.entryType === 'directory' ? '文件夹' : fileDetails.entryType === 'symlink' ? '符号链接' : fileKind(detailsTarget)}</dd></div>
+                <div><dt>大小</dt><dd>{fileDetails.entryType === 'directory' ? '—' : formatSize(fileDetails.size)}</dd></div>
+                <div><dt>同步状态</dt><dd><span className={`sync-badge ${fileDetails.syncStatus}`}>{syncStatusLabel(fileDetails.syncStatus)}</span></dd></div>
+                <div><dt>创建时间</dt><dd>{formatFullDate(fileDetails.createdAt)}</dd></div>
+                <div><dt>修改时间</dt><dd>{formatFullDate(fileDetails.modifiedAt)}</dd></div>
+                <div><dt>索引时间</dt><dd>{formatFullDate(fileDetails.indexedAt)}</dd></div>
+                <div><dt>权限</dt><dd>{fileDetails.permissions || '不可用'}</dd></div>
+                <div className="details-hash">
+                  <dt>SHA-256</dt>
+                  <dd>{fileDetails.contentHash || (fileDetails.entryType === 'directory' ? '目录不计算哈希' : '不可用')}</dd>
+                </div>
+              </dl>
+            )}
+          </section>
+        </div>
+      )}
+
+      {entryPendingDeletion && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={() => {
+            if (!deletingEntry) setEntryPendingDeletion(null)
+          }}
+        >
+          <section
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-entry-title"
+            aria-describedby="delete-entry-description"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setEntryPendingDeletion(null)}
+              disabled={deletingEntry}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className="dialog-icon"><Trash2 size={20} /></div>
+            <div className="dialog-copy">
+              <h2 id="delete-entry-title">删除“{entryPendingDeletion.name}”？</h2>
+              <p id="delete-entry-description">
+                {entryPendingDeletion.isDirectory
+                  ? '该文件夹及其中的所有内容将从磁盘永久删除，此操作无法撤销。'
+                  : '该文件将从磁盘永久删除，此操作无法撤销。'}
+              </p>
+              <span title={entryPendingDeletion.path}>{compactPath(entryPendingDeletion.path)}</span>
+            </div>
+            {deleteEntryError && <p className="dialog-error" role="alert">{deleteEntryError}</p>}
+            <div className="dialog-actions">
+              <button
+                className="dialog-button"
+                type="button"
+                onClick={() => setEntryPendingDeletion(null)}
+                disabled={deletingEntry}
+              >
+                取消
+              </button>
+              <button
+                className="dialog-button danger"
+                type="button"
+                onClick={() => void deleteEntry()}
+                disabled={deletingEntry}
+                autoFocus
+              >
+                {deletingEntry ? <RefreshCw className="spin" size={14} /> : <Trash2 size={14} />}
+                {deletingEntry ? '正在删除' : '永久删除'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {folderPendingRemoval && (
         <div

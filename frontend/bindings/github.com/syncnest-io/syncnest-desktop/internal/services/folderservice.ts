@@ -18,6 +18,20 @@ export function AddFolder(): $CancellablePromise<$models.Folder | null> {
 }
 
 /**
+ * DeleteEntry permanently deletes a file or child directory inside a registered folder.
+ */
+export function DeleteEntry(rootPath: string, path: string): $CancellablePromise<void> {
+    return $Call.ByID(2070070316, rootPath, path);
+}
+
+/**
+ * GetFileDetails returns current filesystem metadata and indexed sync state.
+ */
+export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<$models.FileDetails | null> {
+    return $Call.ByID(2256913123, rootPath, path);
+}
+
+/**
  * ListDirectory returns the direct children of path. Both rootPath and path
  * must remain inside a folder that the user previously registered.
  */
