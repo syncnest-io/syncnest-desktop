@@ -154,6 +154,110 @@ func TestRenameFolderRejectsEmptyAlias(t *testing.T) {
 	}
 }
 
+func TestRenameEntryRenamesDirectoryTreeAndRefreshesIndex(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	directoryPath := filepath.Join(rootPath, "Documents")
+	nestedPath := filepath.Join(directoryPath, "notes.txt")
+	if err := os.MkdirAll(directoryPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedPath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if err := service.RenameEntry(rootPath, directoryPath, "Archive"); err != nil {
+		t.Fatalf("rename entry: %v", err)
+	}
+
+	renamedNestedPath := filepath.Join(rootPath, "Archive", "notes.txt")
+	if contents, err := os.ReadFile(renamedNestedPath); err != nil || string(contents) != "notes" {
+		t.Fatalf("renamed nested file contents = %q, err = %v", contents, err)
+	}
+	if _, err := os.Stat(directoryPath); !os.IsNotExist(err) {
+		t.Fatalf("old directory still exists: %v", err)
+	}
+
+	var activeNewPaths int
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries
+		 WHERE relative_path IN ('Archive', 'Archive/notes.txt')
+		   AND deleted_at IS NULL`,
+	).Scan(&activeNewPaths); err != nil {
+		t.Fatal(err)
+	}
+	if activeNewPaths != 2 {
+		t.Fatalf("active renamed entries = %d, want 2", activeNewPaths)
+	}
+	var activeOldPaths int
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries
+		 WHERE relative_path IN ('Documents', 'Documents/notes.txt')
+		   AND deleted_at IS NULL`,
+	).Scan(&activeOldPaths); err != nil {
+		t.Fatal(err)
+	}
+	if activeOldPaths != 0 {
+		t.Fatalf("active old entries = %d, want 0", activeOldPaths)
+	}
+}
+
+func TestRenameEntryRejectsExistingNameWithoutChangingFiles(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	firstPath := filepath.Join(rootPath, "first.txt")
+	secondPath := filepath.Join(rootPath, "second.txt")
+	if err := os.MkdirAll(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(firstPath, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondPath, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if err := service.RenameEntry(rootPath, firstPath, "second.txt"); err == nil {
+		t.Fatal("expected an existing name conflict")
+	}
+	for path, expected := range map[string]string{firstPath: "first", secondPath: "second"} {
+		contents, err := os.ReadFile(path)
+		if err != nil || string(contents) != expected {
+			t.Fatalf("file %q contents = %q, err = %v", path, contents, err)
+		}
+	}
+}
+
+func TestRenameEntryRejectsInvalidName(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	if err := os.MkdirAll(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	for _, name := range []string{"", "..", "nested/name.txt", `nested\name.txt`} {
+		if err := service.RenameEntry(rootPath, filePath, name); err == nil {
+			t.Fatalf("expected name %q to be rejected", name)
+		}
+	}
+}
+
 func TestRemoveFolderDeletesRecordAndIndexButPreservesFiles(t *testing.T) {
 	tempDir := t.TempDir()
 	folderPath := filepath.Join(tempDir, "Documents")
@@ -562,6 +666,160 @@ func TestMoveEntriesConflictLeavesEverySourceInPlace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !os.IsNotExist(err) {
 		t.Fatalf("non-conflicting source moved despite batch conflict: %v", err)
+	}
+}
+
+func TestCopyEntriesCopiesFilesAndDirectoryTrees(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Copies")
+	filePath := filepath.Join(rootPath, "first.txt")
+	directoryPath := filepath.Join(rootPath, "Documents")
+	nestedPath := filepath.Join(directoryPath, "Nested", "notes.txt")
+	if err := os.MkdirAll(filepath.Dir(nestedPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("first"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedPath, []byte("nested"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.CopyEntries(rootPath, []string{filePath, directoryPath}, destinationPath)
+	if err != nil {
+		t.Fatalf("copy entries: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("copy result = %#v, want copied", result)
+	}
+	for _, path := range []string{filePath, nestedPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("source missing after copy: %s: %v", path, err)
+		}
+	}
+	if contents, err := os.ReadFile(filepath.Join(destinationPath, "first.txt")); err != nil || string(contents) != "first" {
+		t.Fatalf("copied file contents = %q, err = %v", contents, err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(destinationPath, "Documents", "Nested", "notes.txt")); err != nil || string(contents) != "nested" {
+		t.Fatalf("copied nested file contents = %q, err = %v", contents, err)
+	}
+	var indexedCopies int
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries
+		 WHERE relative_path IN ('Copies/first.txt', 'Copies/Documents/Nested/notes.txt')
+		   AND deleted_at IS NULL`,
+	).Scan(&indexedCopies); err != nil {
+		t.Fatal(err)
+	}
+	if indexedCopies != 2 {
+		t.Fatalf("indexed copied files = %d, want 2", indexedCopies)
+	}
+}
+
+func TestCopyEntriesCopiesFilesAndDirectoriesToRegisteredRoot(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	sourceDirectory := filepath.Join(rootPath, "Source")
+	filePath := filepath.Join(sourceDirectory, "notes.txt")
+	directoryPath := filepath.Join(sourceDirectory, "Documents")
+	nestedPath := filepath.Join(directoryPath, "nested.txt")
+	if err := os.MkdirAll(directoryPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedPath, []byte("nested"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.CopyEntries(rootPath, []string{filePath, directoryPath}, rootPath)
+	if err != nil {
+		t.Fatalf("copy entries to registered root: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("copy result = %#v, want copied", result)
+	}
+	for path, expected := range map[string]string{
+		filepath.Join(rootPath, "notes.txt"):               "notes",
+		filepath.Join(rootPath, "Documents", "nested.txt"): "nested",
+		filePath:   "notes",
+		nestedPath: "nested",
+	} {
+		contents, err := os.ReadFile(path)
+		if err != nil || string(contents) != expected {
+			t.Fatalf("file %q contents = %q, err = %v", path, contents, err)
+		}
+	}
+}
+
+func TestCopyEntriesRejectsDestinationAboveRegisteredRoot(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	if err := os.MkdirAll(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.CopyEntries(rootPath, []string{filePath}, tempDir); err == nil {
+		t.Fatal("expected destination above registered root to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(tempDir, "notes.txt")); !os.IsNotExist(err) {
+		t.Fatalf("file copied above registered root: %v", err)
+	}
+}
+
+func TestCopyEntriesConflictCreatesNoCopies(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Copies")
+	firstPath := filepath.Join(rootPath, "first.txt")
+	secondPath := filepath.Join(rootPath, "second.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range map[string]string{
+		firstPath:  "first",
+		secondPath: "second",
+		filepath.Join(destinationPath, "second.txt"): "existing",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.CopyEntries(rootPath, []string{firstPath, secondPath}, destinationPath)
+	if err != nil {
+		t.Fatalf("check copy conflict: %v", err)
+	}
+	if !result.Conflict || result.Moved || len(result.ExistingNames) != 1 || result.ExistingNames[0] != "second.txt" {
+		t.Fatalf("copy conflict result = %#v", result)
+	}
+	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !os.IsNotExist(err) {
+		t.Fatalf("non-conflicting item copied despite batch conflict: %v", err)
 	}
 }
 

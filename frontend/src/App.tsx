@@ -11,7 +11,9 @@ import {
   CircleAlert,
   CheckCircle2,
   ChevronRight,
+  ClipboardPaste,
   Cloud,
+  Copy,
   Eye,
   File,
   FileArchive,
@@ -28,6 +30,7 @@ import {
   RefreshCw,
   Rows3,
   Search,
+  Scissors,
   Settings,
   Trash2,
   X,
@@ -44,7 +47,19 @@ type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
 type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
-type MoveConflict = { sourceNames: string[]; destinationName: string; existingNames: string[] }
+type BrowserContextMenu = { x: number; y: number }
+type SelectionMarquee = { left: number; top: number; width: number; height: number }
+type MoveConflict = {
+  operation: '复制' | '移动'
+  sourceNames: string[]
+  destinationName: string
+  existingNames: string[]
+}
+type EntryClipboard = {
+  mode: 'copy' | 'move'
+  rootPath: string
+  entries: Array<{ path: string; name: string }>
+}
 
 const preferences = {
   viewMode: 'syncnest.viewMode',
@@ -154,6 +169,8 @@ function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) 
 function App() {
   const detailsRequest = useRef(0)
   const selectionAnchorPath = useRef('')
+  const fileBrowserRef = useRef<HTMLElement | null>(null)
+  const marqueeCleanupRef = useRef<(() => void) | null>(null)
   const [appView, setAppView] = useState<AppView>('browser')
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
@@ -188,6 +205,7 @@ function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [updateError, setUpdateError] = useState('')
   const [entryContextMenu, setEntryContextMenu] = useState<EntryContextMenu | null>(null)
+  const [browserContextMenu, setBrowserContextMenu] = useState<BrowserContextMenu | null>(null)
   const [detailsTarget, setDetailsTarget] = useState<DirectoryEntry | null>(null)
   const [fileDetails, setFileDetails] = useState<FileDetails | null>(null)
   const [detailsLoading, setDetailsLoading] = useState(false)
@@ -195,10 +213,16 @@ function App() {
   const [entryPendingDeletion, setEntryPendingDeletion] = useState<DirectoryEntry | null>(null)
   const [deletingEntry, setDeletingEntry] = useState(false)
   const [deleteEntryError, setDeleteEntryError] = useState('')
+  const [entryPendingRename, setEntryPendingRename] = useState<DirectoryEntry | null>(null)
+  const [entryName, setEntryName] = useState('')
+  const [renamingEntry, setRenamingEntry] = useState(false)
+  const [renameEntryError, setRenameEntryError] = useState('')
   const [draggedEntryPaths, setDraggedEntryPaths] = useState<string[]>([])
   const [dropTargetPath, setDropTargetPath] = useState('')
   const [movingEntry, setMovingEntry] = useState(false)
   const [moveConflict, setMoveConflict] = useState<MoveConflict | null>(null)
+  const [entryClipboard, setEntryClipboard] = useState<EntryClipboard | null>(null)
+  const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee | null>(null)
 
   const loadFolders = async () => {
     try {
@@ -238,6 +262,8 @@ function App() {
     window.localStorage.setItem(preferences.compactList, String(compactList))
   }, [compactList])
 
+  useEffect(() => () => marqueeCleanupRef.current?.(), [])
+
   useEffect(() => {
     if (!folderPendingRemoval && !folderPendingRename) return
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -250,10 +276,11 @@ function App() {
   }, [folderPendingRemoval, folderPendingRename, removing, renamingFolder])
 
   useEffect(() => {
-    if (!entryContextMenu && !folderContextMenu) return
+    if (!entryContextMenu && !folderContextMenu && !browserContextMenu) return
     const closeMenu = () => {
       setEntryContextMenu(null)
       setFolderContextMenu(null)
+      setBrowserContextMenu(null)
     }
     const closeMenuOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') closeMenu()
@@ -270,18 +297,19 @@ function App() {
       window.removeEventListener('scroll', closeMenu, true)
       window.removeEventListener('keydown', closeMenuOnEscape)
     }
-  }, [entryContextMenu, folderContextMenu])
+  }, [entryContextMenu, folderContextMenu, browserContextMenu])
 
   useEffect(() => {
-    if (!detailsTarget && !entryPendingDeletion) return
+    if (!detailsTarget && !entryPendingDeletion && !entryPendingRename) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       if (detailsTarget) setDetailsTarget(null)
       if (entryPendingDeletion && !deletingEntry) setEntryPendingDeletion(null)
+      if (entryPendingRename && !renamingEntry) setEntryPendingRename(null)
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [detailsTarget, entryPendingDeletion, deletingEntry])
+  }, [detailsTarget, entryPendingDeletion, entryPendingRename, deletingEntry, renamingEntry])
 
   useEffect(() => {
     if (!moveConflict) return
@@ -369,10 +397,11 @@ function App() {
   const showFolderMenu = (event: ReactMouseEvent, folder: SyncedFolder) => {
     event.preventDefault()
     setEntryContextMenu(null)
+    setBrowserContextMenu(null)
     setFolderContextMenu({
       folder,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 88)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 140)),
     })
   }
 
@@ -433,12 +462,28 @@ function App() {
 
   const showEntryMenu = (event: ReactMouseEvent, entry: DirectoryEntry) => {
     event.preventDefault()
-    setSelectedEntryPaths([entry.path])
-    selectionAnchorPath.current = entry.path
+    event.stopPropagation()
+    setBrowserContextMenu(null)
+    if (!selectedEntryPaths.includes(entry.path)) {
+      setSelectedEntryPaths([entry.path])
+      selectionAnchorPath.current = entry.path
+    }
     setEntryContextMenu({
       entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 88)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 255)),
+    })
+  }
+
+  const showBrowserMenu = (event: ReactMouseEvent) => {
+    event.preventDefault()
+    setEntryContextMenu(null)
+    setFolderContextMenu(null)
+    setSelectedEntryPaths([])
+    selectionAnchorPath.current = ''
+    setBrowserContextMenu({
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 49)),
     })
   }
 
@@ -467,6 +512,55 @@ function App() {
     setEntryPendingDeletion(entry)
   }
 
+  const requestEntryRename = (entry: DirectoryEntry) => {
+    setEntryContextMenu(null)
+    setRenameEntryError('')
+    setEntryName(entry.name)
+    setEntryPendingRename(entry)
+  }
+
+  const renameEntry = async () => {
+    if (!entryPendingRename) return
+    const name = entryName.trim()
+    if (!name) {
+      setRenameEntryError('名称不能为空')
+      return
+    }
+
+    setRenamingEntry(true)
+    setRenameEntryError('')
+    try {
+      await FolderService.RenameEntry(selectedRoot, entryPendingRename.path, name)
+      const oldPath = entryPendingRename.path
+      const separator = oldPath.includes('\\') ? '\\' : '/'
+      const parentEnd = Math.max(oldPath.lastIndexOf('/'), oldPath.lastIndexOf('\\'))
+      const newPath = `${oldPath.slice(0, parentEnd)}${separator}${name}`
+      const replacePath = (path: string) => (
+        path === oldPath || path.startsWith(`${oldPath}${separator}`)
+          ? `${newPath}${path.slice(oldPath.length)}`
+          : path
+      )
+      setEntries((current) => current.map((entry) => (
+        entry.path === oldPath ? { ...entry, name, path: newPath } : entry
+      )))
+      setSelectedEntryPaths((current) => current.map(replacePath))
+      setEntryClipboard((current) => current ? {
+        ...current,
+        entries: current.entries.map((entry) => ({
+          ...entry,
+          path: replacePath(entry.path),
+          name: entry.path === oldPath ? name : entry.name,
+        })),
+      } : null)
+      setEntryPendingRename(null)
+      setReloadKey((key) => key + 1)
+    } catch (reason) {
+      setRenameEntryError(reason instanceof Error ? reason.message : '重命名失败')
+    } finally {
+      setRenamingEntry(false)
+    }
+  }
+
   const deleteEntry = async () => {
     if (!entryPendingDeletion) return
     setDeletingEntry(true)
@@ -483,6 +577,85 @@ function App() {
       setDeletingEntry(false)
     }
   }
+
+  const setClipboardFromEntry = (entry: DirectoryEntry, mode: 'copy' | 'move') => {
+    const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
+    const selected = entries.filter((item) => paths.includes(item.path))
+    setEntryClipboard({
+      mode,
+      rootPath: selectedRoot,
+      entries: selected.map((item) => ({ path: item.path, name: item.name })),
+    })
+    setEntryContextMenu(null)
+  }
+
+  const pasteClipboard = async (destinationPath: string, destinationName: string) => {
+    if (!entryClipboard || movingEntry) return
+    if (entryClipboard.rootPath !== selectedRoot) {
+      setBrowserError('当前仅支持在同一个已添加文件夹内复制或移动')
+      return
+    }
+
+    setEntryContextMenu(null)
+    setBrowserContextMenu(null)
+    setMovingEntry(true)
+    setBrowserError('')
+    try {
+      const sourcePaths = entryClipboard.entries.map((entry) => entry.path)
+      const result = entryClipboard.mode === 'copy'
+        ? await FolderService.CopyEntries(selectedRoot, sourcePaths, destinationPath)
+        : await FolderService.MoveEntries(selectedRoot, sourcePaths, destinationPath)
+      if (result?.conflict) {
+        setMoveConflict({
+          operation: entryClipboard.mode === 'copy' ? '复制' : '移动',
+          sourceNames: entryClipboard.entries.map((entry) => entry.name),
+          destinationName,
+          existingNames: result.existingNames?.length
+            ? result.existingNames
+            : [result.existingName || entryClipboard.entries[0].name],
+        })
+        return
+      }
+      if (!result?.moved) throw new Error(`${entryClipboard.mode === 'copy' ? '复制' : '移动'}文件失败`)
+      if (entryClipboard.mode === 'move') {
+        const movedPaths = new Set(sourcePaths)
+        setEntries((current) => current.filter((entry) => !movedPaths.has(entry.path)))
+        setSelectedEntryPaths([])
+        selectionAnchorPath.current = ''
+        setEntryClipboard(null)
+      }
+      setReloadKey((key) => key + 1)
+    } catch (reason) {
+      setBrowserError(reason instanceof Error ? reason.message : '粘贴文件失败')
+    } finally {
+      setMovingEntry(false)
+    }
+  }
+
+  useEffect(() => {
+    if (appView !== 'browser') return
+    const handleClipboardShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
+      const key = event.key.toLocaleLowerCase()
+      if ((key === 'c' || key === 'x') && selectedEntryPaths.length > 0) {
+        const selected = entries.filter((entry) => selectedEntryPaths.includes(entry.path))
+        if (selected.length === 0) return
+        event.preventDefault()
+        setEntryClipboard({
+          mode: key === 'c' ? 'copy' : 'move',
+          rootPath: selectedRoot,
+          entries: selected.map((entry) => ({ path: entry.path, name: entry.name })),
+        })
+      } else if (key === 'v' && entryClipboard && currentPath && !movingEntry) {
+        event.preventDefault()
+        const segments = currentPath.split(/[\\/]/).filter(Boolean)
+        void pasteClipboard(currentPath, segments[segments.length - 1] ?? '当前目录')
+      }
+    }
+    window.addEventListener('keydown', handleClipboardShortcut)
+    return () => window.removeEventListener('keydown', handleClipboardShortcut)
+  }, [appView, currentPath, entries, entryClipboard, movingEntry, selectedEntryPaths, selectedRoot])
 
   const startEntryDrag = (event: ReactDragEvent, entry: DirectoryEntry) => {
     if (movingEntry) {
@@ -530,6 +703,7 @@ function App() {
       )
       if (result?.conflict) {
         setMoveConflict({
+          operation: '移动',
           sourceNames: sources.map((source) => source.name),
           destinationName: destination.name,
           existingNames: result.existingNames?.length
@@ -599,6 +773,82 @@ function App() {
     }
     setSelectedEntryPaths([entry.path])
     selectionAnchorPath.current = entry.path
+  }
+
+  const startMarqueeSelection = (event: ReactMouseEvent) => {
+    if (event.button !== 0 || movingEntry || browserLoading) return
+    const target = event.target as Element
+    if (target.closest('.file-row, .file-tile, .directory-heading, .file-table-header, .status-bar, button, input, label')) return
+
+    const browser = fileBrowserRef.current
+    if (!browser) return
+    event.preventDefault()
+    marqueeCleanupRef.current?.()
+    setBrowserContextMenu(null)
+    setEntryContextMenu(null)
+
+    const bounds = browser.getBoundingClientRect()
+    const startX = Math.min(Math.max(event.clientX, bounds.left), bounds.right)
+    const startY = Math.min(Math.max(event.clientY, bounds.top), bounds.bottom)
+    const additive = event.metaKey || event.ctrlKey || event.shiftKey
+    const basePaths = additive ? selectedEntryPaths : []
+    let active = false
+    let lastSelectedPaths = basePaths
+
+    const removeListeners = () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', finishSelection)
+      window.removeEventListener('blur', cancelSelection)
+      if (marqueeCleanupRef.current === removeListeners) marqueeCleanupRef.current = null
+    }
+    const cancelSelection = () => {
+      removeListeners()
+      setSelectionMarquee(null)
+    }
+    const finishSelection = () => {
+      removeListeners()
+      setSelectionMarquee(null)
+      if (active) {
+        selectionAnchorPath.current = lastSelectedPaths[lastSelectedPaths.length - 1] ?? ''
+      } else if (!additive) {
+        setSelectedEntryPaths([])
+        selectionAnchorPath.current = ''
+      }
+    }
+    const handleMouseMove = (moveEvent: MouseEvent) => {
+      const currentX = Math.min(Math.max(moveEvent.clientX, bounds.left), bounds.right)
+      const currentY = Math.min(Math.max(moveEvent.clientY, bounds.top), bounds.bottom)
+      if (!active && Math.hypot(currentX - startX, currentY - startY) < 4) return
+
+      active = true
+      moveEvent.preventDefault()
+      const rectangle = {
+        left: Math.min(startX, currentX),
+        top: Math.min(startY, currentY),
+        width: Math.abs(currentX - startX),
+        height: Math.abs(currentY - startY),
+      }
+      setSelectionMarquee(rectangle)
+
+      const selected = new Set(basePaths)
+      browser.querySelectorAll<HTMLElement>('[data-entry-path]').forEach((element) => {
+        const entryPath = element.dataset.entryPath
+        if (!entryPath) return
+        const entryBounds = element.getBoundingClientRect()
+        const intersects = entryBounds.right >= rectangle.left
+          && entryBounds.left <= rectangle.left + rectangle.width
+          && entryBounds.bottom >= rectangle.top
+          && entryBounds.top <= rectangle.top + rectangle.height
+        if (intersects) selected.add(entryPath)
+      })
+      lastSelectedPaths = [...selected]
+      setSelectedEntryPaths(lastSelectedPaths)
+    }
+
+    marqueeCleanupRef.current = removeListeners
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', finishSelection)
+    window.addEventListener('blur', cancelSelection)
   }
 
   const openEntry = (entry: DirectoryEntry) => {
@@ -886,7 +1136,13 @@ function App() {
             </button>
           </div>
         ) : (
-          <section className="file-browser" aria-label="目录内容">
+          <section
+            ref={fileBrowserRef}
+            className="file-browser"
+            aria-label="目录内容"
+            onMouseDown={startMarqueeSelection}
+            onContextMenu={showBrowserMenu}
+          >
             <div className="directory-heading">
               <div>
                 <h1>{breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name}</h1>
@@ -923,6 +1179,7 @@ function App() {
                       type="button"
                       role="row"
                       key={entry.path}
+                      data-entry-path={entry.path}
                       draggable={!movingEntry}
                       onClick={(event) => selectEntry(event, entry)}
                       onDoubleClick={() => openEntry(entry)}
@@ -952,6 +1209,7 @@ function App() {
                     className={`file-tile${selectedEntryPaths.includes(entry.path) ? ' selected' : ''}${draggedEntryPaths.includes(entry.path) ? ' dragging' : ''}${entry.path === dropTargetPath ? ' drop-target' : ''}`}
                     type="button"
                     key={entry.path}
+                    data-entry-path={entry.path}
                     draggable={!movingEntry}
                     onClick={(event) => selectEntry(event, entry)}
                     onDoubleClick={() => openEntry(entry)}
@@ -993,6 +1251,37 @@ function App() {
         )}
       </main>
 
+      {selectionMarquee && (
+        <div
+          className="selection-marquee"
+          aria-hidden="true"
+          style={selectionMarquee}
+        />
+      )}
+
+      {browserContextMenu && (
+        <div
+          className="entry-context-menu"
+          role="menu"
+          aria-label="当前文件夹操作"
+          style={{ left: browserContextMenu.x, top: browserContextMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void pasteClipboard(
+              currentPath,
+              breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name ?? '当前目录',
+            )}
+            disabled={!entryClipboard || movingEntry || entryClipboard.rootPath !== selectedRoot}
+          >
+            <ClipboardPaste size={15} />
+            粘贴到当前文件夹
+          </button>
+        </div>
+      )}
+
       {folderContextMenu && (
         <div
           className="entry-context-menu"
@@ -1001,6 +1290,19 @@ function App() {
           style={{ left: folderContextMenu.x, top: folderContextMenu.y }}
           onMouseDown={(event) => event.stopPropagation()}
         >
+          {entryClipboard && entryClipboard.rootPath === folderContextMenu.folder.path && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void pasteClipboard(folderContextMenu.folder.path, folderContextMenu.folder.name)}
+              >
+                <ClipboardPaste size={15} />
+                粘贴到此文件夹
+              </button>
+              <div className="context-separator" />
+            </>
+          )}
           <button type="button" role="menuitem" onClick={() => requestFolderRename(folderContextMenu.folder)}>
             <Pencil size={15} />
             修改名称
@@ -1041,11 +1343,11 @@ function App() {
             <div className="dialog-copy">
               <h2 id="move-conflict-title">
                 {moveConflict.sourceNames.length === 1
-                  ? `无法移动“${moveConflict.sourceNames[0]}”`
-                  : `无法移动 ${moveConflict.sourceNames.length} 个项目`}
+                  ? `无法${moveConflict.operation}“${moveConflict.sourceNames[0]}”`
+                  : `无法${moveConflict.operation} ${moveConflict.sourceNames.length} 个项目`}
               </h2>
               <p id="move-conflict-description">
-                “{moveConflict.destinationName}”中已存在同名项目：{moveConflict.existingNames.join('、')}。所有项目均未移动，请先处理冲突后再试。
+                “{moveConflict.destinationName}”中已存在同名项目：{moveConflict.existingNames.join('、')}。所有项目均未{moveConflict.operation}，请先处理冲突后再试。
               </p>
             </div>
             <div className="dialog-actions">
@@ -1070,6 +1372,38 @@ function App() {
           style={{ left: entryContextMenu.x, top: entryContextMenu.y }}
           onMouseDown={(event) => event.stopPropagation()}
         >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => setClipboardFromEntry(entryContextMenu.entry, 'copy')}
+          >
+            <Copy size={15} />
+            复制{selectedEntryPaths.length > 1 ? ` ${selectedEntryPaths.length} 个项目` : ''}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => setClipboardFromEntry(entryContextMenu.entry, 'move')}
+          >
+            <Scissors size={15} />
+            剪切{selectedEntryPaths.length > 1 ? ` ${selectedEntryPaths.length} 个项目` : ''}
+          </button>
+          {entryContextMenu.entry.isDirectory && entryClipboard && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void pasteClipboard(entryContextMenu.entry.path, entryContextMenu.entry.name)}
+              disabled={entryClipboard.rootPath !== selectedRoot}
+            >
+              <ClipboardPaste size={15} />
+              粘贴到此文件夹
+            </button>
+          )}
+          <div className="context-separator" />
+          <button type="button" role="menuitem" onClick={() => requestEntryRename(entryContextMenu.entry)}>
+            <Pencil size={15} />
+            重命名
+          </button>
           <button type="button" role="menuitem" onClick={() => void showFileDetails(entryContextMenu.entry)}>
             <Info size={15} />
             查看详情
@@ -1317,6 +1651,74 @@ function App() {
               >
                 {renamingFolder ? <RefreshCw className="spin" size={14} /> : <Pencil size={14} />}
                 {renamingFolder ? '正在保存' : '保存名称'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {entryPendingRename && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={() => {
+            if (!renamingEntry) setEntryPendingRename(null)
+          }}
+        >
+          <form
+            className="rename-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-entry-title"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void renameEntry()
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setEntryPendingRename(null)}
+              disabled={renamingEntry}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className="rename-icon"><Pencil size={19} /></div>
+            <div className="dialog-copy">
+              <h2 id="rename-entry-title">重命名{entryPendingRename.isDirectory ? '文件夹' : '文件'}</h2>
+              <p>新名称会直接应用到磁盘上的项目，并同步更新本地索引。</p>
+            </div>
+            <label className="rename-field">
+              <span>新名称</span>
+              <input
+                value={entryName}
+                onChange={(event) => setEntryName(event.target.value)}
+                maxLength={255}
+                disabled={renamingEntry}
+                autoFocus
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </label>
+            <p className="rename-path" title={entryPendingRename.path}>{compactPath(entryPendingRename.path)}</p>
+            {renameEntryError && <p className="dialog-error" role="alert">{renameEntryError}</p>}
+            <div className="dialog-actions">
+              <button
+                className="dialog-button"
+                type="button"
+                onClick={() => setEntryPendingRename(null)}
+                disabled={renamingEntry}
+              >
+                取消
+              </button>
+              <button
+                className="dialog-button primary"
+                type="submit"
+                disabled={renamingEntry || !entryName.trim()}
+              >
+                {renamingEntry ? <RefreshCw className="spin" size={14} /> : <Pencil size={14} />}
+                {renamingEntry ? '正在重命名' : '重命名'}
               </button>
             </div>
           </form>

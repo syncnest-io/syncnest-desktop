@@ -46,7 +46,7 @@ export interface Folder {
 }
 
 /**
- * MoveEntryResult reports whether a move completed or was blocked by a name conflict.
+ * MoveEntryResult reports whether a file operation completed or was blocked by a name conflict.
  */
 export interface MoveEntryResult {
     "moved": boolean;

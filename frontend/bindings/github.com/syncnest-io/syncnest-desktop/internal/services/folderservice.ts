@@ -18,6 +18,13 @@ export function AddFolder(): $CancellablePromise<$models.Folder | null> {
 }
 
 /**
+ * CopyEntries copies files or child directories as one prevalidated operation.
+ */
+export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(3477726970, rootPath, sourcePaths, destinationDirectoryPath);
+}
+
+/**
  * DeleteEntry permanently deletes a file or child directory inside a registered folder.
  */
 export function DeleteEntry(rootPath: string, path: string): $CancellablePromise<void> {
@@ -65,6 +72,13 @@ export function MoveEntry(rootPath: string, sourcePath: string, destinationDirec
  */
 export function RemoveFolder(path: string): $CancellablePromise<void> {
     return $Call.ByID(1754619987, path);
+}
+
+/**
+ * RenameEntry renames a file or child directory on disk and refreshes its index.
+ */
+export function RenameEntry(rootPath: string, path: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(2163014143, rootPath, path, name);
 }
 
 /**

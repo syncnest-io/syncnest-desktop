@@ -51,12 +51,17 @@ type FileDetails struct {
 	Permissions string `json:"permissions"`
 }
 
-// MoveEntryResult reports whether a move completed or was blocked by a name conflict.
+// MoveEntryResult reports whether a file operation completed or was blocked by a name conflict.
 type MoveEntryResult struct {
 	Moved         bool     `json:"moved"`
 	Conflict      bool     `json:"conflict"`
 	ExistingName  string   `json:"existingName"`
 	ExistingNames []string `json:"existingNames"`
+}
+
+type entryTransfer struct {
+	source string
+	target string
 }
 
 type FolderService struct {
@@ -349,6 +354,55 @@ func (s *FolderService) DeleteEntry(rootPath, path string) error {
 	return nil
 }
 
+// RenameEntry renames a file or child directory on disk and refreshes its index.
+func (s *FolderService) RenameEntry(rootPath, path, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("名称不能为空")
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\\`) || strings.ContainsRune(name, 0) {
+		return errors.New("名称不能包含路径分隔符")
+	}
+	if len([]rune(name)) > 255 {
+		return errors.New("名称不能超过 255 个字符")
+	}
+
+	_, folderID, resolvedRoot, resolvedPath, sourceInfo, err := s.resolveEntry(rootPath, path)
+	if err != nil {
+		return err
+	}
+	if resolvedPath == resolvedRoot {
+		return errors.New("不能重命名已添加的根目录")
+	}
+	if filepath.Base(resolvedPath) == name {
+		return nil
+	}
+
+	targetPath := filepath.Join(filepath.Dir(resolvedPath), name)
+	if targetInfo, err := os.Lstat(targetPath); err == nil {
+		if !os.SameFile(sourceInfo, targetInfo) {
+			return fmt.Errorf("同名项目 %q 已存在", name)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("检查新名称: %w", err)
+	}
+
+	if err := os.Rename(resolvedPath, targetPath); err != nil {
+		return fmt.Errorf("重命名项目: %w", err)
+	}
+	if err := s.store.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+		if rollbackErr := os.Rename(targetPath, resolvedPath); rollbackErr != nil {
+			return fmt.Errorf("更新索引失败: %v; 回滚名称失败: %w", err, rollbackErr)
+		}
+		_ = s.store.replaceFolderIndex(folderID, resolvedRoot)
+		return fmt.Errorf("更新索引失败，名称已回滚: %w", err)
+	}
+	return nil
+}
+
 // MoveEntry moves a file or child directory into another directory in the same registered root.
 func (s *FolderService) MoveEntry(rootPath, sourcePath, destinationDirectoryPath string) (*MoveEntryResult, error) {
 	return s.MoveEntries(rootPath, []string{sourcePath}, destinationDirectoryPath)
@@ -359,76 +413,15 @@ func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, desti
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if len(sourcePaths) == 0 {
-		return nil, errors.New("请选择要移动的项目")
-	}
-	_, folderID, resolvedRoot, resolvedDestination, destinationInfo, err := s.resolveEntry(rootPath, destinationDirectoryPath)
+	folderID, resolvedRoot, moves, conflict, err := s.prepareEntryTransfer(rootPath, sourcePaths, destinationDirectoryPath)
 	if err != nil {
 		return nil, err
 	}
-	if !destinationInfo.IsDir() {
-		return nil, errors.New("目标位置不是文件夹")
+	if conflict != nil {
+		return conflict, nil
 	}
 
-	type movePath struct {
-		source string
-		target string
-	}
-	moves := make([]movePath, 0, len(sourcePaths))
-	seenSources := make(map[string]struct{}, len(sourcePaths))
-	seenTargets := make(map[string]struct{}, len(sourcePaths))
-	conflictSet := make(map[string]struct{})
-	conflicts := make([]string, 0)
-	addConflict := func(name string) {
-		if _, exists := conflictSet[name]; exists {
-			return
-		}
-		conflictSet[name] = struct{}{}
-		conflicts = append(conflicts, name)
-	}
-
-	for _, sourcePath := range sourcePaths {
-		_, sourceFolderID, sourceRoot, resolvedSource, sourceInfo, err := s.resolveEntry(rootPath, sourcePath)
-		if err != nil {
-			return nil, err
-		}
-		if sourceFolderID != folderID || sourceRoot != resolvedRoot {
-			return nil, errors.New("不能移动其他已添加目录中的项目")
-		}
-		if resolvedSource == resolvedRoot {
-			return nil, errors.New("不能移动已添加的根目录")
-		}
-		if sourceInfo.IsDir() && pathWithinRoot(resolvedSource, resolvedDestination) {
-			return nil, errors.New("不能将文件夹移动到自身或其子目录")
-		}
-		if _, exists := seenSources[resolvedSource]; exists {
-			continue
-		}
-		seenSources[resolvedSource] = struct{}{}
-
-		targetPath := filepath.Join(resolvedDestination, filepath.Base(resolvedSource))
-		if _, exists := seenTargets[targetPath]; exists {
-			addConflict(filepath.Base(targetPath))
-		}
-		seenTargets[targetPath] = struct{}{}
-		if _, err := os.Lstat(targetPath); err == nil {
-			addConflict(filepath.Base(targetPath))
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("检查目标位置: %w", err)
-		}
-		moves = append(moves, movePath{source: resolvedSource, target: targetPath})
-	}
-
-	if len(conflicts) > 0 {
-		sort.Strings(conflicts)
-		return &MoveEntryResult{
-			Conflict:      true,
-			ExistingName:  conflicts[0],
-			ExistingNames: conflicts,
-		}, nil
-	}
-
-	moved := make([]movePath, 0, len(moves))
+	moved := make([]entryTransfer, 0, len(moves))
 	rollback := func() error {
 		var rollbackErrors []string
 		for index := len(moved) - 1; index >= 0; index-- {
@@ -461,6 +454,159 @@ func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, desti
 	return &MoveEntryResult{Moved: true}, nil
 }
 
+// CopyEntries copies files or child directories as one prevalidated operation.
+func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	folderID, resolvedRoot, copies, conflict, err := s.prepareEntryTransfer(rootPath, sourcePaths, destinationDirectoryPath)
+	if err != nil {
+		return nil, err
+	}
+	if conflict != nil {
+		return conflict, nil
+	}
+
+	copied := make([]entryTransfer, 0, len(copies))
+	cleanup := func() {
+		for index := len(copied) - 1; index >= 0; index-- {
+			_ = os.RemoveAll(copied[index].target)
+		}
+	}
+	for _, item := range copies {
+		if err := copyEntry(item.source, item.target); err != nil {
+			_ = os.RemoveAll(item.target)
+			cleanup()
+			return nil, fmt.Errorf("复制文件: %w", err)
+		}
+		copied = append(copied, item)
+	}
+	if err := s.store.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+		cleanup()
+		_ = s.store.replaceFolderIndex(folderID, resolvedRoot)
+		return nil, fmt.Errorf("更新索引失败，复制已清理: %w", err)
+	}
+	return &MoveEntryResult{Moved: true}, nil
+}
+
+func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []string, destinationDirectoryPath string) (int64, string, []entryTransfer, *MoveEntryResult, error) {
+	if len(sourcePaths) == 0 {
+		return 0, "", nil, nil, errors.New("请选择要操作的项目")
+	}
+	_, folderID, resolvedRoot, resolvedDestination, destinationInfo, err := s.resolveEntry(rootPath, destinationDirectoryPath)
+	if err != nil {
+		return 0, "", nil, nil, err
+	}
+	if !destinationInfo.IsDir() {
+		return 0, "", nil, nil, errors.New("目标位置不是文件夹")
+	}
+
+	transfers := make([]entryTransfer, 0, len(sourcePaths))
+	seenSources := make(map[string]struct{}, len(sourcePaths))
+	seenTargets := make(map[string]struct{}, len(sourcePaths))
+	conflictSet := make(map[string]struct{})
+	conflicts := make([]string, 0)
+	addConflict := func(name string) {
+		if _, exists := conflictSet[name]; exists {
+			return
+		}
+		conflictSet[name] = struct{}{}
+		conflicts = append(conflicts, name)
+	}
+
+	for _, sourcePath := range sourcePaths {
+		_, sourceFolderID, sourceRoot, resolvedSource, sourceInfo, err := s.resolveEntry(rootPath, sourcePath)
+		if err != nil {
+			return 0, "", nil, nil, err
+		}
+		if sourceFolderID != folderID || sourceRoot != resolvedRoot {
+			return 0, "", nil, nil, errors.New("不能操作其他已添加目录中的项目")
+		}
+		if resolvedSource == resolvedRoot {
+			return 0, "", nil, nil, errors.New("不能操作已添加的根目录")
+		}
+		if sourceInfo.IsDir() && pathWithinRoot(resolvedSource, resolvedDestination) {
+			return 0, "", nil, nil, errors.New("不能将文件夹放入自身或其子目录")
+		}
+		if _, exists := seenSources[resolvedSource]; exists {
+			continue
+		}
+		seenSources[resolvedSource] = struct{}{}
+
+		targetPath := filepath.Join(resolvedDestination, filepath.Base(resolvedSource))
+		if _, exists := seenTargets[targetPath]; exists {
+			addConflict(filepath.Base(targetPath))
+		}
+		seenTargets[targetPath] = struct{}{}
+		if _, err := os.Lstat(targetPath); err == nil {
+			addConflict(filepath.Base(targetPath))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, "", nil, nil, fmt.Errorf("检查目标位置: %w", err)
+		}
+		transfers = append(transfers, entryTransfer{source: resolvedSource, target: targetPath})
+	}
+
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return folderID, resolvedRoot, nil, &MoveEntryResult{
+			Conflict:      true,
+			ExistingName:  conflicts[0],
+			ExistingNames: conflicts,
+		}, nil
+	}
+	return folderID, resolvedRoot, transfers, nil, nil
+}
+
+func copyEntry(sourcePath, targetPath string) error {
+	info, err := os.Lstat(sourcePath)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		linkTarget, err := os.Readlink(sourcePath)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(linkTarget, targetPath)
+	}
+	if info.IsDir() {
+		if err := os.Mkdir(targetPath, info.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(sourcePath)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := copyEntry(filepath.Join(sourcePath, entry.Name()), filepath.Join(targetPath, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return os.Chtimes(targetPath, info.ModTime(), info.ModTime())
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("不支持复制特殊文件 %q", info.Name())
+	}
+
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	target, err := os.OpenFile(targetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(target, source); err != nil {
+		target.Close()
+		return err
+	}
+	if err := target.Close(); err != nil {
+		return err
+	}
+	return os.Chtimes(targetPath, info.ModTime(), info.ModTime())
+}
+
 func (s *FolderService) resolveEntry(rootPath, path string) (Folder, int64, string, string, os.FileInfo, error) {
 	registeredFolder, folderID, err := s.store.findFolder(filepath.Clean(rootPath))
 	if errors.Is(err, os.ErrNotExist) {
@@ -476,6 +622,14 @@ func (s *FolderService) resolveEntry(rootPath, path string) (Folder, int64, stri
 	absolutePath, err := filepath.Abs(path)
 	if err != nil {
 		return Folder{}, 0, "", "", nil, fmt.Errorf("解析文件路径: %w", err)
+	}
+	absolutePath = filepath.Clean(absolutePath)
+	if absolutePath == filepath.Clean(registeredFolder.Path) || absolutePath == filepath.Clean(resolvedRoot) {
+		info, err := os.Lstat(resolvedRoot)
+		if err != nil {
+			return Folder{}, 0, "", "", nil, fmt.Errorf("读取文件: %w", err)
+		}
+		return registeredFolder, folderID, resolvedRoot, resolvedRoot, info, nil
 	}
 	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(absolutePath))
 	if err != nil {
