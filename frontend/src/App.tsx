@@ -15,6 +15,7 @@ import {
   Grid2X2,
   Info,
   List,
+  Pencil,
   Plus,
   RefreshCw,
   Rows3,
@@ -34,6 +35,7 @@ import type {
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
 type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
+type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 
 const preferences = {
   viewMode: 'syncnest.viewMode',
@@ -162,6 +164,11 @@ function App() {
   const [browserLoading, setBrowserLoading] = useState(false)
   const [adding, setAdding] = useState(false)
   const [folderPendingRemoval, setFolderPendingRemoval] = useState<SyncedFolder | null>(null)
+  const [folderContextMenu, setFolderContextMenu] = useState<FolderContextMenu | null>(null)
+  const [folderPendingRename, setFolderPendingRename] = useState<SyncedFolder | null>(null)
+  const [folderAlias, setFolderAlias] = useState('')
+  const [renamingFolder, setRenamingFolder] = useState(false)
+  const [renameError, setRenameError] = useState('')
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState('')
   const [error, setError] = useState('')
@@ -218,17 +225,22 @@ function App() {
   }, [compactList])
 
   useEffect(() => {
-    if (!folderPendingRemoval) return
+    if (!folderPendingRemoval && !folderPendingRename) return
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !removing) setFolderPendingRemoval(null)
+      if (event.key !== 'Escape') return
+      if (folderPendingRemoval && !removing) setFolderPendingRemoval(null)
+      if (folderPendingRename && !renamingFolder) setFolderPendingRename(null)
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [folderPendingRemoval, removing])
+  }, [folderPendingRemoval, folderPendingRename, removing, renamingFolder])
 
   useEffect(() => {
-    if (!entryContextMenu) return
-    const closeMenu = () => setEntryContextMenu(null)
+    if (!entryContextMenu && !folderContextMenu) return
+    const closeMenu = () => {
+      setEntryContextMenu(null)
+      setFolderContextMenu(null)
+    }
     const closeMenuOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') closeMenu()
     }
@@ -244,7 +256,7 @@ function App() {
       window.removeEventListener('scroll', closeMenu, true)
       window.removeEventListener('keydown', closeMenuOnEscape)
     }
-  }, [entryContextMenu])
+  }, [entryContextMenu, folderContextMenu])
 
   useEffect(() => {
     if (!detailsTarget && !entryPendingDeletion) return
@@ -323,8 +335,50 @@ function App() {
   }
 
   const requestFolderRemoval = (folder: SyncedFolder) => {
+    setFolderContextMenu(null)
     setRemoveError('')
     setFolderPendingRemoval(folder)
+  }
+
+  const showFolderMenu = (event: ReactMouseEvent, folder: SyncedFolder) => {
+    event.preventDefault()
+    setEntryContextMenu(null)
+    setFolderContextMenu({
+      folder,
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 88)),
+    })
+  }
+
+  const requestFolderRename = (folder: SyncedFolder) => {
+    setFolderContextMenu(null)
+    setRenameError('')
+    setFolderAlias(folder.name)
+    setFolderPendingRename(folder)
+  }
+
+  const renameFolder = async () => {
+    if (!folderPendingRename) return
+    const alias = folderAlias.trim()
+    if (!alias) {
+      setRenameError('文件夹名称不能为空')
+      return
+    }
+    setRenamingFolder(true)
+    setRenameError('')
+    try {
+      const renamed = await FolderService.RenameFolder(folderPendingRename.path, alias)
+      if (renamed) {
+        setFolders((current) => current.map((folder) => (
+          folder.path === renamed.path ? renamed : folder
+        )))
+      }
+      setFolderPendingRename(null)
+    } catch (reason) {
+      setRenameError(reason instanceof Error ? reason.message : '修改名称失败')
+    } finally {
+      setRenamingFolder(false)
+    }
   }
 
   const removeFolder = async () => {
@@ -462,19 +516,11 @@ function App() {
                 className={`source-item${appView === 'browser' && folder.path === selectedRoot ? ' active' : ''}`}
                 type="button"
                 onClick={() => openRoot(folder)}
+                onContextMenu={(event) => showFolderMenu(event, folder)}
                 title={folder.path}
               >
                 <Folder size={17} fill="currentColor" strokeWidth={1.7} />
                 <span>{folder.name}</span>
-              </button>
-              <button
-                className="source-remove"
-                type="button"
-                onClick={() => requestFolderRemoval(folder)}
-                title={`移除 ${folder.name}`}
-                aria-label={`移除 ${folder.name}`}
-              >
-                <Trash2 size={14} />
               </button>
             </div>
           ))}
@@ -801,6 +847,31 @@ function App() {
         )}
       </main>
 
+      {folderContextMenu && (
+        <div
+          className="entry-context-menu"
+          role="menu"
+          aria-label={`${folderContextMenu.folder.name} 操作`}
+          style={{ left: folderContextMenu.x, top: folderContextMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <button type="button" role="menuitem" onClick={() => requestFolderRename(folderContextMenu.folder)}>
+            <Pencil size={15} />
+            修改名称
+          </button>
+          <div className="context-separator" />
+          <button
+            className="danger"
+            type="button"
+            role="menuitem"
+            onClick={() => requestFolderRemoval(folderContextMenu.folder)}
+          >
+            <Trash2 size={15} />
+            移除文件夹
+          </button>
+        </div>
+      )}
+
       {entryContextMenu && (
         <div
           className="entry-context-menu"
@@ -991,6 +1062,74 @@ function App() {
               </button>
             </div>
           </section>
+        </div>
+      )}
+
+      {folderPendingRename && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={() => {
+            if (!renamingFolder) setFolderPendingRename(null)
+          }}
+        >
+          <form
+            className="rename-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-folder-title"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void renameFolder()
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setFolderPendingRename(null)}
+              disabled={renamingFolder}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className="rename-icon"><Pencil size={19} /></div>
+            <div className="dialog-copy">
+              <h2 id="rename-folder-title">修改显示名称</h2>
+              <p>名称仅作为 SyncNest 中的别名，不会修改磁盘上的真实文件夹名称。</p>
+            </div>
+            <label className="rename-field">
+              <span>显示名称</span>
+              <input
+                value={folderAlias}
+                onChange={(event) => setFolderAlias(event.target.value)}
+                maxLength={100}
+                disabled={renamingFolder}
+                autoFocus
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </label>
+            <p className="rename-path" title={folderPendingRename.path}>{compactPath(folderPendingRename.path)}</p>
+            {renameError && <p className="dialog-error" role="alert">{renameError}</p>}
+            <div className="dialog-actions">
+              <button
+                className="dialog-button"
+                type="button"
+                onClick={() => setFolderPendingRename(null)}
+                disabled={renamingFolder}
+              >
+                取消
+              </button>
+              <button
+                className="dialog-button primary"
+                type="submit"
+                disabled={renamingFolder || !folderAlias.trim()}
+              >
+                {renamingFolder ? <RefreshCw className="spin" size={14} /> : <Pencil size={14} />}
+                {renamingFolder ? '正在保存' : '保存名称'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -52,3 +52,10 @@ export function ListFolders(): $CancellablePromise<$models.Folder[] | null> {
 export function RemoveFolder(path: string): $CancellablePromise<void> {
     return $Call.ByID(1754619987, path);
 }
+
+/**
+ * RenameFolder updates the display alias without renaming the directory on disk.
+ */
+export function RenameFolder(path: string, name: string): $CancellablePromise<$models.Folder | null> {
+    return $Call.ByID(1564834897, path, name);
+}

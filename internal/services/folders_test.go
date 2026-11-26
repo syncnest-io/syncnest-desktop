@@ -102,6 +102,58 @@ func TestAddFolderRejectsFile(t *testing.T) {
 	}
 }
 
+func TestRenameFolderUpdatesAliasWithoutRenamingDirectory(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	renamed, err := service.RenameFolder(folderPath, "  工作资料  ")
+	if err != nil {
+		t.Fatalf("rename folder alias: %v", err)
+	}
+	if renamed.Name != "工作资料" || renamed.Path != folderPath {
+		t.Fatalf("renamed folder = %#v", renamed)
+	}
+	if _, err := os.Stat(folderPath); err != nil {
+		t.Fatalf("original directory changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tempDir, "工作资料")); !os.IsNotExist(err) {
+		t.Fatalf("directory was renamed on disk: %v", err)
+	}
+
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("re-add folder: %v", err)
+	}
+	folders, err := service.ListFolders()
+	if err != nil {
+		t.Fatalf("list folders: %v", err)
+	}
+	if len(folders) != 1 || folders[0].Name != "工作资料" {
+		t.Fatalf("folder alias was not preserved: %#v", folders)
+	}
+}
+
+func TestRenameFolderRejectsEmptyAlias(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.RenameFolder(folderPath, "   "); err == nil {
+		t.Fatal("expected an empty alias to be rejected")
+	}
+}
+
 func TestRemoveFolderDeletesRecordAndIndexButPreservesFiles(t *testing.T) {
 	tempDir := t.TempDir()
 	folderPath := filepath.Join(tempDir, "Documents")

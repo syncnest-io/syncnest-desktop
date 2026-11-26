@@ -128,6 +128,36 @@ func (s *FolderService) ListFolders() ([]Folder, error) {
 	return s.store.listFolders()
 }
 
+// RenameFolder updates the display alias without renaming the directory on disk.
+func (s *FolderService) RenameFolder(path, name string) (*Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("文件夹名称不能为空")
+	}
+	if len([]rune(name)) > 100 {
+		return nil, errors.New("文件夹名称不能超过 100 个字符")
+	}
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	folder, folderID, err := s.store.findFolder(filepath.Clean(absolutePath))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.renameFolder(folderID, name); err != nil {
+		return nil, err
+	}
+	folder.Name = name
+	return &folder, nil
+}
+
 // RemoveFolder removes a registered folder and its index without deleting files from disk.
 func (s *FolderService) RemoveFolder(path string) error {
 	s.mu.Lock()

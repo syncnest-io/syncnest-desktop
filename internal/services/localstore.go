@@ -204,7 +204,7 @@ func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
 	_, err := s.db.Exec(
 		`INSERT INTO folders(name, path, added_at)
 		 VALUES(?, ?, ?)
-		 ON CONFLICT(path) DO UPDATE SET name = excluded.name`,
+		 ON CONFLICT(path) DO NOTHING`,
 		folder.Name,
 		folder.Path,
 		folder.AddedAt,
@@ -215,6 +215,21 @@ func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
 
 	_, id, err := s.findFolder(folder.Path)
 	return id, err
+}
+
+func (s *folderStore) renameFolder(id int64, name string) error {
+	result, err := s.db.Exec(`UPDATE folders SET name = ? WHERE id = ?`, name, id)
+	if err != nil {
+		return fmt.Errorf("修改文件夹名称: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("确认文件夹名称修改: %w", err)
+	}
+	if updated == 0 {
+		return os.ErrNotExist
+	}
+	return nil
 }
 
 func (s *folderStore) deleteFolder(id int64) error {
