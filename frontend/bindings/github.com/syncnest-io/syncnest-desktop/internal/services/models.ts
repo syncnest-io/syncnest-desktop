@@ -45,6 +45,16 @@ export interface Folder {
     "addedAt": string;
 }
 
+/**
+ * MoveEntryResult reports whether a move completed or was blocked by a name conflict.
+ */
+export interface MoveEntryResult {
+    "moved": boolean;
+    "conflict": boolean;
+    "existingName": string;
+    "existingNames": string[] | null;
+}
+
 export interface UpdateStatus {
     "currentVersion": string;
     "state": string;

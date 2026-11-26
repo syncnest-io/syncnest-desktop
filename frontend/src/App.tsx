@@ -1,6 +1,14 @@
-import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   ArrowLeft,
+  CircleAlert,
   CheckCircle2,
   ChevronRight,
   Cloud,
@@ -36,6 +44,7 @@ type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
 type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
+type MoveConflict = { sourceNames: string[]; destinationName: string; existingNames: string[] }
 
 const preferences = {
   viewMode: 'syncnest.viewMode',
@@ -144,12 +153,13 @@ function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) 
 
 function App() {
   const detailsRequest = useRef(0)
+  const selectionAnchorPath = useRef('')
   const [appView, setAppView] = useState<AppView>('browser')
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
   const [currentPath, setCurrentPath] = useState('')
   const [entries, setEntries] = useState<DirectoryEntry[]>([])
-  const [selectedEntryPath, setSelectedEntryPath] = useState('')
+  const [selectedEntryPaths, setSelectedEntryPaths] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [viewMode, setViewMode] = useState<ViewMode>(() => (
     window.localStorage.getItem(preferences.viewMode) === 'grid' ? 'grid' : 'list'
@@ -185,6 +195,10 @@ function App() {
   const [entryPendingDeletion, setEntryPendingDeletion] = useState<DirectoryEntry | null>(null)
   const [deletingEntry, setDeletingEntry] = useState(false)
   const [deleteEntryError, setDeleteEntryError] = useState('')
+  const [draggedEntryPaths, setDraggedEntryPaths] = useState<string[]>([])
+  const [dropTargetPath, setDropTargetPath] = useState('')
+  const [movingEntry, setMovingEntry] = useState(false)
+  const [moveConflict, setMoveConflict] = useState<MoveConflict | null>(null)
 
   const loadFolders = async () => {
     try {
@@ -270,15 +284,27 @@ function App() {
   }, [detailsTarget, entryPendingDeletion, deletingEntry])
 
   useEffect(() => {
+    if (!moveConflict) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoveConflict(null)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [moveConflict])
+
+  useEffect(() => {
     if (!selectedRoot || !currentPath) {
       setEntries([])
+      setSelectedEntryPaths([])
+      selectionAnchorPath.current = ''
       return
     }
 
     let cancelled = false
     setBrowserLoading(true)
     setBrowserError('')
-    setSelectedEntryPath('')
+    setSelectedEntryPaths([])
+    selectionAnchorPath.current = ''
     void FolderService.ListDirectory(selectedRoot, currentPath)
       .then((listing) => {
         if (!cancelled) setEntries(listing?.entries ?? [])
@@ -394,6 +420,7 @@ function App() {
         setSelectedRoot(nextFolder?.path ?? '')
         setCurrentPath(nextFolder?.path ?? '')
         setEntries([])
+        setSelectedEntryPaths([])
         setQuery('')
       }
       setFolderPendingRemoval(null)
@@ -406,7 +433,8 @@ function App() {
 
   const showEntryMenu = (event: ReactMouseEvent, entry: DirectoryEntry) => {
     event.preventDefault()
-    setSelectedEntryPath(entry.path)
+    setSelectedEntryPaths([entry.path])
+    selectionAnchorPath.current = entry.path
     setEntryContextMenu({
       entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
@@ -446,7 +474,7 @@ function App() {
     try {
       await FolderService.DeleteEntry(selectedRoot, entryPendingDeletion.path)
       setEntries((current) => current.filter((entry) => entry.path !== entryPendingDeletion.path))
-      if (selectedEntryPath === entryPendingDeletion.path) setSelectedEntryPath('')
+      setSelectedEntryPaths((current) => current.filter((path) => path !== entryPendingDeletion.path))
       setEntryPendingDeletion(null)
       setReloadKey((key) => key + 1)
     } catch (reason) {
@@ -454,6 +482,79 @@ function App() {
     } finally {
       setDeletingEntry(false)
     }
+  }
+
+  const startEntryDrag = (event: ReactDragEvent, entry: DirectoryEntry) => {
+    if (movingEntry) {
+      event.preventDefault()
+      return
+    }
+    const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
+    setDraggedEntryPaths(paths)
+    if (!selectedEntryPaths.includes(entry.path)) {
+      setSelectedEntryPaths([entry.path])
+      selectionAnchorPath.current = entry.path
+    }
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', JSON.stringify(paths))
+  }
+
+  const allowFolderDrop = (event: ReactDragEvent, destination: DirectoryEntry) => {
+    if (!destination.isDirectory || draggedEntryPaths.length === 0 || draggedEntryPaths.includes(destination.path) || movingEntry) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'move'
+    setDropTargetPath(destination.path)
+  }
+
+  const leaveFolderDropTarget = (event: ReactDragEvent, destination: DirectoryEntry) => {
+    const nextTarget = event.relatedTarget
+    if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return
+    if (dropTargetPath === destination.path) setDropTargetPath('')
+  }
+
+  const moveEntry = async (event: ReactDragEvent, destination: DirectoryEntry) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const sources = entries.filter((entry) => draggedEntryPaths.includes(entry.path))
+    setDropTargetPath('')
+    if (sources.length === 0 || !destination.isDirectory || draggedEntryPaths.includes(destination.path)) return
+
+    setMovingEntry(true)
+    setBrowserError('')
+    try {
+      const result = await FolderService.MoveEntries(
+        selectedRoot,
+        sources.map((source) => source.path),
+        destination.path,
+      )
+      if (result?.conflict) {
+        setMoveConflict({
+          sourceNames: sources.map((source) => source.name),
+          destinationName: destination.name,
+          existingNames: result.existingNames?.length
+            ? result.existingNames
+            : [result.existingName || sources[0].name],
+        })
+        return
+      }
+      if (!result?.moved) throw new Error('移动文件失败')
+      const movedPaths = new Set(sources.map((source) => source.path))
+      setEntries((current) => current.filter((entry) => !movedPaths.has(entry.path)))
+      setSelectedEntryPaths([])
+      selectionAnchorPath.current = ''
+      setReloadKey((key) => key + 1)
+    } catch (reason) {
+      setBrowserError(reason instanceof Error ? reason.message : '移动文件失败')
+    } finally {
+      setMovingEntry(false)
+      setDraggedEntryPaths([])
+    }
+  }
+
+  const finishEntryDrag = () => {
+    setDraggedEntryPaths([])
+    setDropTargetPath('')
   }
 
   const selectedFolder = folders.find((folder) => folder.path === selectedRoot)
@@ -468,9 +569,37 @@ function App() {
       return !keyword || entry.name.toLocaleLowerCase().includes(keyword)
     })
   }, [entries, query, showHiddenFiles])
-  const selectedEntry = visibleEntries.find((entry) => entry.path === selectedEntryPath)
+  const selectedEntries = visibleEntries.filter((entry) => selectedEntryPaths.includes(entry.path))
+  const selectedEntry = selectedEntries.length === 1 ? selectedEntries[0] : undefined
   const hasFilteredEntries = visibleEntries.length !== entries.length
   const canGoUp = breadcrumbs.length > 1
+
+  const selectEntry = (event: ReactMouseEvent, entry: DirectoryEntry) => {
+    if (event.shiftKey && selectionAnchorPath.current) {
+      const anchorIndex = visibleEntries.findIndex((item) => item.path === selectionAnchorPath.current)
+      const entryIndex = visibleEntries.findIndex((item) => item.path === entry.path)
+      if (anchorIndex >= 0 && entryIndex >= 0) {
+        const start = Math.min(anchorIndex, entryIndex)
+        const end = Math.max(anchorIndex, entryIndex)
+        const range = visibleEntries.slice(start, end + 1).map((item) => item.path)
+        setSelectedEntryPaths((current) => (
+          event.metaKey || event.ctrlKey ? [...new Set([...current, ...range])] : range
+        ))
+        return
+      }
+    }
+    if (event.metaKey || event.ctrlKey) {
+      setSelectedEntryPaths((current) => (
+        current.includes(entry.path)
+          ? current.filter((path) => path !== entry.path)
+          : [...current, entry.path]
+      ))
+      selectionAnchorPath.current = entry.path
+      return
+    }
+    setSelectedEntryPaths([entry.path])
+    selectionAnchorPath.current = entry.path
+  }
 
   const openEntry = (entry: DirectoryEntry) => {
     if (entry.isDirectory) {
@@ -790,13 +919,19 @@ function App() {
                 <div className="file-table-body">
                   {visibleEntries.map((entry) => (
                     <button
-                      className={`file-row${entry.path === selectedEntryPath ? ' selected' : ''}`}
+                      className={`file-row${selectedEntryPaths.includes(entry.path) ? ' selected' : ''}${draggedEntryPaths.includes(entry.path) ? ' dragging' : ''}${entry.path === dropTargetPath ? ' drop-target' : ''}`}
                       type="button"
                       role="row"
                       key={entry.path}
-                      onClick={() => setSelectedEntryPath(entry.path)}
+                      draggable={!movingEntry}
+                      onClick={(event) => selectEntry(event, entry)}
                       onDoubleClick={() => openEntry(entry)}
                       onContextMenu={(event) => showEntryMenu(event, entry)}
+                      onDragStart={(event) => startEntryDrag(event, entry)}
+                      onDragEnd={finishEntryDrag}
+                      onDragOver={(event) => allowFolderDrop(event, entry)}
+                      onDragLeave={(event) => leaveFolderDropTarget(event, entry)}
+                      onDrop={(event) => void moveEntry(event, entry)}
                       title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
                     >
                       <span className={`entry-name ${entry.isDirectory ? 'directory' : ''}`}>
@@ -804,7 +939,7 @@ function App() {
                         <span>{entry.name}</span>
                       </span>
                       <span>{fileKind(entry)}</span>
-                      <span>{entry.isDirectory ? '—' : formatSize(entry.size)}</span>
+                      <span>{formatSize(entry.size)}</span>
                       <span>{formatDate(entry.modifiedAt)}</span>
                     </button>
                   ))}
@@ -814,12 +949,18 @@ function App() {
               <div className="file-grid">
                 {visibleEntries.map((entry) => (
                   <button
-                    className={`file-tile${entry.path === selectedEntryPath ? ' selected' : ''}`}
+                    className={`file-tile${selectedEntryPaths.includes(entry.path) ? ' selected' : ''}${draggedEntryPaths.includes(entry.path) ? ' dragging' : ''}${entry.path === dropTargetPath ? ' drop-target' : ''}`}
                     type="button"
                     key={entry.path}
-                    onClick={() => setSelectedEntryPath(entry.path)}
+                    draggable={!movingEntry}
+                    onClick={(event) => selectEntry(event, entry)}
                     onDoubleClick={() => openEntry(entry)}
                     onContextMenu={(event) => showEntryMenu(event, entry)}
+                    onDragStart={(event) => startEntryDrag(event, entry)}
+                    onDragEnd={finishEntryDrag}
+                    onDragOver={(event) => allowFolderDrop(event, entry)}
+                    onDragLeave={(event) => leaveFolderDropTarget(event, entry)}
+                    onDrop={(event) => void moveEntry(event, entry)}
                     title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
                   >
                     <span className={`tile-icon ${entry.isDirectory ? 'directory' : ''}`}>
@@ -834,10 +975,15 @@ function App() {
 
             <footer className="status-bar">
               <span>{visibleEntries.length} 个项目{hasFilteredEntries ? `（共 ${entries.length} 个）` : ''}</span>
-              {selectedEntry && (
+              {selectedEntries.length > 1 ? (
                 <span className="selection-info">
                   <CheckCircle2 size={13} />
-                  {selectedEntry.name}{selectedEntry.isDirectory ? '' : ` · ${formatSize(selectedEntry.size)}`}
+                  已选择 {selectedEntries.length} 个项目 · {formatSize(selectedEntries.reduce((total, entry) => total + entry.size, 0))}
+                </span>
+              ) : selectedEntry && (
+                <span className="selection-info">
+                  <CheckCircle2 size={13} />
+                  {selectedEntry.name} · {formatSize(selectedEntry.size)}
                 </span>
               )}
             </footer>
@@ -869,6 +1015,50 @@ function App() {
             <Trash2 size={15} />
             移除文件夹
           </button>
+        </div>
+      )}
+
+      {moveConflict && (
+        <div className="dialog-backdrop" onMouseDown={() => setMoveConflict(null)}>
+          <section
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="move-conflict-title"
+            aria-describedby="move-conflict-description"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setMoveConflict(null)}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className="conflict-icon"><CircleAlert size={20} /></div>
+            <div className="dialog-copy">
+              <h2 id="move-conflict-title">
+                {moveConflict.sourceNames.length === 1
+                  ? `无法移动“${moveConflict.sourceNames[0]}”`
+                  : `无法移动 ${moveConflict.sourceNames.length} 个项目`}
+              </h2>
+              <p id="move-conflict-description">
+                “{moveConflict.destinationName}”中已存在同名项目：{moveConflict.existingNames.join('、')}。所有项目均未移动，请先处理冲突后再试。
+              </p>
+            </div>
+            <div className="dialog-actions">
+              <button
+                className="dialog-button primary"
+                type="button"
+                onClick={() => setMoveConflict(null)}
+                autoFocus
+              >
+                知道了
+              </button>
+            </div>
+          </section>
         </div>
       )}
 
@@ -931,7 +1121,7 @@ function App() {
               <dl className="details-grid">
                 <div><dt>名称</dt><dd>{fileDetails.name}</dd></div>
                 <div><dt>类型</dt><dd>{fileDetails.entryType === 'directory' ? '文件夹' : fileDetails.entryType === 'symlink' ? '符号链接' : fileKind(detailsTarget)}</dd></div>
-                <div><dt>大小</dt><dd>{fileDetails.entryType === 'directory' ? '—' : formatSize(fileDetails.size)}</dd></div>
+                <div><dt>大小</dt><dd>{formatSize(fileDetails.size)}</dd></div>
                 <div><dt>同步状态</dt><dd><span className={`sync-badge ${fileDetails.syncStatus}`}>{syncStatusLabel(fileDetails.syncStatus)}</span></dd></div>
                 <div><dt>创建时间</dt><dd>{formatFullDate(fileDetails.createdAt)}</dd></div>
                 <div><dt>修改时间</dt><dd>{formatFullDate(fileDetails.modifiedAt)}</dd></div>

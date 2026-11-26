@@ -265,6 +265,44 @@ func TestListDirectoryReturnsFoldersFirst(t *testing.T) {
 	}
 }
 
+func TestListDirectoryReportsRecursiveDirectorySize(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	directoryPath := filepath.Join(rootPath, "Data_100%")
+	if err := os.MkdirAll(filepath.Join(directoryPath, "Nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directoryPath, "first.bin"), []byte("12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directoryPath, "Nested", "second.bin"), []byte("1234567"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("list directory: %v", err)
+	}
+	if len(listing.Entries) != 1 {
+		t.Fatalf("got %d entries, want 1", len(listing.Entries))
+	}
+	if got := listing.Entries[0].Size; got != 12 {
+		t.Fatalf("recursive directory size = %d, want 12", got)
+	}
+
+	details, err := service.GetFileDetails(rootPath, directoryPath)
+	if err != nil {
+		t.Fatalf("get directory details: %v", err)
+	}
+	if details.Size != 12 {
+		t.Fatalf("directory details size = %d, want 12", details.Size)
+	}
+}
+
 func TestGetFileDetailsComputesAndPersistsHash(t *testing.T) {
 	tempDir := t.TempDir()
 	rootPath := filepath.Join(tempDir, "Workspace")
@@ -365,6 +403,165 @@ func TestDeleteEntryRejectsPathOutsideRegisteredRoot(t *testing.T) {
 	}
 	if _, err := os.Stat(outsidePath); err != nil {
 		t.Fatalf("outside file was changed: %v", err)
+	}
+}
+
+func TestMoveEntryMovesFileAndRebuildsIndex(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Archive")
+	sourcePath := filepath.Join(rootPath, "notes.txt")
+	targetPath := filepath.Join(destinationPath, "notes.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourcePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.MoveEntry(rootPath, sourcePath, destinationPath)
+	if err != nil {
+		t.Fatalf("move entry: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("move result = %#v, want moved", result)
+	}
+	if _, err := os.Stat(sourcePath); !os.IsNotExist(err) {
+		t.Fatalf("source still exists or stat failed unexpectedly: %v", err)
+	}
+	if contents, err := os.ReadFile(targetPath); err != nil || string(contents) != "notes" {
+		t.Fatalf("moved file contents = %q, err = %v", contents, err)
+	}
+
+	var activeOldPath, activeNewPath int
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'notes.txt' AND deleted_at IS NULL`,
+	).Scan(&activeOldPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.store.db.QueryRow(
+		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'Archive/notes.txt' AND deleted_at IS NULL`,
+	).Scan(&activeNewPath); err != nil {
+		t.Fatal(err)
+	}
+	if activeOldPath != 0 || activeNewPath != 1 {
+		t.Fatalf("active old/new index counts = %d/%d, want 0/1", activeOldPath, activeNewPath)
+	}
+}
+
+func TestMoveEntryRejectsDirectoryDescendantAndNameCollision(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	sourceDirectory := filepath.Join(rootPath, "Source")
+	nestedDirectory := filepath.Join(sourceDirectory, "Nested")
+	destinationDirectory := filepath.Join(rootPath, "Destination")
+	if err := os.MkdirAll(nestedDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(destinationDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, "same.txt"), []byte("source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(destinationDirectory, "same.txt"), []byte("destination"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.MoveEntry(rootPath, sourceDirectory, nestedDirectory); err == nil {
+		t.Fatal("expected moving a directory into its descendant to fail")
+	}
+	result, err := service.MoveEntry(rootPath, filepath.Join(rootPath, "same.txt"), destinationDirectory)
+	if err != nil {
+		t.Fatalf("check move collision: %v", err)
+	}
+	if !result.Conflict || result.Moved || result.ExistingName != "same.txt" {
+		t.Fatalf("move collision result = %#v", result)
+	}
+	if contents, err := os.ReadFile(filepath.Join(rootPath, "same.txt")); err != nil || string(contents) != "source" {
+		t.Fatalf("source collision file changed: contents = %q, err = %v", contents, err)
+	}
+}
+
+func TestMoveEntriesMovesAllSelectedItems(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Archive")
+	firstPath := filepath.Join(rootPath, "first.txt")
+	secondPath := filepath.Join(rootPath, "second.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(firstPath, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondPath, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.MoveEntries(rootPath, []string{firstPath, secondPath}, destinationPath)
+	if err != nil {
+		t.Fatalf("move entries: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("move result = %#v, want moved", result)
+	}
+	for _, name := range []string{"first.txt", "second.txt"} {
+		if _, err := os.Stat(filepath.Join(destinationPath, name)); err != nil {
+			t.Fatalf("moved item %q: %v", name, err)
+		}
+	}
+}
+
+func TestMoveEntriesConflictLeavesEverySourceInPlace(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Archive")
+	firstPath := filepath.Join(rootPath, "first.txt")
+	secondPath := filepath.Join(rootPath, "second.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range map[string]string{
+		firstPath:  "first",
+		secondPath: "second",
+		filepath.Join(destinationPath, "second.txt"): "existing",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.MoveEntries(rootPath, []string{firstPath, secondPath}, destinationPath)
+	if err != nil {
+		t.Fatalf("check batch conflict: %v", err)
+	}
+	if !result.Conflict || result.Moved || len(result.ExistingNames) != 1 || result.ExistingNames[0] != "second.txt" {
+		t.Fatalf("move conflict result = %#v", result)
+	}
+	for _, path := range []string{firstPath, secondPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("source moved despite batch conflict: %s: %v", path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !os.IsNotExist(err) {
+		t.Fatalf("non-conflicting source moved despite batch conflict: %v", err)
 	}
 }
 

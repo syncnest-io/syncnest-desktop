@@ -51,6 +51,14 @@ type FileDetails struct {
 	Permissions string `json:"permissions"`
 }
 
+// MoveEntryResult reports whether a move completed or was blocked by a name conflict.
+type MoveEntryResult struct {
+	Moved         bool     `json:"moved"`
+	Conflict      bool     `json:"conflict"`
+	ExistingName  string   `json:"existingName"`
+	ExistingNames []string `json:"existingNames"`
+}
+
 type FolderService struct {
 	app     *application.App
 	store   *folderStore
@@ -228,11 +236,22 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		if err != nil {
 			continue
 		}
+		size := info.Size()
+		if item.IsDir() {
+			relativePath, err := filepath.Rel(resolvedRoot, filepath.Join(resolvedPath, item.Name()))
+			if err != nil {
+				return nil, fmt.Errorf("解析文件夹相对路径: %w", err)
+			}
+			size, err = s.store.directorySize(folderID, filepath.ToSlash(relativePath))
+			if err != nil {
+				return nil, err
+			}
+		}
 		entries = append(entries, DirectoryEntry{
 			Name:        item.Name(),
 			Path:        filepath.Join(resolvedPath, item.Name()),
 			IsDirectory: item.IsDir(),
-			Size:        info.Size(),
+			Size:        size,
 			ModifiedAt:  info.ModTime().Format(time.RFC3339),
 		})
 	}
@@ -284,6 +303,13 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 	} else if info.IsDir() {
 		entryType = "directory"
 	}
+	size := info.Size()
+	if entryType == "directory" {
+		size, err = s.store.directorySize(folderID, filepath.ToSlash(relativePath))
+		if err != nil {
+			return nil, err
+		}
+	}
 	createdAt := ""
 	if created, ok := fileCreationTime(info); ok {
 		createdAt = created.Format(time.RFC3339Nano)
@@ -292,7 +318,7 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 		Name:        info.Name(),
 		Path:        filepath.Join(registeredRoot.Path, filepath.FromSlash(filepath.ToSlash(relativePath))),
 		EntryType:   entryType,
-		Size:        info.Size(),
+		Size:        size,
 		ContentHash: contentHash,
 		SyncStatus:  indexed.syncStatus,
 		CreatedAt:   createdAt,
@@ -321,6 +347,118 @@ func (s *FolderService) DeleteEntry(rootPath, path string) error {
 		return err
 	}
 	return nil
+}
+
+// MoveEntry moves a file or child directory into another directory in the same registered root.
+func (s *FolderService) MoveEntry(rootPath, sourcePath, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	return s.MoveEntries(rootPath, []string{sourcePath}, destinationDirectoryPath)
+}
+
+// MoveEntries moves files or child directories as one prevalidated operation.
+func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(sourcePaths) == 0 {
+		return nil, errors.New("请选择要移动的项目")
+	}
+	_, folderID, resolvedRoot, resolvedDestination, destinationInfo, err := s.resolveEntry(rootPath, destinationDirectoryPath)
+	if err != nil {
+		return nil, err
+	}
+	if !destinationInfo.IsDir() {
+		return nil, errors.New("目标位置不是文件夹")
+	}
+
+	type movePath struct {
+		source string
+		target string
+	}
+	moves := make([]movePath, 0, len(sourcePaths))
+	seenSources := make(map[string]struct{}, len(sourcePaths))
+	seenTargets := make(map[string]struct{}, len(sourcePaths))
+	conflictSet := make(map[string]struct{})
+	conflicts := make([]string, 0)
+	addConflict := func(name string) {
+		if _, exists := conflictSet[name]; exists {
+			return
+		}
+		conflictSet[name] = struct{}{}
+		conflicts = append(conflicts, name)
+	}
+
+	for _, sourcePath := range sourcePaths {
+		_, sourceFolderID, sourceRoot, resolvedSource, sourceInfo, err := s.resolveEntry(rootPath, sourcePath)
+		if err != nil {
+			return nil, err
+		}
+		if sourceFolderID != folderID || sourceRoot != resolvedRoot {
+			return nil, errors.New("不能移动其他已添加目录中的项目")
+		}
+		if resolvedSource == resolvedRoot {
+			return nil, errors.New("不能移动已添加的根目录")
+		}
+		if sourceInfo.IsDir() && pathWithinRoot(resolvedSource, resolvedDestination) {
+			return nil, errors.New("不能将文件夹移动到自身或其子目录")
+		}
+		if _, exists := seenSources[resolvedSource]; exists {
+			continue
+		}
+		seenSources[resolvedSource] = struct{}{}
+
+		targetPath := filepath.Join(resolvedDestination, filepath.Base(resolvedSource))
+		if _, exists := seenTargets[targetPath]; exists {
+			addConflict(filepath.Base(targetPath))
+		}
+		seenTargets[targetPath] = struct{}{}
+		if _, err := os.Lstat(targetPath); err == nil {
+			addConflict(filepath.Base(targetPath))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("检查目标位置: %w", err)
+		}
+		moves = append(moves, movePath{source: resolvedSource, target: targetPath})
+	}
+
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return &MoveEntryResult{
+			Conflict:      true,
+			ExistingName:  conflicts[0],
+			ExistingNames: conflicts,
+		}, nil
+	}
+
+	moved := make([]movePath, 0, len(moves))
+	rollback := func() error {
+		var rollbackErrors []string
+		for index := len(moved) - 1; index >= 0; index-- {
+			item := moved[index]
+			if err := os.Rename(item.target, item.source); err != nil {
+				rollbackErrors = append(rollbackErrors, err.Error())
+			}
+		}
+		if len(rollbackErrors) > 0 {
+			return errors.New(strings.Join(rollbackErrors, "; "))
+		}
+		return nil
+	}
+	for _, item := range moves {
+		if err := os.Rename(item.source, item.target); err != nil {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return nil, fmt.Errorf("移动文件: %v; 回滚失败: %w", err, rollbackErr)
+			}
+			return nil, fmt.Errorf("移动文件: %w", err)
+		}
+		moved = append(moved, item)
+	}
+	if err := s.store.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+		if rollbackErr := rollback(); rollbackErr != nil {
+			return nil, fmt.Errorf("更新索引失败: %v; 回滚失败: %w", err, rollbackErr)
+		}
+		_ = s.store.replaceFolderIndex(folderID, resolvedRoot)
+		return nil, fmt.Errorf("更新索引失败，移动已回滚: %w", err)
+	}
+	return &MoveEntryResult{Moved: true}, nil
 }
 
 func (s *FolderService) resolveEntry(rootPath, path string) (Folder, int64, string, string, os.FileInfo, error) {

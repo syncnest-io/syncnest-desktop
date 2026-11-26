@@ -47,6 +47,20 @@ export function ListFolders(): $CancellablePromise<$models.Folder[] | null> {
 }
 
 /**
+ * MoveEntries moves files or child directories as one prevalidated operation.
+ */
+export function MoveEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(215997498, rootPath, sourcePaths, destinationDirectoryPath);
+}
+
+/**
+ * MoveEntry moves a file or child directory into another directory in the same registered root.
+ */
+export function MoveEntry(rootPath: string, sourcePath: string, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(1718862186, rootPath, sourcePath, destinationDirectoryPath);
+}
+
+/**
  * RemoveFolder removes a registered folder and its index without deleting files from disk.
  */
 export function RemoveFolder(path: string): $CancellablePromise<void> {

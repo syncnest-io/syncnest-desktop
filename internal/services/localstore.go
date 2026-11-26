@@ -261,6 +261,23 @@ func (s *folderStore) entryDetails(folderID int64, relativePath string) (indexed
 	return details, nil
 }
 
+func (s *folderStore) directorySize(folderID int64, relativePath string) (int64, error) {
+	query := `SELECT COALESCE(SUM(size), 0)
+		FROM file_entries
+		WHERE folder_id = ? AND entry_type = 'file' AND deleted_at IS NULL`
+	args := []any{folderID}
+	if relativePath != "" {
+		query += ` AND substr(relative_path, 1, length(?) + 1) = ? || '/'`
+		args = append(args, relativePath, relativePath)
+	}
+
+	var size int64
+	if err := s.db.QueryRow(query, args...).Scan(&size); err != nil {
+		return 0, fmt.Errorf("计算文件夹大小: %w", err)
+	}
+	return size, nil
+}
+
 func (s *folderStore) updateEntryHash(folderID int64, relativePath, contentHash string) error {
 	if _, err := s.db.Exec(
 		`UPDATE file_entries SET content_hash = ?

@@ -143,6 +143,8 @@ button { border: 0; }
 .file-table.compact .file-row { height: 34px; }
 .file-row:hover { background: #f5f8fc; }
 .file-row.selected { color: #454a51; background: #e8f2fc; }
+.file-row.dragging, .file-tile.dragging { opacity: 0.38; }
+.file-row.drop-target { color: #265f93; background: #deefff; box-shadow: inset 0 0 0 1px #83b8e7; }
 .file-row > span:not(.entry-name) { overflow: hidden; padding-left: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .entry-name { display: flex; align-items: center; gap: 9px; min-width: 0; color: #4f5b68; }
 .entry-name.directory { color: #56a0e5; }
@@ -153,6 +155,7 @@ button { border: 0; }
 .file-tile { display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; padding: 8px 7px; color: #606a75; background: transparent; border: 1px solid transparent; border-radius: 7px; cursor: default; }
 .file-tile:hover { background: #f4f7fa; }
 .file-tile.selected { background: #e8f2fc; border-color: #c7def4; }
+.file-tile.drop-target { background: #deefff; border-color: #78afe1; box-shadow: inset 0 0 0 1px rgba(68, 145, 211, 0.18); }
 .tile-icon { display: grid; flex: 0 0 48px; place-items: center; color: #758494; }
 .tile-icon.directory { color: #58a4e9; }
 .tile-name { display: block; width: 100%; overflow: hidden; margin-top: 3px; color: #34393f; font-size: 11px; font-weight: 550; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
@@ -192,6 +195,7 @@ button { border: 0; }
 .dialog-close:hover:not(:disabled) { color: #34393f; background: #f0f2f4; }
 .dialog-close:disabled { opacity: 0.45; cursor: default; }
 .dialog-icon { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 14px; color: #a44039; background: #fff0ee; border-radius: 7px; }
+.conflict-icon { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 14px; color: #967021; background: #fff7dc; border-radius: 7px; }
 .dialog-copy h2 { margin: 0 34px 7px 0; color: #292e34; font-size: 15px; letter-spacing: 0; }
 .dialog-copy p { margin: 0 0 10px; color: #656c75; font-size: 11px; line-height: 1.55; }
 .dialog-copy > span { display: block; overflow: hidden; padding: 7px 9px; color: #777e87; background: #f3f5f7; border-radius: 5px; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
