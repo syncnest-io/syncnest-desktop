@@ -37,3 +37,9 @@ bin
 frontend/dist
 frontend/node_modules
 /testdata/
+
+# Local analysis output
+/graphify-out/
+
+# Android build cache
+/build/android/.gradle/
