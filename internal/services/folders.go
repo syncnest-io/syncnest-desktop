@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -68,6 +69,7 @@ type FolderService struct {
 	app     *application.App
 	store   *folderStore
 	watcher *folderWatcher
+	remote  folderRegistrar
 	mu      sync.Mutex
 }
 
@@ -79,11 +81,16 @@ func NewFolderService(app *application.App) (*FolderService, error) {
 		return nil, err
 	}
 
-	return newFolderService(
+	service, err := newFolderService(
 		app,
 		filepath.Join(dataDir, "syncnest.db"),
 		filepath.Join(dataDir, "folders.json"),
 	)
+	if err != nil {
+		return nil, err
+	}
+	service.remote = newServerFolderRegistrarFromEnvironment()
+	return service, nil
 }
 
 func appDataDirectory() (string, error) {
@@ -725,6 +732,11 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		Name:    filepath.Base(absPath),
 		Path:    absPath,
 		AddedAt: time.Now().Format(time.RFC3339),
+	}
+	if s.remote != nil {
+		if err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime()); err != nil {
+			return nil, err
+		}
 	}
 	folderID, err := s.store.upsertFolder(folder)
 	if err != nil {

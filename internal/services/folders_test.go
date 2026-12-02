@@ -1,14 +1,31 @@
 package services
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+type folderRegistration struct {
+	name       string
+	modifiedAt time.Time
+}
+
+type recordingFolderRegistrar struct {
+	registrations []folderRegistration
+	err           error
+}
+
+func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, modifiedAt time.Time) error {
+	r.registrations = append(r.registrations, folderRegistration{name: name, modifiedAt: modifiedAt})
+	return r.err
+}
 
 func newTestFolderService(t *testing.T, tempDir string) *FolderService {
 	t.Helper()
@@ -86,6 +103,79 @@ func TestAddFolderPersistsAndDeduplicates(t *testing.T) {
 	}
 	if folders[0].Name != "Documents" {
 		t.Fatalf("got name %q, want Documents", folders[0].Name)
+	}
+}
+
+func TestAddFolderRegistersWithServerBeforePersisting(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Projects")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modifiedAt := time.Date(2026, 12, 2, 9, 30, 0, 0, time.Local)
+	if err := os.Chtimes(folderPath, modifiedAt, modifiedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	remote := &recordingFolderRegistrar{}
+	service.remote = remote
+
+	folder, err := service.addFolder(folderPath)
+	if err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if folder.Name != "Projects" {
+		t.Fatalf("folder name = %q, want Projects", folder.Name)
+	}
+	if len(remote.registrations) != 1 {
+		t.Fatalf("server registrations = %d, want 1", len(remote.registrations))
+	}
+	registration := remote.registrations[0]
+	if registration.name != "Projects" || !registration.modifiedAt.Equal(modifiedAt) {
+		t.Fatalf("server registration = %#v", registration)
+	}
+}
+
+func TestAddFolderServerFailureDoesNotPersistLocally(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Projects")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	service.remote = &recordingFolderRegistrar{err: errors.New("server rejected folder")}
+	if _, err := service.addFolder(folderPath); err == nil {
+		t.Fatal("expected the server failure to be returned")
+	}
+	folders, err := service.ListFolders()
+	if err != nil {
+		t.Fatalf("list folders: %v", err)
+	}
+	if len(folders) != 0 {
+		t.Fatalf("persisted folders = %d, want 0", len(folders))
+	}
+}
+
+func TestAddFolderDoesNotRegisterExistingFolderAgain(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Projects")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	remote := &recordingFolderRegistrar{}
+	service.remote = remote
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add existing folder: %v", err)
+	}
+	if len(remote.registrations) != 0 {
+		t.Fatalf("server registrations = %d, want 0", len(remote.registrations))
 	}
 }
 

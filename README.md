@@ -10,7 +10,7 @@ SyncNest 是一个基于 Wails v3、Go 和 React 的桌面文件夹同步客户�
 - 按名称或路径搜索
 - 使用 Wails v3 内置更新器自动检查、下载、校验并安装更新
 
-远端服务器连接和文件同步尚未实现，界面会明确显示为“本地模式”。软件更新来自本仓库的 GitHub Releases，每 6 小时自动检查一次，也可以从侧边栏手动检查。
+添加文件夹时会调用 SyncNest Server 的 `DesktopService/AddFolder` 接口，并在远端创建成功后建立本地索引。文件上传和持续远端同步尚未实现，界面仍会明确显示为“本地模式”。软件更新来自本仓库的 GitHub Releases，每 6 小时自动检查一次，也可以从侧边栏手动检查。
 
 ## 开发
 
@@ -34,6 +34,10 @@ cd .. && go test ./...
 启动时，调试数据保存在仓库内的 `testdata/dev/syncnest.db`，可使用 `task dev:reset` 清空。
 也可以通过 `SYNCNEST_DATA_DIR` 自定义数据目录。首次启动会自动导入同一目录内的旧版
 `folders.json`，原文件会保留作为迁移备份。
+
+连接 SyncNest Server 时默认使用 `http://127.0.0.1:8081`，可通过
+`SYNCNEST_SERVER_URL` 覆盖。调用添加文件夹接口前还需要通过
+`SYNCNEST_ACCESS_TOKEN` 提供有效的 Bearer access token。
 
 ## 发布更新
 

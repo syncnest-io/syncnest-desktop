@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package syncnest.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/v1;syncnestv1";
+
+// DesktopService is the public API consumed by SyncNest desktop clients.
+service DesktopService {
+  rpc Ping(PingRequest) returns (PingResponse);
+  rpc AddFolder(AddFolderRequest) returns (AddFolderResponse);
+  rpc UploadFile(stream UploadFileRequest) returns (UploadFileResponse);
+}
+
+message PingRequest {
+  string client_version = 1;
+}
+
+message PingResponse {
+  string service_name = 1;
+  string server_version = 2;
+  google.protobuf.Timestamp server_time = 3;
+}
+
+message UploadFileRequest {
+  // The first message must contain metadata. All following messages contain
+  // file chunks in order.
+  oneof payload {
+    UploadFileMetadata metadata = 1;
+    bytes chunk = 2;
+  }
+}
+
+message UploadFileMetadata {
+  // An empty parent_id uploads directly below the user's drive root.
+  string parent_id = 1;
+  string name = 2;
+  uint64 size = 3;
+  // content_hash is the lowercase hexadecimal SHA-256 digest used by the
+  // desktop file index.
+  string content_hash = 4;
+  string media_type = 5;
+  google.protobuf.Timestamp modified_at = 6;
+}
+
+message UploadFileResponse {
+  DriveEntry entry = 1;
+}
+
+message DriveEntry {
+  string id = 1;
+  string parent_id = 2;
+  string name = 3;
+  uint64 size = 4;
+  string media_type = 5;
+  uint64 revision = 6;
+  google.protobuf.Timestamp modified_at = 7;
+}
+
+message AddFolderRequest {
+  // An empty parent_id adds the folder directly below the user's drive root.
+  string parent_id = 1;
+  string name = 2;
+  google.protobuf.Timestamp modified_at = 3;
+}
+
+message AddFolderResponse {
+  DriveEntry entry = 1;
+}
