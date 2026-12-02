@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 var scanSequence atomic.Uint64
 
@@ -78,6 +78,7 @@ func (s *folderStore) initialize() error {
 			name TEXT NOT NULL,
 			path TEXT NOT NULL UNIQUE,
 			added_at TEXT NOT NULL,
+			remote_id TEXT NOT NULL DEFAULT '',
 			indexed_at TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS file_entries (
@@ -130,6 +131,15 @@ func (s *folderStore) migrateSchema() error {
 			return fmt.Errorf("迁移文件删除状态: %w", err)
 		}
 	}
+	hasRemoteID, err := tableHasColumn(tx, "folders", "remote_id")
+	if err != nil {
+		return err
+	}
+	if !hasRemoteID {
+		if _, err := tx.Exec(`ALTER TABLE folders ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("迁移服务器目录标识: %w", err)
+		}
+	}
 	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return fmt.Errorf("更新数据库版本: %w", err)
 	}
@@ -164,7 +174,7 @@ func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
 }
 
 func (s *folderStore) listFolders() ([]Folder, error) {
-	rows, err := s.db.Query(`SELECT name, path, added_at FROM folders ORDER BY added_at DESC`)
+	rows, err := s.db.Query(`SELECT name, path, added_at, remote_id FROM folders ORDER BY added_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件夹列表: %w", err)
 	}
@@ -173,7 +183,7 @@ func (s *folderStore) listFolders() ([]Folder, error) {
 	folders := make([]Folder, 0)
 	for rows.Next() {
 		var folder Folder
-		if err := rows.Scan(&folder.Name, &folder.Path, &folder.AddedAt); err != nil {
+		if err := rows.Scan(&folder.Name, &folder.Path, &folder.AddedAt, &folder.RemoteID); err != nil {
 			return nil, fmt.Errorf("读取文件夹: %w", err)
 		}
 		folders = append(folders, folder)
@@ -188,9 +198,9 @@ func (s *folderStore) findFolder(path string) (Folder, int64, error) {
 	var folder Folder
 	var id int64
 	err := s.db.QueryRow(
-		`SELECT id, name, path, added_at FROM folders WHERE path = ?`,
+		`SELECT id, name, path, added_at, remote_id FROM folders WHERE path = ?`,
 		path,
-	).Scan(&id, &folder.Name, &folder.Path, &folder.AddedAt)
+	).Scan(&id, &folder.Name, &folder.Path, &folder.AddedAt, &folder.RemoteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Folder{}, 0, os.ErrNotExist
 	}
@@ -202,12 +212,13 @@ func (s *folderStore) findFolder(path string) (Folder, int64, error) {
 
 func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
 	_, err := s.db.Exec(
-		`INSERT INTO folders(name, path, added_at)
-		 VALUES(?, ?, ?)
+		`INSERT INTO folders(name, path, added_at, remote_id)
+		 VALUES(?, ?, ?, ?)
 		 ON CONFLICT(path) DO NOTHING`,
 		folder.Name,
 		folder.Path,
 		folder.AddedAt,
+		folder.RemoteID,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("保存文件夹: %w", err)

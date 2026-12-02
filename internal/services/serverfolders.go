@@ -2,9 +2,15 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,69 +21,328 @@ import (
 )
 
 const (
-	serverURLEnv         = "SYNCNEST_SERVER_URL"
-	accessTokenEnv       = "SYNCNEST_ACCESS_TOKEN"
-	defaultServerURL     = "http://127.0.0.1:8081"
-	serverRequestTimeout = 15 * time.Second
+	uploadRequestTimeout = 30 * time.Minute
+	uploadChunkSize      = 256 * 1024
 )
 
 type folderRegistrar interface {
-	AddFolder(ctx context.Context, name string, modifiedAt time.Time) error
+	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error)
+	UploadEntry(ctx context.Context, parentID, path string) (*UploadResult, error)
 }
+
+type uploadNode struct {
+	path       string
+	name       string
+	modifiedAt time.Time
+	size       int64
+	directory  bool
+	children   []*uploadNode
+}
+
+type serverCredentials interface {
+	ServerURL() string
+	AccessToken(ctx context.Context) (string, error)
+	ForceRefresh(ctx context.Context) (string, error)
+}
+
+type desktopServiceClientFactory func(baseURL string) syncnestv1.DesktopServiceClient
 
 type serverFolderRegistrar struct {
-	client      syncnestv1.DesktopServiceClient
-	accessToken func() string
+	credentials serverCredentials
+	newClient   desktopServiceClientFactory
 }
 
-func newServerFolderRegistrarFromEnvironment() *serverFolderRegistrar {
-	baseURL := strings.TrimSpace(os.Getenv(serverURLEnv))
-	if baseURL == "" {
-		baseURL = defaultServerURL
-	}
-	httpClient := &http.Client{Timeout: serverRequestTimeout}
-	transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
-	return newServerFolderRegistrar(transport, func() string {
-		return os.Getenv(accessTokenEnv)
+func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serverFolderRegistrar {
+	// RPC contexts bound each request. A client-wide timeout would terminate
+	// large streaming uploads after the short unary request deadline.
+	httpClient := &http.Client{}
+	return newServerFolderRegistrarWithClient(credentials, func(baseURL string) syncnestv1.DesktopServiceClient {
+		transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
+		return syncnestv1.NewDesktopServiceClient(connect.NewClient(transport))
 	})
 }
 
+// newServerFolderRegistrar keeps in-process transport tests independent from HTTP.
 func newServerFolderRegistrar(transport connect.Transport, accessToken func() string) *serverFolderRegistrar {
+	credentials := &staticServerCredentials{accessToken: accessToken}
+	return newServerFolderRegistrarWithClient(credentials, func(string) syncnestv1.DesktopServiceClient {
+		return syncnestv1.NewDesktopServiceClient(connect.NewClient(transport))
+	})
+}
+
+func newServerFolderRegistrarWithClient(credentials serverCredentials, newClient desktopServiceClientFactory) *serverFolderRegistrar {
 	return &serverFolderRegistrar{
-		client:      syncnestv1.NewDesktopServiceClient(connect.NewClient(transport)),
-		accessToken: accessToken,
+		credentials: credentials,
+		newClient:   newClient,
 	}
 }
 
-func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modifiedAt time.Time) error {
-	token := strings.TrimSpace(r.accessToken())
+type staticServerCredentials struct {
+	accessToken func() string
+}
+
+func (*staticServerCredentials) ServerURL() string { return "in-process" }
+
+func (c *staticServerCredentials) AccessToken(context.Context) (string, error) {
+	token := strings.TrimSpace(c.accessToken())
 	if token == "" {
-		return errors.New("未配置 SyncNest Server 访问令牌")
+		return "", errors.New("未配置 SyncNest Server 访问令牌")
+	}
+	return token, nil
+}
+
+func (c *staticServerCredentials) ForceRefresh(ctx context.Context) (string, error) {
+	return c.AccessToken(ctx)
+}
+
+func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error) {
+	return r.addFolder(ctx, "", name, modifiedAt)
+}
+
+func (r *serverFolderRegistrar) addFolder(ctx context.Context, parentID, name string, modifiedAt time.Time) (string, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return "", err
 	}
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	requestContext, callInfo := connect.NewClientContext(requestContext)
-	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
-
-	response, err := r.client.AddFolder(requestContext, &syncnestv1.AddFolderRequest{
+	request := &syncnestv1.AddFolderRequest{
+		ParentId:   parentID,
 		Name:       name,
 		ModifiedAt: timestamppb.New(modifiedAt),
-	})
+	}
+	response, err := callAddFolder(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return "", refreshErr
+		}
+		response, err = callAddFolder(requestContext, client, token, request)
+	}
 	if err != nil {
 		switch connect.CodeOf(err) {
 		case connect.CodeAlreadyExists:
-			return errors.New("SyncNest Server 中已存在同名文件夹")
+			return "", errors.New("SyncNest Server 中已存在同名文件夹")
 		case connect.CodeUnauthenticated:
-			return errors.New("SyncNest Server 访问令牌无效或已过期")
+			return "", errors.New("SyncNest Server 访问令牌无效或已过期")
 		case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
-			return errors.New("无法连接 SyncNest Server")
+			return "", errors.New("无法连接 SyncNest Server")
 		default:
-			return errors.New("SyncNest Server 添加文件夹失败")
+			return "", errors.New("SyncNest Server 添加文件夹失败")
 		}
 	}
 	if response.GetEntry() == nil {
-		return errors.New("SyncNest Server 未返回已添加的文件夹")
+		return "", errors.New("SyncNest Server 未返回已添加的文件夹")
+	}
+	return response.GetEntry().GetId(), nil
+}
+
+func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, parentID, path string) (*UploadResult, error) {
+	root, err := buildUploadNode(path)
+	if err != nil {
+		return nil, err
+	}
+	result := &UploadResult{}
+	if err := r.uploadNode(ctx, parentID, root, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// buildUploadNode validates the complete tree before the first remote mutation.
+func buildUploadNode(path string) (*uploadNode, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取待上传项目: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("不支持上传符号链接 %q", info.Name())
+	}
+	node := &uploadNode{
+		path:       path,
+		name:       info.Name(),
+		modifiedAt: info.ModTime(),
+		size:       info.Size(),
+		directory:  info.IsDir(),
+	}
+	if info.IsDir() {
+		items, err := os.ReadDir(path)
+		if err != nil {
+			return nil, fmt.Errorf("读取待上传文件夹 %q: %w", info.Name(), err)
+		}
+		node.children = make([]*uploadNode, 0, len(items))
+		for _, item := range items {
+			child, err := buildUploadNode(filepath.Join(path, item.Name()))
+			if err != nil {
+				return nil, err
+			}
+			node.children = append(node.children, child)
+		}
+		return node, nil
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("不支持上传特殊文件 %q", info.Name())
+	}
+	return node, nil
+}
+
+func (r *serverFolderRegistrar) uploadNode(ctx context.Context, parentID string, node *uploadNode, result *UploadResult) error {
+	if node.directory {
+		folderID, err := r.addFolder(ctx, parentID, node.name, node.modifiedAt)
+		if err != nil {
+			return fmt.Errorf("上传文件夹 %q: %w", node.name, err)
+		}
+		result.Folders++
+		for _, child := range node.children {
+			if err := r.uploadNode(ctx, folderID, child, result); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := r.uploadFile(ctx, parentID, node); err != nil {
+		return fmt.Errorf("上传文件 %q: %w", node.name, err)
+	}
+	result.Files++
+	result.Bytes += node.size
+	return nil
+}
+
+func (r *serverFolderRegistrar) uploadFile(ctx context.Context, parentID string, node *uploadNode) error {
+	contentHash, mediaType, err := inspectUploadFile(node)
+	if err != nil {
+		return err
+	}
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, uploadRequestTimeout)
+	defer cancel()
+	requestContext, callInfo := connect.NewClientContext(requestContext)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	stream, err := client.UploadFile(requestContext)
+	if err != nil {
+		return mapUploadError(err)
+	}
+	if err := stream.Send(&syncnestv1.UploadFileRequest{
+		Payload: &syncnestv1.UploadFileRequest_Metadata{Metadata: &syncnestv1.UploadFileMetadata{
+			ParentId:    parentID,
+			Name:        node.name,
+			Size:        uint64(node.size),
+			ContentHash: contentHash,
+			MediaType:   mediaType,
+			ModifiedAt:  timestamppb.New(node.modifiedAt),
+		}},
+	}); err != nil {
+		return mapUploadError(err)
+	}
+
+	file, err := os.Open(node.path)
+	if err != nil {
+		return fmt.Errorf("打开文件: %w", err)
+	}
+	defer file.Close()
+	buffer := make([]byte, uploadChunkSize)
+	for {
+		read, readErr := file.Read(buffer)
+		if read > 0 {
+			chunk := append([]byte(nil), buffer[:read]...)
+			if err := stream.Send(&syncnestv1.UploadFileRequest{
+				Payload: &syncnestv1.UploadFileRequest_Chunk{Chunk: chunk},
+			}); err != nil {
+				return mapUploadError(err)
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return fmt.Errorf("读取文件: %w", readErr)
+		}
+	}
+	response, err := stream.CloseAndReceive()
+	if err != nil {
+		return mapUploadError(err)
+	}
+	if response.GetEntry() == nil {
+		return errors.New("SyncNest Server 未返回已上传的文件")
 	}
 	return nil
+}
+
+func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (syncnestv1.DesktopServiceClient, string, error) {
+	serverURL := r.credentials.ServerURL()
+	if serverURL == "" {
+		return nil, "", errNotAuthenticated
+	}
+	token, err := r.credentials.AccessToken(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return r.newClient(serverURL), token, nil
+}
+
+func callAddFolder(ctx context.Context, client syncnestv1.DesktopServiceClient, token string, request *syncnestv1.AddFolderRequest) (*syncnestv1.AddFolderResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.AddFolder(requestContext, request)
+}
+
+func inspectUploadFile(node *uploadNode) (string, string, error) {
+	file, err := os.Open(node.path)
+	if err != nil {
+		return "", "", fmt.Errorf("打开文件: %w", err)
+	}
+	defer file.Close()
+
+	hasher := sha256.New()
+	header := make([]byte, 512)
+	headerSize := 0
+	buffer := make([]byte, uploadChunkSize)
+	var total int64
+	for {
+		read, readErr := file.Read(buffer)
+		if read > 0 {
+			if headerSize < len(header) {
+				headerSize += copy(header[headerSize:], buffer[:read])
+			}
+			if _, err := hasher.Write(buffer[:read]); err != nil {
+				return "", "", fmt.Errorf("计算文件校验和: %w", err)
+			}
+			total += int64(read)
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return "", "", fmt.Errorf("读取文件: %w", readErr)
+		}
+	}
+	if total != node.size {
+		return "", "", errors.New("文件在上传准备期间发生变化，请重试")
+	}
+
+	mediaType := mime.TypeByExtension(strings.ToLower(filepath.Ext(node.name)))
+	if mediaType == "" {
+		mediaType = http.DetectContentType(header[:headerSize])
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), mediaType, nil
+}
+
+func mapUploadError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeAlreadyExists:
+		return errors.New("SyncNest Server 中已存在同名项目")
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	case connect.CodeInvalidArgument:
+		return errors.New("SyncNest Server 拒绝了文件内容或元数据")
+	default:
+		return errors.New("SyncNest Server 上传文件失败")
+	}
 }

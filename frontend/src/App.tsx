@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   Cloud,
+  CloudUpload,
   Copy,
   Eye,
   File,
@@ -25,18 +26,24 @@ import {
   Grid2X2,
   Info,
   List,
+  LockKeyhole,
+  LogIn,
+  LogOut,
   Pencil,
   Plus,
   RefreshCw,
   Rows3,
   Search,
   Scissors,
+  Server,
   Settings,
   Trash2,
+  UserRound,
   X,
 } from 'lucide-react'
-import { FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
+import { AuthService, FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
 import type {
+  AuthSession,
   DirectoryEntry,
   FileDetails,
   Folder as SyncedFolder,
@@ -49,6 +56,7 @@ type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
 type SelectionMarquee = { left: number; top: number; width: number; height: number }
+type UploadStatus = { state: 'uploading' | 'success' | 'error'; message: string }
 type MoveConflict = {
   operation: '复制' | '移动'
   sourceNames: string[]
@@ -65,7 +73,10 @@ const preferences = {
   viewMode: 'syncnest.viewMode',
   showHiddenFiles: 'syncnest.showHiddenFiles',
   compactList: 'syncnest.compactList',
+  serverURL: 'syncnest.serverUrl',
 } as const
+
+const defaultServerURL = 'http://127.0.0.1:8081'
 
 function storedBoolean(key: string, fallback: boolean) {
   const value = window.localStorage.getItem(key)
@@ -127,6 +138,82 @@ function fileKind(entry: DirectoryEntry) {
   return extension ? `${extension.toLocaleUpperCase()} 文件` : '文件'
 }
 
+function LoginView({
+  initialError,
+  onLogin,
+}: {
+  initialError: string
+  onLogin: (session: AuthSession) => void
+}) {
+  const [serverURL, setServerURL] = useState(() => (
+    window.localStorage.getItem(preferences.serverURL) ?? defaultServerURL
+  ))
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [loginError, setLoginError] = useState(initialError)
+
+  const submit = async () => {
+    setSubmitting(true)
+    setLoginError('')
+    try {
+      const session = await AuthService.Login(serverURL, username, password)
+      if (!session) throw new Error('服务器未返回登录会话')
+      window.localStorage.setItem(preferences.serverURL, session.serverUrl)
+      setPassword('')
+      onLogin(session)
+    } catch (reason) {
+      setLoginError(reason instanceof Error ? reason.message : '登录失败')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <main className="login-shell">
+      <div className="login-drag-region" aria-hidden="true" />
+      <section className="login-panel" aria-labelledby="login-title">
+        <div className="login-brand">
+          <div className="login-brand-mark"><Cloud size={23} strokeWidth={2.3} /></div>
+          <div>
+            <strong>SyncNest</strong>
+            <span>桌面客户端</span>
+          </div>
+        </div>
+        <div className="login-heading">
+          <h1 id="login-title">登录</h1>
+          <p>连接到你的 SyncNest Server</p>
+        </div>
+        <form
+          className="login-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void submit()
+          }}
+        >
+          <label className="login-field">
+            <span>服务器地址</span>
+            <div><Server size={15} /><input value={serverURL} onChange={(event) => setServerURL(event.target.value)} disabled={submitting} autoCapitalize="none" spellCheck={false} /></div>
+          </label>
+          <label className="login-field">
+            <span>用户名</span>
+            <div><UserRound size={15} /><input value={username} onChange={(event) => setUsername(event.target.value)} disabled={submitting} autoComplete="username" autoCapitalize="none" autoFocus /></div>
+          </label>
+          <label className="login-field">
+            <span>密码</span>
+            <div><LockKeyhole size={15} /><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={submitting} autoComplete="current-password" /></div>
+          </label>
+          {loginError && <p className="login-error" role="alert"><CircleAlert size={14} />{loginError}</p>}
+          <button className="login-submit" type="submit" disabled={submitting || !serverURL.trim() || !username.trim() || !password}>
+            {submitting ? <RefreshCw className="spin" size={16} /> : <LogIn size={16} />}
+            {submitting ? '正在登录' : '登录'}
+          </button>
+        </form>
+      </section>
+    </main>
+  )
+}
+
 function EntryIcon({ entry, size }: { entry: DirectoryEntry; size: number }) {
   if (entry.isDirectory) return <Folder size={size} fill="currentColor" strokeWidth={1.6} />
 
@@ -172,6 +259,10 @@ function App() {
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
   const [appView, setAppView] = useState<AppView>('browser')
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null)
+  const [authError, setAuthError] = useState('')
+  const [signingOut, setSigningOut] = useState(false)
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
   const [currentPath, setCurrentPath] = useState('')
@@ -223,6 +314,8 @@ function App() {
   const [moveConflict, setMoveConflict] = useState<MoveConflict | null>(null)
   const [entryClipboard, setEntryClipboard] = useState<EntryClipboard | null>(null)
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee | null>(null)
+  const [uploadingPath, setUploadingPath] = useState('')
+  const [uploadStatus, setUploadStatus] = useState<UploadStatus | null>(null)
 
   const loadFolders = async () => {
     try {
@@ -246,7 +339,22 @@ function App() {
   }
 
   useEffect(() => {
-    void loadFolders()
+    const serverURL = window.localStorage.getItem(preferences.serverURL) ?? defaultServerURL
+    void AuthService.RestoreSession(serverURL)
+      .then((session) => {
+        setAuthSession(session)
+        if (session) {
+          window.localStorage.setItem(preferences.serverURL, session.serverUrl)
+          void loadFolders()
+        } else {
+          setLoading(false)
+        }
+      })
+      .catch((reason) => {
+        setAuthError(reason instanceof Error ? reason.message : '无法恢复登录')
+        setLoading(false)
+      })
+      .finally(() => setAuthLoading(false))
     void UpdateService.GetStatus().then(setUpdateStatus).catch(() => undefined)
   }, [])
 
@@ -365,6 +473,31 @@ function App() {
     }
   }
 
+  const completeLogin = (session: AuthSession) => {
+    setAuthSession(session)
+    setAuthError('')
+    setLoading(true)
+    void loadFolders()
+  }
+
+  const logout = async () => {
+    setSigningOut(true)
+    try {
+      await AuthService.Logout()
+      setAuthSession(null)
+      setAppView('browser')
+      setFolders([])
+      setEntries([])
+      setSelectedRoot('')
+      setCurrentPath('')
+      setAuthError('')
+    } catch (reason) {
+      setAuthError(reason instanceof Error ? reason.message : '退出登录失败')
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
   const openRoot = (folder: SyncedFolder) => {
     setAppView('browser')
     setSelectedRoot(folder.path)
@@ -471,8 +604,29 @@ function App() {
     setEntryContextMenu({
       entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 255)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 294)),
     })
+  }
+
+  const uploadEntry = async (entry: DirectoryEntry) => {
+    setEntryContextMenu(null)
+    setUploadingPath(entry.path)
+    setUploadStatus({ state: 'uploading', message: `正在上传“${entry.name}”…` })
+    try {
+      const result = await FolderService.UploadEntry(selectedRoot, entry.path)
+      if (!result) throw new Error('SyncNest Server 未返回上传结果')
+      const summary = entry.isDirectory
+        ? `${result.folders} 个文件夹、${result.files} 个文件（${formatSize(result.bytes)}）`
+        : formatSize(result.bytes)
+      setUploadStatus({ state: 'success', message: `“${entry.name}”上传完成：${summary}` })
+    } catch (reason) {
+      setUploadStatus({
+        state: 'error',
+        message: reason instanceof Error ? reason.message : `“${entry.name}”上传失败`,
+      })
+    } finally {
+      setUploadingPath('')
+    }
   }
 
   const showBrowserMenu = (event: ReactMouseEvent) => {
@@ -865,6 +1019,19 @@ function App() {
     }
   }
 
+  if (authLoading) {
+    return (
+      <main className="login-shell login-loading" aria-label="正在恢复登录">
+        <div className="login-drag-region" aria-hidden="true" />
+        <div className="login-loading-mark"><Cloud size={25} /><RefreshCw className="spin" size={17} /></div>
+      </main>
+    )
+  }
+
+  if (!authSession) {
+    return <LoginView initialError={authError} onLogin={completeLogin} />
+  }
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -907,11 +1074,11 @@ function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="connection-status">
+          <div className="connection-status connected">
             <div className="connection-dot" />
             <div>
-              <strong>本地模式</strong>
-              <span>远端服务尚未连接</span>
+              <strong>{authSession.user.displayName || authSession.user.username}</strong>
+              <span title={authSession.serverUrl}>{authSession.serverUrl.replace(/^https?:\/\//, '')}</span>
             </div>
           </div>
           <button
@@ -936,6 +1103,53 @@ function App() {
 
             <div className="settings-scroll">
               <div className="settings-content">
+                <section className="settings-section" aria-labelledby="account-settings-title">
+                  <div className="settings-section-heading">
+                    <h2 id="account-settings-title">账号</h2>
+                    <p>当前连接的 SyncNest 账号和服务器。</p>
+                  </div>
+
+                  <div className="settings-group">
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <UserRound size={17} />
+                        <div>
+                          <strong>{authSession.user.displayName || authSession.user.username}</strong>
+                          <span>@{authSession.user.username} · {authSession.user.role || 'user'}</span>
+                        </div>
+                      </div>
+                      <span className="account-state"><CheckCircle2 size={14} />已连接</span>
+                    </div>
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <Server size={17} />
+                        <div>
+                          <strong>服务器</strong>
+                          <span>{authSession.serverUrl}</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <LogOut size={17} />
+                        <div>
+                          <strong>{authSession.managedByEnvironment ? '环境变量托管' : '退出登录'}</strong>
+                          <span>{authSession.managedByEnvironment ? '当前会话由开发环境配置提供' : '移除本机保存的登录信息'}</span>
+                        </div>
+                      </div>
+                      <button
+                        className="secondary-button account-logout"
+                        type="button"
+                        onClick={() => void logout()}
+                        disabled={signingOut || authSession.managedByEnvironment}
+                      >
+                        {signingOut ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
+                        {signingOut ? '正在退出' : '退出登录'}
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
                 <section className="settings-section" aria-labelledby="browser-settings-title">
                   <div className="settings-section-heading">
                     <h2 id="browser-settings-title">浏览</h2>
@@ -1150,6 +1364,22 @@ function App() {
               </div>
               <span>{visibleEntries.length} 个项目</span>
             </div>
+
+            {uploadStatus && (
+              <div className={`upload-status ${uploadStatus.state}`} role={uploadStatus.state === 'error' ? 'alert' : 'status'}>
+                {uploadStatus.state === 'uploading'
+                  ? <RefreshCw className="spin" size={14} />
+                  : uploadStatus.state === 'success'
+                    ? <CheckCircle2 size={14} />
+                    : <CircleAlert size={14} />}
+                <span>{uploadStatus.message}</span>
+                {uploadStatus.state !== 'uploading' && (
+                  <button type="button" onClick={() => setUploadStatus(null)} title="关闭" aria-label="关闭上传提示">
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            )}
 
             {browserError ? (
               <div className="browser-message error-message">
@@ -1372,6 +1602,18 @@ function App() {
           style={{ left: entryContextMenu.x, top: entryContextMenu.y }}
           onMouseDown={(event) => event.stopPropagation()}
         >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void uploadEntry(entryContextMenu.entry)}
+            disabled={uploadingPath !== ''}
+          >
+            {uploadingPath === entryContextMenu.entry.path
+              ? <RefreshCw className="spin" size={15} />
+              : <CloudUpload size={15} />}
+            上传
+          </button>
+          <div className="context-separator" />
           <button
             type="button"
             role="menuitem"

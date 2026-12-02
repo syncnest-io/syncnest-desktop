@@ -18,9 +18,10 @@ import (
 
 // Folder is a local folder registered with SyncNest.
 type Folder struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	AddedAt string `json:"addedAt"`
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	AddedAt  string `json:"addedAt"`
+	RemoteID string `json:"-"`
 }
 
 // DirectoryEntry describes one direct child of a registered folder.
@@ -60,6 +61,13 @@ type MoveEntryResult struct {
 	ExistingNames []string `json:"existingNames"`
 }
 
+// UploadResult summarizes one completed upload operation.
+type UploadResult struct {
+	Files   int   `json:"files"`
+	Folders int   `json:"folders"`
+	Bytes   int64 `json:"bytes"`
+}
+
 type entryTransfer struct {
 	source string
 	target string
@@ -75,7 +83,7 @@ type FolderService struct {
 
 const dataDirectoryEnv = "SYNCNEST_DATA_DIR"
 
-func NewFolderService(app *application.App) (*FolderService, error) {
+func NewFolderService(app *application.App, credentials serverCredentials) (*FolderService, error) {
 	dataDir, err := appDataDirectory()
 	if err != nil {
 		return nil, err
@@ -89,7 +97,7 @@ func NewFolderService(app *application.App) (*FolderService, error) {
 	if err != nil {
 		return nil, err
 	}
-	service.remote = newServerFolderRegistrarFromEnvironment()
+	service.remote = newAuthenticatedServerFolderRegistrar(credentials)
 	return service, nil
 }
 
@@ -338,6 +346,29 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 		IndexedAt:   indexed.indexedAt,
 		Permissions: info.Mode().Perm().String(),
 	}, nil
+}
+
+// UploadEntry uploads one file or directory tree to the SyncNest Server drive root.
+func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
+	s.mu.Lock()
+	registeredFolder, _, _, resolvedPath, _, err := s.resolveEntry(rootPath, path)
+	remote := s.remote
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if remote == nil {
+		return nil, errors.New("未配置 SyncNest Server")
+	}
+	if registeredFolder.RemoteID == "" {
+		return nil, errors.New("该根目录缺少服务器目录标识，请移除后重新添加")
+	}
+
+	result, err := remote.UploadEntry(context.Background(), registeredFolder.RemoteID, resolvedPath)
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // DeleteEntry permanently deletes a file or child directory inside a registered folder.
@@ -734,9 +765,11 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		AddedAt: time.Now().Format(time.RFC3339),
 	}
 	if s.remote != nil {
-		if err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime()); err != nil {
+		remoteID, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
+		if err != nil {
 			return nil, err
 		}
+		folder.RemoteID = remoteID
 	}
 	folderID, err := s.store.upsertFolder(folder)
 	if err != nil {

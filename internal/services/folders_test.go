@@ -19,12 +19,25 @@ type folderRegistration struct {
 
 type recordingFolderRegistrar struct {
 	registrations []folderRegistration
+	uploads       []string
+	uploadResult  *UploadResult
 	err           error
 }
 
 func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, modifiedAt time.Time) error {
 	r.registrations = append(r.registrations, folderRegistration{name: name, modifiedAt: modifiedAt})
 	return r.err
+}
+
+func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, path string) (*UploadResult, error) {
+	r.uploads = append(r.uploads, path)
+	if r.err != nil {
+		return nil, r.err
+	}
+	if r.uploadResult != nil {
+		return r.uploadResult, nil
+	}
+	return &UploadResult{}, nil
 }
 
 func newTestFolderService(t *testing.T, tempDir string) *FolderService {
@@ -241,6 +254,66 @@ func TestRenameFolderRejectsEmptyAlias(t *testing.T) {
 	}
 	if _, err := service.RenameFolder(folderPath, "   "); err == nil {
 		t.Fatal("expected an empty alias to be rejected")
+	}
+}
+
+func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	remote := &recordingFolderRegistrar{uploadResult: &UploadResult{Files: 1, Bytes: 5}}
+	service.remote = remote
+
+	result, err := service.UploadEntry(rootPath, filePath)
+	if err != nil {
+		t.Fatalf("upload entry: %v", err)
+	}
+	resolvedFilePath, err := filepath.EvalSymlinks(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remote.uploads) != 1 || remote.uploads[0] != resolvedFilePath {
+		t.Fatalf("server uploads = %#v, want %q", remote.uploads, resolvedFilePath)
+	}
+	if result.Files != 1 || result.Bytes != 5 {
+		t.Fatalf("upload result = %#v", result)
+	}
+}
+
+func TestUploadEntryRejectsPathOutsideRegisteredRoot(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	outsidePath := filepath.Join(tempDir, "outside.txt")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsidePath, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	remote := &recordingFolderRegistrar{}
+	service.remote = remote
+
+	if _, err := service.UploadEntry(rootPath, outsidePath); err == nil {
+		t.Fatal("expected upload outside the registered root to fail")
+	}
+	if len(remote.uploads) != 0 {
+		t.Fatalf("server uploads = %#v, want none", remote.uploads)
 	}
 }
 

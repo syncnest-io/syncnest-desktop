@@ -87,3 +87,10 @@ export function RenameEntry(rootPath: string, path: string, name: string): $Canc
 export function RenameFolder(path: string, name: string): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(1564834897, path, name);
 }
+
+/**
+ * UploadEntry uploads one file or directory tree to the SyncNest Server drive root.
+ */
+export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {
+    return $Call.ByID(1404802166, rootPath, path);
+}

@@ -22,7 +22,8 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
-	folderService, err := services.NewFolderService(app)
+	authService := services.NewAuthService()
+	folderService, err := services.NewFolderService(app, authService)
 	if err != nil {
 		log.Fatalf("configure local database: %v", err)
 	}
@@ -30,6 +31,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("configure updater: %v", err)
 	}
+	app.RegisterService(application.NewService(authService))
 	app.RegisterService(application.NewService(folderService))
 	app.RegisterService(application.NewService(updateService))
 

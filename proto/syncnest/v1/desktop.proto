@@ -13,6 +13,14 @@ service DesktopService {
   rpc UploadFile(stream UploadFileRequest) returns (UploadFileResponse);
 }
 
+// DesktopAuthService authenticates desktop clients on the desktop endpoint.
+service DesktopAuthService {
+  rpc Login(DesktopAuthServiceLoginRequest) returns (DesktopAuthServiceLoginResponse);
+  rpc RefreshToken(DesktopAuthServiceRefreshTokenRequest) returns (DesktopAuthServiceRefreshTokenResponse);
+  rpc GetCurrentUser(DesktopAuthServiceGetCurrentUserRequest) returns (DesktopAuthServiceGetCurrentUserResponse);
+  rpc Logout(DesktopAuthServiceLogoutRequest) returns (DesktopAuthServiceLogoutResponse);
+}
+
 message PingRequest {
   string client_version = 1;
 }
@@ -68,3 +76,46 @@ message AddFolderRequest {
 message AddFolderResponse {
   DriveEntry entry = 1;
 }
+
+message DesktopUser {
+  string id = 1;
+  string username = 2;
+  string display_name = 3;
+  string role = 4;
+}
+
+message DesktopAuthServiceLoginRequest {
+  string username = 1;
+  string password = 2;
+}
+
+message DesktopAuthServiceLoginResponse {
+  DesktopUser user = 1;
+  string access_token = 2;
+  string refresh_token = 3;
+  google.protobuf.Timestamp access_token_expires_at = 4;
+  google.protobuf.Timestamp refresh_token_expires_at = 5;
+}
+
+message DesktopAuthServiceRefreshTokenRequest {
+  string refresh_token = 1;
+}
+
+message DesktopAuthServiceRefreshTokenResponse {
+  string access_token = 1;
+  string refresh_token = 2;
+  google.protobuf.Timestamp access_token_expires_at = 3;
+  google.protobuf.Timestamp refresh_token_expires_at = 4;
+}
+
+message DesktopAuthServiceGetCurrentUserRequest {}
+
+message DesktopAuthServiceGetCurrentUserResponse {
+  DesktopUser user = 1;
+}
+
+message DesktopAuthServiceLogoutRequest {
+  string refresh_token = 1;
+}
+
+message DesktopAuthServiceLogoutResponse {}

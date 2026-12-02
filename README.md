@@ -35,9 +35,11 @@ cd .. && go test ./...
 也可以通过 `SYNCNEST_DATA_DIR` 自定义数据目录。首次启动会自动导入同一目录内的旧版
 `folders.json`，原文件会保留作为迁移备份。
 
-连接 SyncNest Server 时默认使用 `http://127.0.0.1:8081`，可通过
-`SYNCNEST_SERVER_URL` 覆盖。调用添加文件夹接口前还需要通过
-`SYNCNEST_ACCESS_TOKEN` 提供有效的 Bearer access token。
+连接 SyncNest Server 时默认使用 `http://127.0.0.1:8081`。应用启动后可使用
+SyncNest Server 的用户名和密码登录；访问令牌只保存在内存中，刷新令牌保存在
+操作系统安全存储（macOS 钥匙串、Windows 凭据管理器或 Linux Secret Service）中。
+开发环境仍可通过 `SYNCNEST_SERVER_URL` 覆盖服务器地址，并通过
+`SYNCNEST_ACCESS_TOKEN` 提供 Bearer access token 以跳过登录界面。
 
 ## 发布更新
 

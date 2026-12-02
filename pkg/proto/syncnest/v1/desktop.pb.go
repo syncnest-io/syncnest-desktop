@@ -539,6 +539,474 @@ func (x *AddFolderResponse) GetEntry() *DriveEntry {
 	return nil
 }
 
+type DesktopUser struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Username      string                 `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`
+	DisplayName   string                 `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	Role          string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DesktopUser) Reset() {
+	*x = DesktopUser{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopUser) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopUser) ProtoMessage() {}
+
+func (x *DesktopUser) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopUser.ProtoReflect.Descriptor instead.
+func (*DesktopUser) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *DesktopUser) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *DesktopUser) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *DesktopUser) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *DesktopUser) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+type DesktopAuthServiceLoginRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
+	Password      string                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceLoginRequest) Reset() {
+	*x = DesktopAuthServiceLoginRequest{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceLoginRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceLoginRequest) ProtoMessage() {}
+
+func (x *DesktopAuthServiceLoginRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceLoginRequest.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceLoginRequest) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *DesktopAuthServiceLoginRequest) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *DesktopAuthServiceLoginRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+type DesktopAuthServiceLoginResponse struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	User                  *DesktopUser           `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	AccessToken           string                 `protobuf:"bytes,2,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
+	RefreshToken          string                 `protobuf:"bytes,3,opt,name=refresh_token,json=refreshToken,proto3" json:"refresh_token,omitempty"`
+	AccessTokenExpiresAt  *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=access_token_expires_at,json=accessTokenExpiresAt,proto3" json:"access_token_expires_at,omitempty"`
+	RefreshTokenExpiresAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=refresh_token_expires_at,json=refreshTokenExpiresAt,proto3" json:"refresh_token_expires_at,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceLoginResponse) Reset() {
+	*x = DesktopAuthServiceLoginResponse{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceLoginResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceLoginResponse) ProtoMessage() {}
+
+func (x *DesktopAuthServiceLoginResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceLoginResponse.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceLoginResponse) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *DesktopAuthServiceLoginResponse) GetUser() *DesktopUser {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+func (x *DesktopAuthServiceLoginResponse) GetAccessToken() string {
+	if x != nil {
+		return x.AccessToken
+	}
+	return ""
+}
+
+func (x *DesktopAuthServiceLoginResponse) GetRefreshToken() string {
+	if x != nil {
+		return x.RefreshToken
+	}
+	return ""
+}
+
+func (x *DesktopAuthServiceLoginResponse) GetAccessTokenExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.AccessTokenExpiresAt
+	}
+	return nil
+}
+
+func (x *DesktopAuthServiceLoginResponse) GetRefreshTokenExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RefreshTokenExpiresAt
+	}
+	return nil
+}
+
+type DesktopAuthServiceRefreshTokenRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RefreshToken  string                 `protobuf:"bytes,1,opt,name=refresh_token,json=refreshToken,proto3" json:"refresh_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceRefreshTokenRequest) Reset() {
+	*x = DesktopAuthServiceRefreshTokenRequest{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceRefreshTokenRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceRefreshTokenRequest) ProtoMessage() {}
+
+func (x *DesktopAuthServiceRefreshTokenRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceRefreshTokenRequest.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceRefreshTokenRequest) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *DesktopAuthServiceRefreshTokenRequest) GetRefreshToken() string {
+	if x != nil {
+		return x.RefreshToken
+	}
+	return ""
+}
+
+type DesktopAuthServiceRefreshTokenResponse struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	AccessToken           string                 `protobuf:"bytes,1,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
+	RefreshToken          string                 `protobuf:"bytes,2,opt,name=refresh_token,json=refreshToken,proto3" json:"refresh_token,omitempty"`
+	AccessTokenExpiresAt  *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=access_token_expires_at,json=accessTokenExpiresAt,proto3" json:"access_token_expires_at,omitempty"`
+	RefreshTokenExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=refresh_token_expires_at,json=refreshTokenExpiresAt,proto3" json:"refresh_token_expires_at,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceRefreshTokenResponse) Reset() {
+	*x = DesktopAuthServiceRefreshTokenResponse{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceRefreshTokenResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceRefreshTokenResponse) ProtoMessage() {}
+
+func (x *DesktopAuthServiceRefreshTokenResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceRefreshTokenResponse.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceRefreshTokenResponse) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *DesktopAuthServiceRefreshTokenResponse) GetAccessToken() string {
+	if x != nil {
+		return x.AccessToken
+	}
+	return ""
+}
+
+func (x *DesktopAuthServiceRefreshTokenResponse) GetRefreshToken() string {
+	if x != nil {
+		return x.RefreshToken
+	}
+	return ""
+}
+
+func (x *DesktopAuthServiceRefreshTokenResponse) GetAccessTokenExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.AccessTokenExpiresAt
+	}
+	return nil
+}
+
+func (x *DesktopAuthServiceRefreshTokenResponse) GetRefreshTokenExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RefreshTokenExpiresAt
+	}
+	return nil
+}
+
+type DesktopAuthServiceGetCurrentUserRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceGetCurrentUserRequest) Reset() {
+	*x = DesktopAuthServiceGetCurrentUserRequest{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceGetCurrentUserRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceGetCurrentUserRequest) ProtoMessage() {}
+
+func (x *DesktopAuthServiceGetCurrentUserRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceGetCurrentUserRequest.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceGetCurrentUserRequest) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{13}
+}
+
+type DesktopAuthServiceGetCurrentUserResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	User          *DesktopUser           `protobuf:"bytes,1,opt,name=user,proto3" json:"user,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceGetCurrentUserResponse) Reset() {
+	*x = DesktopAuthServiceGetCurrentUserResponse{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceGetCurrentUserResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceGetCurrentUserResponse) ProtoMessage() {}
+
+func (x *DesktopAuthServiceGetCurrentUserResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceGetCurrentUserResponse.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceGetCurrentUserResponse) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *DesktopAuthServiceGetCurrentUserResponse) GetUser() *DesktopUser {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+type DesktopAuthServiceLogoutRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RefreshToken  string                 `protobuf:"bytes,1,opt,name=refresh_token,json=refreshToken,proto3" json:"refresh_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceLogoutRequest) Reset() {
+	*x = DesktopAuthServiceLogoutRequest{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceLogoutRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceLogoutRequest) ProtoMessage() {}
+
+func (x *DesktopAuthServiceLogoutRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceLogoutRequest.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceLogoutRequest) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *DesktopAuthServiceLogoutRequest) GetRefreshToken() string {
+	if x != nil {
+		return x.RefreshToken
+	}
+	return ""
+}
+
+type DesktopAuthServiceLogoutResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DesktopAuthServiceLogoutResponse) Reset() {
+	*x = DesktopAuthServiceLogoutResponse{}
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DesktopAuthServiceLogoutResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DesktopAuthServiceLogoutResponse) ProtoMessage() {}
+
+func (x *DesktopAuthServiceLogoutResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_syncnest_v1_desktop_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DesktopAuthServiceLogoutResponse.ProtoReflect.Descriptor instead.
+func (*DesktopAuthServiceLogoutResponse) Descriptor() ([]byte, []int) {
+	return file_syncnest_v1_desktop_proto_rawDescGZIP(), []int{16}
+}
+
 var File_syncnest_v1_desktop_proto protoreflect.FileDescriptor
 
 const file_syncnest_v1_desktop_proto_rawDesc = "" +
@@ -583,12 +1051,44 @@ const file_syncnest_v1_desktop_proto_rawDesc = "" +
 	"\vmodified_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"modifiedAt\"B\n" +
 	"\x11AddFolderResponse\x12-\n" +
-	"\x05entry\x18\x01 \x01(\v2\x17.syncnest.v1.DriveEntryR\x05entry2\xea\x01\n" +
+	"\x05entry\x18\x01 \x01(\v2\x17.syncnest.v1.DriveEntryR\x05entry\"p\n" +
+	"\vDesktopUser\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
+	"\busername\x18\x02 \x01(\tR\busername\x12!\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x12\n" +
+	"\x04role\x18\x04 \x01(\tR\x04role\"X\n" +
+	"\x1eDesktopAuthServiceLoginRequest\x12\x1a\n" +
+	"\busername\x18\x01 \x01(\tR\busername\x12\x1a\n" +
+	"\bpassword\x18\x02 \x01(\tR\bpassword\"\xbf\x02\n" +
+	"\x1fDesktopAuthServiceLoginResponse\x12,\n" +
+	"\x04user\x18\x01 \x01(\v2\x18.syncnest.v1.DesktopUserR\x04user\x12!\n" +
+	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\x12#\n" +
+	"\rrefresh_token\x18\x03 \x01(\tR\frefreshToken\x12Q\n" +
+	"\x17access_token_expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x14accessTokenExpiresAt\x12S\n" +
+	"\x18refresh_token_expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x15refreshTokenExpiresAt\"L\n" +
+	"%DesktopAuthServiceRefreshTokenRequest\x12#\n" +
+	"\rrefresh_token\x18\x01 \x01(\tR\frefreshToken\"\x98\x02\n" +
+	"&DesktopAuthServiceRefreshTokenResponse\x12!\n" +
+	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\x12#\n" +
+	"\rrefresh_token\x18\x02 \x01(\tR\frefreshToken\x12Q\n" +
+	"\x17access_token_expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x14accessTokenExpiresAt\x12S\n" +
+	"\x18refresh_token_expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x15refreshTokenExpiresAt\")\n" +
+	"'DesktopAuthServiceGetCurrentUserRequest\"X\n" +
+	"(DesktopAuthServiceGetCurrentUserResponse\x12,\n" +
+	"\x04user\x18\x01 \x01(\v2\x18.syncnest.v1.DesktopUserR\x04user\"F\n" +
+	"\x1fDesktopAuthServiceLogoutRequest\x12#\n" +
+	"\rrefresh_token\x18\x01 \x01(\tR\frefreshToken\"\"\n" +
+	" DesktopAuthServiceLogoutResponse2\xea\x01\n" +
 	"\x0eDesktopService\x12;\n" +
 	"\x04Ping\x12\x18.syncnest.v1.PingRequest\x1a\x19.syncnest.v1.PingResponse\x12J\n" +
 	"\tAddFolder\x12\x1d.syncnest.v1.AddFolderRequest\x1a\x1e.syncnest.v1.AddFolderResponse\x12O\n" +
 	"\n" +
-	"UploadFile\x12\x1e.syncnest.v1.UploadFileRequest\x1a\x1f.syncnest.v1.UploadFileResponse(\x01BJZHgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/v1;syncnestv1b\x06proto3"
+	"UploadFile\x12\x1e.syncnest.v1.UploadFileRequest\x1a\x1f.syncnest.v1.UploadFileResponse(\x012\xd7\x03\n" +
+	"\x12DesktopAuthService\x12b\n" +
+	"\x05Login\x12+.syncnest.v1.DesktopAuthServiceLoginRequest\x1a,.syncnest.v1.DesktopAuthServiceLoginResponse\x12w\n" +
+	"\fRefreshToken\x122.syncnest.v1.DesktopAuthServiceRefreshTokenRequest\x1a3.syncnest.v1.DesktopAuthServiceRefreshTokenResponse\x12}\n" +
+	"\x0eGetCurrentUser\x124.syncnest.v1.DesktopAuthServiceGetCurrentUserRequest\x1a5.syncnest.v1.DesktopAuthServiceGetCurrentUserResponse\x12e\n" +
+	"\x06Logout\x12,.syncnest.v1.DesktopAuthServiceLogoutRequest\x1a-.syncnest.v1.DesktopAuthServiceLogoutResponseBJZHgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/v1;syncnestv1b\x06proto3"
 
 var (
 	file_syncnest_v1_desktop_proto_rawDescOnce sync.Once
@@ -602,37 +1102,60 @@ func file_syncnest_v1_desktop_proto_rawDescGZIP() []byte {
 	return file_syncnest_v1_desktop_proto_rawDescData
 }
 
-var file_syncnest_v1_desktop_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_syncnest_v1_desktop_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_syncnest_v1_desktop_proto_goTypes = []any{
-	(*PingRequest)(nil),           // 0: syncnest.v1.PingRequest
-	(*PingResponse)(nil),          // 1: syncnest.v1.PingResponse
-	(*UploadFileRequest)(nil),     // 2: syncnest.v1.UploadFileRequest
-	(*UploadFileMetadata)(nil),    // 3: syncnest.v1.UploadFileMetadata
-	(*UploadFileResponse)(nil),    // 4: syncnest.v1.UploadFileResponse
-	(*DriveEntry)(nil),            // 5: syncnest.v1.DriveEntry
-	(*AddFolderRequest)(nil),      // 6: syncnest.v1.AddFolderRequest
-	(*AddFolderResponse)(nil),     // 7: syncnest.v1.AddFolderResponse
-	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
+	(*PingRequest)(nil),                              // 0: syncnest.v1.PingRequest
+	(*PingResponse)(nil),                             // 1: syncnest.v1.PingResponse
+	(*UploadFileRequest)(nil),                        // 2: syncnest.v1.UploadFileRequest
+	(*UploadFileMetadata)(nil),                       // 3: syncnest.v1.UploadFileMetadata
+	(*UploadFileResponse)(nil),                       // 4: syncnest.v1.UploadFileResponse
+	(*DriveEntry)(nil),                               // 5: syncnest.v1.DriveEntry
+	(*AddFolderRequest)(nil),                         // 6: syncnest.v1.AddFolderRequest
+	(*AddFolderResponse)(nil),                        // 7: syncnest.v1.AddFolderResponse
+	(*DesktopUser)(nil),                              // 8: syncnest.v1.DesktopUser
+	(*DesktopAuthServiceLoginRequest)(nil),           // 9: syncnest.v1.DesktopAuthServiceLoginRequest
+	(*DesktopAuthServiceLoginResponse)(nil),          // 10: syncnest.v1.DesktopAuthServiceLoginResponse
+	(*DesktopAuthServiceRefreshTokenRequest)(nil),    // 11: syncnest.v1.DesktopAuthServiceRefreshTokenRequest
+	(*DesktopAuthServiceRefreshTokenResponse)(nil),   // 12: syncnest.v1.DesktopAuthServiceRefreshTokenResponse
+	(*DesktopAuthServiceGetCurrentUserRequest)(nil),  // 13: syncnest.v1.DesktopAuthServiceGetCurrentUserRequest
+	(*DesktopAuthServiceGetCurrentUserResponse)(nil), // 14: syncnest.v1.DesktopAuthServiceGetCurrentUserResponse
+	(*DesktopAuthServiceLogoutRequest)(nil),          // 15: syncnest.v1.DesktopAuthServiceLogoutRequest
+	(*DesktopAuthServiceLogoutResponse)(nil),         // 16: syncnest.v1.DesktopAuthServiceLogoutResponse
+	(*timestamppb.Timestamp)(nil),                    // 17: google.protobuf.Timestamp
 }
 var file_syncnest_v1_desktop_proto_depIdxs = []int32{
-	8,  // 0: syncnest.v1.PingResponse.server_time:type_name -> google.protobuf.Timestamp
+	17, // 0: syncnest.v1.PingResponse.server_time:type_name -> google.protobuf.Timestamp
 	3,  // 1: syncnest.v1.UploadFileRequest.metadata:type_name -> syncnest.v1.UploadFileMetadata
-	8,  // 2: syncnest.v1.UploadFileMetadata.modified_at:type_name -> google.protobuf.Timestamp
+	17, // 2: syncnest.v1.UploadFileMetadata.modified_at:type_name -> google.protobuf.Timestamp
 	5,  // 3: syncnest.v1.UploadFileResponse.entry:type_name -> syncnest.v1.DriveEntry
-	8,  // 4: syncnest.v1.DriveEntry.modified_at:type_name -> google.protobuf.Timestamp
-	8,  // 5: syncnest.v1.AddFolderRequest.modified_at:type_name -> google.protobuf.Timestamp
+	17, // 4: syncnest.v1.DriveEntry.modified_at:type_name -> google.protobuf.Timestamp
+	17, // 5: syncnest.v1.AddFolderRequest.modified_at:type_name -> google.protobuf.Timestamp
 	5,  // 6: syncnest.v1.AddFolderResponse.entry:type_name -> syncnest.v1.DriveEntry
-	0,  // 7: syncnest.v1.DesktopService.Ping:input_type -> syncnest.v1.PingRequest
-	6,  // 8: syncnest.v1.DesktopService.AddFolder:input_type -> syncnest.v1.AddFolderRequest
-	2,  // 9: syncnest.v1.DesktopService.UploadFile:input_type -> syncnest.v1.UploadFileRequest
-	1,  // 10: syncnest.v1.DesktopService.Ping:output_type -> syncnest.v1.PingResponse
-	7,  // 11: syncnest.v1.DesktopService.AddFolder:output_type -> syncnest.v1.AddFolderResponse
-	4,  // 12: syncnest.v1.DesktopService.UploadFile:output_type -> syncnest.v1.UploadFileResponse
-	10, // [10:13] is the sub-list for method output_type
-	7,  // [7:10] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	8,  // 7: syncnest.v1.DesktopAuthServiceLoginResponse.user:type_name -> syncnest.v1.DesktopUser
+	17, // 8: syncnest.v1.DesktopAuthServiceLoginResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
+	17, // 9: syncnest.v1.DesktopAuthServiceLoginResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
+	17, // 10: syncnest.v1.DesktopAuthServiceRefreshTokenResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
+	17, // 11: syncnest.v1.DesktopAuthServiceRefreshTokenResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
+	8,  // 12: syncnest.v1.DesktopAuthServiceGetCurrentUserResponse.user:type_name -> syncnest.v1.DesktopUser
+	0,  // 13: syncnest.v1.DesktopService.Ping:input_type -> syncnest.v1.PingRequest
+	6,  // 14: syncnest.v1.DesktopService.AddFolder:input_type -> syncnest.v1.AddFolderRequest
+	2,  // 15: syncnest.v1.DesktopService.UploadFile:input_type -> syncnest.v1.UploadFileRequest
+	9,  // 16: syncnest.v1.DesktopAuthService.Login:input_type -> syncnest.v1.DesktopAuthServiceLoginRequest
+	11, // 17: syncnest.v1.DesktopAuthService.RefreshToken:input_type -> syncnest.v1.DesktopAuthServiceRefreshTokenRequest
+	13, // 18: syncnest.v1.DesktopAuthService.GetCurrentUser:input_type -> syncnest.v1.DesktopAuthServiceGetCurrentUserRequest
+	15, // 19: syncnest.v1.DesktopAuthService.Logout:input_type -> syncnest.v1.DesktopAuthServiceLogoutRequest
+	1,  // 20: syncnest.v1.DesktopService.Ping:output_type -> syncnest.v1.PingResponse
+	7,  // 21: syncnest.v1.DesktopService.AddFolder:output_type -> syncnest.v1.AddFolderResponse
+	4,  // 22: syncnest.v1.DesktopService.UploadFile:output_type -> syncnest.v1.UploadFileResponse
+	10, // 23: syncnest.v1.DesktopAuthService.Login:output_type -> syncnest.v1.DesktopAuthServiceLoginResponse
+	12, // 24: syncnest.v1.DesktopAuthService.RefreshToken:output_type -> syncnest.v1.DesktopAuthServiceRefreshTokenResponse
+	14, // 25: syncnest.v1.DesktopAuthService.GetCurrentUser:output_type -> syncnest.v1.DesktopAuthServiceGetCurrentUserResponse
+	16, // 26: syncnest.v1.DesktopAuthService.Logout:output_type -> syncnest.v1.DesktopAuthServiceLogoutResponse
+	20, // [20:27] is the sub-list for method output_type
+	13, // [13:20] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_syncnest_v1_desktop_proto_init() }
@@ -650,9 +1173,9 @@ func file_syncnest_v1_desktop_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_syncnest_v1_desktop_proto_rawDesc), len(file_syncnest_v1_desktop_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   17,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   2,
 		},
 		GoTypes:           file_syncnest_v1_desktop_proto_goTypes,
 		DependencyIndexes: file_syncnest_v1_desktop_proto_depIdxs,

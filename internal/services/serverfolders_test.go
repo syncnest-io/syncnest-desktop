@@ -2,6 +2,12 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,6 +23,114 @@ type testDesktopService struct {
 	wantName     string
 	wantModified time.Time
 	responseErr  error
+}
+
+type retryDesktopService struct {
+	syncnestv1.UnimplementedDesktopServiceHandler
+	tokens []string
+}
+
+func (s *retryDesktopService) AddFolder(ctx context.Context, request *syncnestv1.AddFolderRequest) (*syncnestv1.AddFolderResponse, error) {
+	callInfo, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return nil, connect.NewError(connect.CodeInternal, "missing call info")
+	}
+	token := callInfo.RequestHeader().Get("Authorization")
+	s.tokens = append(s.tokens, token)
+	if token != "Bearer fresh-token" {
+		return nil, connect.NewError(connect.CodeUnauthenticated, "expired token")
+	}
+	return &syncnestv1.AddFolderResponse{Entry: &syncnestv1.DriveEntry{Id: "42", Name: request.GetName()}}, nil
+}
+
+type retryServerCredentials struct {
+	refreshCalls int
+}
+
+func (*retryServerCredentials) ServerURL() string { return "in-process" }
+
+func (*retryServerCredentials) AccessToken(context.Context) (string, error) {
+	return "expired-token", nil
+}
+
+func (c *retryServerCredentials) ForceRefresh(context.Context) (string, error) {
+	c.refreshCalls++
+	return "fresh-token", nil
+}
+
+type uploadedFolder struct {
+	id       string
+	parentID string
+	name     string
+}
+
+type uploadedFile struct {
+	parentID    string
+	name        string
+	size        uint64
+	contentHash string
+	mediaType   string
+	content     []byte
+}
+
+type uploadTestDesktopService struct {
+	syncnestv1.UnimplementedDesktopServiceHandler
+	wantToken string
+	folders   []uploadedFolder
+	files     []uploadedFile
+}
+
+func (s *uploadTestDesktopService) AddFolder(ctx context.Context, request *syncnestv1.AddFolderRequest) (*syncnestv1.AddFolderResponse, error) {
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	id := fmt.Sprintf("folder-%d", len(s.folders)+1)
+	s.folders = append(s.folders, uploadedFolder{id: id, parentID: request.GetParentId(), name: request.GetName()})
+	return &syncnestv1.AddFolderResponse{Entry: &syncnestv1.DriveEntry{Id: id, ParentId: request.GetParentId(), Name: request.GetName()}}, nil
+}
+
+func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream syncnestv1.DesktopServiceUploadFileServerStream) (*syncnestv1.UploadFileResponse, error) {
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	first, err := stream.Receive()
+	if err != nil {
+		return nil, err
+	}
+	metadata := first.GetMetadata()
+	if metadata == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, "metadata required")
+	}
+	file := uploadedFile{
+		parentID:    metadata.GetParentId(),
+		name:        metadata.GetName(),
+		size:        metadata.GetSize(),
+		contentHash: metadata.GetContentHash(),
+		mediaType:   metadata.GetMediaType(),
+	}
+	for {
+		request, err := stream.Receive()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, err
+		}
+		if request.GetMetadata() != nil {
+			return nil, connect.NewError(connect.CodeInvalidArgument, "duplicate metadata")
+		}
+		file.content = append(file.content, request.GetChunk()...)
+	}
+	s.files = append(s.files, file)
+	return &syncnestv1.UploadFileResponse{Entry: &syncnestv1.DriveEntry{Id: fmt.Sprintf("file-%d", len(s.files)), ParentId: file.parentID, Name: file.name}}, nil
+}
+
+func requireTestBearer(ctx context.Context, token string) error {
+	callInfo, ok := connect.CallInfoForServerContext(ctx)
+	if !ok || callInfo.RequestHeader().Get("Authorization") != "Bearer "+token {
+		return connect.NewError(connect.CodeUnauthenticated, "invalid token")
+	}
+	return nil
 }
 
 func (s *testDesktopService) AddFolder(ctx context.Context, request *syncnestv1.AddFolderRequest) (*syncnestv1.AddFolderResponse, error) {
@@ -55,6 +169,31 @@ func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	}
 }
 
+func TestServerFolderRegistrarRefreshesAndRetriesUnauthenticatedRequest(t *testing.T) {
+	service := &retryDesktopService{}
+	credentials := &retryServerCredentials{}
+	transport := newTestDesktopTransport(t, service)
+	registrar := newServerFolderRegistrarWithClient(credentials, func(string) syncnestv1.DesktopServiceClient {
+		return syncnestv1.NewDesktopServiceClient(connect.NewClient(transport))
+	})
+
+	if err := registrar.AddFolder(context.Background(), "Projects", time.Now()); err != nil {
+		t.Fatalf("add server folder: %v", err)
+	}
+	if credentials.refreshCalls != 1 {
+		t.Fatalf("refresh calls = %d, want 1", credentials.refreshCalls)
+	}
+	wantTokens := []string{"Bearer expired-token", "Bearer fresh-token"}
+	if len(service.tokens) != len(wantTokens) {
+		t.Fatalf("request tokens = %#v", service.tokens)
+	}
+	for index, want := range wantTokens {
+		if service.tokens[index] != want {
+			t.Fatalf("request token %d = %q, want %q", index, service.tokens[index], want)
+		}
+	}
+}
+
 func TestServerFolderRegistrarRequiresAccessToken(t *testing.T) {
 	registrar := newServerFolderRegistrar(connectinprocess.New(connect.NewServer()), func() string { return "" })
 	if err := registrar.AddFolder(context.Background(), "Projects", time.Now()); err == nil {
@@ -74,6 +213,88 @@ func TestServerFolderRegistrarMapsAlreadyExists(t *testing.T) {
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
 	if err := registrar.AddFolder(context.Background(), "Projects", modifiedAt); err == nil || err.Error() != "SyncNest Server 中已存在同名文件夹" {
 		t.Fatalf("add server folder error = %v", err)
+	}
+}
+
+func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
+	rootPath := filepath.Join(t.TempDir(), "Package")
+	docsPath := filepath.Join(rootPath, "Docs")
+	if err := os.MkdirAll(docsPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootContent := []byte("root file")
+	nestedContent := []byte("nested file")
+	if err := os.WriteFile(filepath.Join(rootPath, "root.txt"), rootContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docsPath, "readme.md"), nestedContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := &uploadTestDesktopService{wantToken: "access-token"}
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	result, err := registrar.UploadEntry(context.Background(), rootPath)
+	if err != nil {
+		t.Fatalf("upload directory: %v", err)
+	}
+	if result.Files != 2 || result.Folders != 2 || result.Bytes != int64(len(rootContent)+len(nestedContent)) {
+		t.Fatalf("upload result = %#v", result)
+	}
+	if len(service.folders) != 2 {
+		t.Fatalf("uploaded folders = %#v", service.folders)
+	}
+	if service.folders[0].name != "Package" || service.folders[0].parentID != "" {
+		t.Fatalf("root folder = %#v", service.folders[0])
+	}
+	if service.folders[1].name != "Docs" || service.folders[1].parentID != service.folders[0].id {
+		t.Fatalf("nested folder = %#v", service.folders[1])
+	}
+	if len(service.files) != 2 {
+		t.Fatalf("uploaded files = %#v", service.files)
+	}
+
+	filesByName := make(map[string]uploadedFile, len(service.files))
+	for _, file := range service.files {
+		filesByName[file.name] = file
+	}
+	assertUploadedFile(t, filesByName["root.txt"], service.folders[0].id, rootContent)
+	assertUploadedFile(t, filesByName["readme.md"], service.folders[1].id, nestedContent)
+}
+
+func TestServerFolderRegistrarRejectsSymlinkBeforeRemoteMutation(t *testing.T) {
+	rootPath := filepath.Join(t.TempDir(), "Package")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(rootPath, "target.txt")
+	if err := os.WriteFile(targetPath, []byte("target"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetPath, filepath.Join(rootPath, "link.txt")); err != nil {
+		t.Skipf("create symlink: %v", err)
+	}
+
+	service := &uploadTestDesktopService{wantToken: "access-token"}
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	if _, err := registrar.UploadEntry(context.Background(), rootPath); err == nil {
+		t.Fatal("expected symlink upload to fail")
+	}
+	if len(service.folders) != 0 || len(service.files) != 0 {
+		t.Fatalf("remote mutations = folders %#v, files %#v", service.folders, service.files)
+	}
+}
+
+func assertUploadedFile(t *testing.T, file uploadedFile, wantParentID string, wantContent []byte) {
+	t.Helper()
+	wantHash := sha256.Sum256(wantContent)
+	if file.parentID != wantParentID || file.size != uint64(len(wantContent)) || string(file.content) != string(wantContent) {
+		t.Fatalf("uploaded file = %#v, want parent %q and content %q", file, wantParentID, wantContent)
+	}
+	if file.contentHash != hex.EncodeToString(wantHash[:]) {
+		t.Fatalf("content hash = %q, want %x", file.contentHash, wantHash)
+	}
+	if file.mediaType == "" {
+		t.Fatal("media type was empty")
 	}
 }
 
