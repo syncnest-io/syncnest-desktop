@@ -164,8 +164,12 @@ func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	})
 
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
-	if err := registrar.AddFolder(context.Background(), "Projects", modifiedAt); err != nil {
+	remoteID, err := registrar.AddFolder(context.Background(), "Projects", modifiedAt)
+	if err != nil {
 		t.Fatalf("add server folder: %v", err)
+	}
+	if remoteID != "42" {
+		t.Fatalf("remote folder ID = %q, want 42", remoteID)
 	}
 }
 
@@ -177,7 +181,7 @@ func TestServerFolderRegistrarRefreshesAndRetriesUnauthenticatedRequest(t *testi
 		return syncnestv1.NewDesktopServiceClient(connect.NewClient(transport))
 	})
 
-	if err := registrar.AddFolder(context.Background(), "Projects", time.Now()); err != nil {
+	if _, err := registrar.AddFolder(context.Background(), "Projects", time.Now()); err != nil {
 		t.Fatalf("add server folder: %v", err)
 	}
 	if credentials.refreshCalls != 1 {
@@ -196,7 +200,7 @@ func TestServerFolderRegistrarRefreshesAndRetriesUnauthenticatedRequest(t *testi
 
 func TestServerFolderRegistrarRequiresAccessToken(t *testing.T) {
 	registrar := newServerFolderRegistrar(connectinprocess.New(connect.NewServer()), func() string { return "" })
-	if err := registrar.AddFolder(context.Background(), "Projects", time.Now()); err == nil {
+	if _, err := registrar.AddFolder(context.Background(), "Projects", time.Now()); err == nil {
 		t.Fatal("expected a missing access token error")
 	}
 }
@@ -211,7 +215,7 @@ func TestServerFolderRegistrarMapsAlreadyExists(t *testing.T) {
 		responseErr:  connect.NewError(connect.CodeAlreadyExists, "duplicate"),
 	})
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
-	if err := registrar.AddFolder(context.Background(), "Projects", modifiedAt); err == nil || err.Error() != "SyncNest Server 中已存在同名文件夹" {
+	if _, err := registrar.AddFolder(context.Background(), "Projects", modifiedAt); err == nil || err.Error() != "SyncNest Server 中已存在同名文件夹" {
 		t.Fatalf("add server folder error = %v", err)
 	}
 }
@@ -233,7 +237,7 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
 	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
-	result, err := registrar.UploadEntry(context.Background(), rootPath)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", rootPath)
 	if err != nil {
 		t.Fatalf("upload directory: %v", err)
 	}
@@ -243,7 +247,7 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 	if len(service.folders) != 2 {
 		t.Fatalf("uploaded folders = %#v", service.folders)
 	}
-	if service.folders[0].name != "Package" || service.folders[0].parentID != "" {
+	if service.folders[0].name != "Package" || service.folders[0].parentID != "root-42" {
 		t.Fatalf("root folder = %#v", service.folders[0])
 	}
 	if service.folders[1].name != "Docs" || service.folders[1].parentID != service.folders[0].id {
@@ -276,7 +280,7 @@ func TestServerFolderRegistrarRejectsSymlinkBeforeRemoteMutation(t *testing.T) {
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
 	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
-	if _, err := registrar.UploadEntry(context.Background(), rootPath); err == nil {
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", rootPath); err == nil {
 		t.Fatal("expected symlink upload to fail")
 	}
 	if len(service.folders) != 0 || len(service.files) != 0 {

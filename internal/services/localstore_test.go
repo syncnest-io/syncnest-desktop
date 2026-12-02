@@ -66,4 +66,8 @@ func TestOpenFolderStoreMigratesVersionOneDatabase(t *testing.T) {
 	if _, err := store.db.Exec(`SELECT deleted_at FROM file_entries LIMIT 1`); err != nil {
 		t.Fatalf("deleted_at column was not added: %v", err)
 	}
+	var remoteID string
+	if err := store.db.QueryRow(`SELECT remote_id FROM folders LIMIT 1`).Scan(&remoteID); err != sql.ErrNoRows {
+		t.Fatalf("remote_id column was not added: %v", err)
+	}
 }

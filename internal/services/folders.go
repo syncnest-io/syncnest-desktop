@@ -348,7 +348,7 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 	}, nil
 }
 
-// UploadEntry uploads one file or directory tree to the SyncNest Server drive root.
+// UploadEntry uploads one file or directory tree below its registered server root.
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
 	s.mu.Lock()
 	registeredFolder, _, _, resolvedPath, _, err := s.resolveEntry(rootPath, path)

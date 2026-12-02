@@ -20,17 +20,26 @@ type folderRegistration struct {
 type recordingFolderRegistrar struct {
 	registrations []folderRegistration
 	uploads       []string
+	uploadParents []string
 	uploadResult  *UploadResult
+	remoteID      string
 	err           error
 }
 
-func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, modifiedAt time.Time) error {
+func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, modifiedAt time.Time) (string, error) {
 	r.registrations = append(r.registrations, folderRegistration{name: name, modifiedAt: modifiedAt})
-	return r.err
+	if r.err != nil {
+		return "", r.err
+	}
+	if r.remoteID != "" {
+		return r.remoteID, nil
+	}
+	return "remote-root", nil
 }
 
-func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, path string) (*UploadResult, error) {
+func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, path string) (*UploadResult, error) {
 	r.uploads = append(r.uploads, path)
+	r.uploadParents = append(r.uploadParents, parentID)
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -131,7 +140,7 @@ func TestAddFolderRegistersWithServerBeforePersisting(t *testing.T) {
 	}
 
 	service := newTestFolderService(t, tempDir)
-	remote := &recordingFolderRegistrar{}
+	remote := &recordingFolderRegistrar{remoteID: "remote-projects"}
 	service.remote = remote
 
 	folder, err := service.addFolder(folderPath)
@@ -147,6 +156,16 @@ func TestAddFolderRegistersWithServerBeforePersisting(t *testing.T) {
 	registration := remote.registrations[0]
 	if registration.name != "Projects" || !registration.modifiedAt.Equal(modifiedAt) {
 		t.Fatalf("server registration = %#v", registration)
+	}
+	if folder.RemoteID != "remote-projects" {
+		t.Fatalf("remote ID = %q, want remote-projects", folder.RemoteID)
+	}
+	persisted, _, err := service.store.findFolder(folderPath)
+	if err != nil {
+		t.Fatalf("read persisted folder: %v", err)
+	}
+	if persisted.RemoteID != "remote-projects" {
+		t.Fatalf("persisted remote ID = %q, want remote-projects", persisted.RemoteID)
 	}
 }
 
@@ -274,6 +293,9 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	}
 	remote := &recordingFolderRegistrar{uploadResult: &UploadResult{Files: 1, Bytes: 5}}
 	service.remote = remote
+	if _, err := service.store.db.Exec(`UPDATE folders SET remote_id = 'remote-workspace' WHERE path = ?`, rootPath); err != nil {
+		t.Fatal(err)
+	}
 
 	result, err := service.UploadEntry(rootPath, filePath)
 	if err != nil {
@@ -285,6 +307,9 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	}
 	if len(remote.uploads) != 1 || remote.uploads[0] != resolvedFilePath {
 		t.Fatalf("server uploads = %#v, want %q", remote.uploads, resolvedFilePath)
+	}
+	if len(remote.uploadParents) != 1 || remote.uploadParents[0] != "remote-workspace" {
+		t.Fatalf("upload parent IDs = %#v, want remote-workspace", remote.uploadParents)
 	}
 	if result.Files != 1 || result.Bytes != 5 {
 		t.Fatalf("upload result = %#v", result)
@@ -314,6 +339,78 @@ func TestUploadEntryRejectsPathOutsideRegisteredRoot(t *testing.T) {
 	}
 	if len(remote.uploads) != 0 {
 		t.Fatalf("server uploads = %#v, want none", remote.uploads)
+	}
+}
+
+func TestUploadEntryRejectsRootWithoutRemoteID(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	remote := &recordingFolderRegistrar{}
+	service.remote = remote
+
+	if _, err := service.UploadEntry(rootPath, filePath); err == nil || err.Error() != "该根目录缺少服务器目录标识，请移除后重新添加" {
+		t.Fatalf("upload without remote root error = %v", err)
+	}
+	if len(remote.uploads) != 0 {
+		t.Fatalf("server uploads = %#v, want none", remote.uploads)
+	}
+}
+
+func TestUploadEntryKeepsMultipleRootsIndependent(t *testing.T) {
+	tempDir := t.TempDir()
+	firstRoot := filepath.Join(tempDir, "First")
+	secondRoot := filepath.Join(tempDir, "Second")
+	firstFile := filepath.Join(firstRoot, "first.txt")
+	secondFile := filepath.Join(secondRoot, "second.txt")
+	for _, rootPath := range []string{firstRoot, secondRoot} {
+		if err := os.Mkdir(rootPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(firstFile, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondFile, []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	remote := &recordingFolderRegistrar{remoteID: "remote-first"}
+	service.remote = remote
+	if _, err := service.addFolder(firstRoot); err != nil {
+		t.Fatalf("add first root: %v", err)
+	}
+	remote.remoteID = "remote-second"
+	if _, err := service.addFolder(secondRoot); err != nil {
+		t.Fatalf("add second root: %v", err)
+	}
+
+	if _, err := service.UploadEntry(firstRoot, firstFile); err != nil {
+		t.Fatalf("upload first root entry: %v", err)
+	}
+	if _, err := service.UploadEntry(secondRoot, secondFile); err != nil {
+		t.Fatalf("upload second root entry: %v", err)
+	}
+	wantParents := []string{"remote-first", "remote-second"}
+	if len(remote.uploadParents) != len(wantParents) {
+		t.Fatalf("upload parent IDs = %#v", remote.uploadParents)
+	}
+	for index, want := range wantParents {
+		if remote.uploadParents[index] != want {
+			t.Fatalf("upload parent %d = %q, want %q", index, remote.uploadParents[index], want)
+		}
 	}
 }
 
