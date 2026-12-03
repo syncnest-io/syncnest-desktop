@@ -18,6 +18,13 @@ export function AccessToken(): $CancellablePromise<string> {
     return $Call.ByID(1516784852);
 }
 
+/**
+ * CheckServerStatus probes the desktop RPC endpoint without changing authentication state.
+ */
+export function CheckServerStatus(): $CancellablePromise<$models.ServerStatus> {
+    return $Call.ByID(1263006674);
+}
+
 export function ForceRefresh(): $CancellablePromise<string> {
     return $Call.ByID(3367400411);
 }

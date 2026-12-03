@@ -47,6 +47,16 @@ type testDesktopAuthService struct {
 	invalidLogin bool
 }
 
+type testDesktopPingService struct {
+	desktopv1.UnimplementedDesktopServiceHandler
+	response *desktopv1.PingResponse
+	err      error
+}
+
+func (s *testDesktopPingService) Ping(context.Context, *desktopv1.PingRequest) (*desktopv1.PingResponse, error) {
+	return s.response, s.err
+}
+
 func (s *testDesktopAuthService) Login(_ context.Context, request *desktopv1.DesktopAuthServiceLoginRequest) (*desktopv1.DesktopAuthServiceLoginResponse, error) {
 	if s.invalidLogin || request.GetUsername() != "alice" || request.GetPassword() != "secret" {
 		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid credentials")
@@ -168,11 +178,54 @@ func TestNormalizeServerURLRejectsUnsupportedScheme(t *testing.T) {
 	}
 }
 
+func TestAuthServiceCheckServerStatusReportsOnline(t *testing.T) {
+	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
+	service.serverURL = defaultServerURL
+	setTestPingClient(service, &testDesktopPingService{response: &desktopv1.PingResponse{
+		ServiceName:   "syncnest-desktop",
+		ServerVersion: "1.2.3",
+	}})
+
+	status := service.CheckServerStatus()
+	if status.State != "online" || status.ServerVersion != "1.2.3" || status.Message != "" {
+		t.Fatalf("CheckServerStatus() = %#v", status)
+	}
+	if status.CheckedAt == "" || status.LatencyMS < 0 {
+		t.Fatalf("CheckServerStatus() metadata = %#v", status)
+	}
+}
+
+func TestAuthServiceCheckServerStatusDoesNotClearSessionOnFailure(t *testing.T) {
+	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
+	service.serverURL = defaultServerURL
+	service.accessToken = "access-token"
+	service.refreshToken = "refresh-token"
+	service.user = &AuthUser{Username: "alice"}
+	setTestPingClient(service, &testDesktopPingService{err: connect.NewError(connect.CodeUnavailable, "offline")})
+
+	status := service.CheckServerStatus()
+	if status.State != "offline" || status.Message != "无法连接 SyncNest Server" {
+		t.Fatalf("CheckServerStatus() = %#v", status)
+	}
+	if service.serverURL != defaultServerURL || service.accessToken != "access-token" || service.refreshToken != "refresh-token" || service.user == nil {
+		t.Fatalf("CheckServerStatus() changed session state: %#v", service)
+	}
+}
+
 func newTestAuthService(tokens refreshTokenStore, remote desktopv1.DesktopAuthServiceHandler) *AuthService {
 	dispatcher := connect.NewServer()
 	desktopv1.RegisterDesktopAuthServiceHandler(dispatcher, remote)
 	transport := connectinprocess.New(dispatcher)
 	return newAuthService(tokens, func(string) desktopv1.DesktopAuthServiceClient {
 		return desktopv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
-	})
+	}, nil)
+}
+
+func setTestPingClient(service *AuthService, remote desktopv1.DesktopServiceHandler) {
+	dispatcher := connect.NewServer()
+	desktopv1.RegisterDesktopServiceHandler(dispatcher, remote)
+	transport := connectinprocess.New(dispatcher)
+	service.newPingClient = func(string) desktopv1.DesktopServiceClient {
+		return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
+	}
 }

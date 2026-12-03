@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 5
+const schemaVersion = 6
 
 var scanSequence atomic.Uint64
 
@@ -86,8 +86,8 @@ func (s *folderStore) initialize() error {
 			name TEXT NOT NULL,
 			path TEXT NOT NULL UNIQUE,
 			added_at TEXT NOT NULL,
-			remote_folder_id TEXT NOT NULL DEFAULT '',
-			indexed_at TEXT
+			indexed_at TEXT,
+			remote_folder_id TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE TABLE IF NOT EXISTS file_entries (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,14 +99,14 @@ func (s *folderStore) initialize() error {
 			size INTEGER NOT NULL,
 			modified_at TEXT NOT NULL,
 			content_hash TEXT,
+			last_seen_at TEXT NOT NULL,
+			deleted_at TEXT,
 			sync_status TEXT NOT NULL DEFAULT 'pending',
 			remote_entry_id TEXT NOT NULL DEFAULT '',
 			remote_revision INTEGER NOT NULL DEFAULT 0,
 			synced_content_hash TEXT NOT NULL DEFAULT '',
 			synced_size INTEGER,
 			synced_modified_at TEXT,
-			last_seen_at TEXT NOT NULL,
-			deleted_at TEXT,
 			UNIQUE(folder_id, relative_path)
 		)`,
 		`CREATE INDEX IF NOT EXISTS file_entries_parent_idx
@@ -188,11 +188,73 @@ func (s *folderStore) migrateSchema() error {
 			return fmt.Errorf("移除旧服务器目录标识: %w", err)
 		}
 	}
+	if version < 6 {
+		if err := rebuildSchemaV6(tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return fmt.Errorf("更新数据库版本: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交数据库迁移: %w", err)
+	}
+	return nil
+}
+
+func rebuildSchemaV6(tx *sql.Tx) error {
+	statements := []string{
+		`CREATE TABLE folders_v6 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			path TEXT NOT NULL UNIQUE,
+			added_at TEXT NOT NULL,
+			indexed_at TEXT,
+			remote_folder_id TEXT NOT NULL DEFAULT ''
+		)`,
+		`INSERT INTO folders_v6(id, name, path, added_at, indexed_at, remote_folder_id)
+		 SELECT id, name, path, added_at, indexed_at, remote_folder_id FROM folders`,
+		`CREATE TABLE file_entries_v6 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			folder_id INTEGER NOT NULL REFERENCES folders_v6(id) ON DELETE CASCADE,
+			relative_path TEXT NOT NULL,
+			parent_path TEXT NOT NULL,
+			name TEXT NOT NULL,
+			entry_type TEXT NOT NULL CHECK (entry_type IN ('file', 'directory', 'symlink')),
+			size INTEGER NOT NULL,
+			modified_at TEXT NOT NULL,
+			content_hash TEXT,
+			last_seen_at TEXT NOT NULL,
+			deleted_at TEXT,
+			sync_status TEXT NOT NULL DEFAULT 'pending',
+			remote_entry_id TEXT NOT NULL DEFAULT '',
+			remote_revision INTEGER NOT NULL DEFAULT 0,
+			synced_content_hash TEXT NOT NULL DEFAULT '',
+			synced_size INTEGER,
+			synced_modified_at TEXT,
+			UNIQUE(folder_id, relative_path)
+		)`,
+		`INSERT INTO file_entries_v6(
+			id, folder_id, relative_path, parent_path, name, entry_type,
+			size, modified_at, content_hash, last_seen_at, deleted_at,
+			sync_status, remote_entry_id, remote_revision, synced_content_hash,
+			synced_size, synced_modified_at
+		)
+		SELECT id, folder_id, relative_path, parent_path, name, entry_type,
+		       size, modified_at, content_hash, last_seen_at, deleted_at,
+		       sync_status, remote_entry_id, remote_revision, synced_content_hash,
+		       synced_size, synced_modified_at
+		FROM file_entries`,
+		`DROP TABLE file_entries`,
+		`DROP TABLE folders`,
+		`ALTER TABLE folders_v6 RENAME TO folders`,
+		`ALTER TABLE file_entries_v6 RENAME TO file_entries`,
+		`CREATE INDEX file_entries_parent_idx ON file_entries(folder_id, parent_path)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("统一数据库字段顺序: %w", err)
+		}
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ export type {
     FileDetails,
     Folder,
     MoveEntryResult,
+    ServerStatus,
     UpdateStatus,
     UploadResult
 } from "./models.js";

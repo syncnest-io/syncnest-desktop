@@ -24,6 +24,7 @@ const (
 	accessTokenEnv       = "SYNCNEST_ACCESS_TOKEN"
 	defaultServerURL     = "http://127.0.0.1:8081"
 	serverRequestTimeout = 15 * time.Second
+	serverPingTimeout    = 4 * time.Second
 	keyringService       = "io.syncnest.desktop"
 	tokenRefreshLeadTime = 30 * time.Second
 )
@@ -46,6 +47,15 @@ type AuthSession struct {
 	User                 AuthUser `json:"user"`
 	ServerURL            string   `json:"serverUrl"`
 	ManagedByEnvironment bool     `json:"managedByEnvironment"`
+}
+
+// ServerStatus reports whether the configured SyncNest desktop RPC service is reachable.
+type ServerStatus struct {
+	State         string `json:"state"`
+	ServerVersion string `json:"serverVersion"`
+	LatencyMS     int64  `json:"latencyMs"`
+	CheckedAt     string `json:"checkedAt"`
+	Message       string `json:"message"`
 }
 
 type refreshTokenStore interface {
@@ -82,12 +92,14 @@ func keyringAccount(serverURL string) string {
 }
 
 type desktopAuthClientFactory func(baseURL string) desktopv1.DesktopAuthServiceClient
+type desktopPingClientFactory func(baseURL string) desktopv1.DesktopServiceClient
 
 // AuthService owns desktop authentication state and refresh-token persistence.
 type AuthService struct {
 	mu                    sync.Mutex
 	tokens                refreshTokenStore
 	newClient             desktopAuthClientFactory
+	newPingClient         desktopPingClientFactory
 	now                   func() time.Time
 	serverURL             string
 	accessToken           string
@@ -99,14 +111,62 @@ type AuthService struct {
 
 func NewAuthService() *AuthService {
 	httpClient := &http.Client{Timeout: serverRequestTimeout}
-	return newAuthService(systemRefreshTokenStore{}, func(baseURL string) desktopv1.DesktopAuthServiceClient {
-		transport := connecthttp.NewTransport(httpClient, baseURL)
-		return desktopv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
-	})
+	return newAuthService(
+		systemRefreshTokenStore{},
+		func(baseURL string) desktopv1.DesktopAuthServiceClient {
+			transport := connecthttp.NewTransport(httpClient, baseURL)
+			return desktopv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
+		},
+		func(baseURL string) desktopv1.DesktopServiceClient {
+			transport := connecthttp.NewTransport(httpClient, baseURL)
+			return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
+		},
+	)
 }
 
-func newAuthService(tokens refreshTokenStore, newClient desktopAuthClientFactory) *AuthService {
-	return &AuthService{tokens: tokens, newClient: newClient, now: time.Now}
+func newAuthService(
+	tokens refreshTokenStore,
+	newClient desktopAuthClientFactory,
+	newPingClient desktopPingClientFactory,
+) *AuthService {
+	return &AuthService{
+		tokens:        tokens,
+		newClient:     newClient,
+		newPingClient: newPingClient,
+		now:           time.Now,
+	}
+}
+
+// CheckServerStatus probes the desktop RPC endpoint without changing authentication state.
+func (s *AuthService) CheckServerStatus() ServerStatus {
+	checkedAt := time.Now().UTC()
+	status := ServerStatus{
+		State:     "offline",
+		CheckedAt: checkedAt.Format(time.RFC3339),
+	}
+	serverURL := s.ServerURL()
+	if serverURL == "" || s.newPingClient == nil {
+		status.Message = "未配置 SyncNest Server"
+		return status
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), serverPingTimeout)
+	defer cancel()
+	startedAt := time.Now()
+	response, err := s.newPingClient(serverURL).Ping(ctx, &desktopv1.PingRequest{})
+	status.LatencyMS = time.Since(startedAt).Milliseconds()
+	if err != nil {
+		status.Message = serverStatusError(err)
+		return status
+	}
+	if response.GetServiceName() != "syncnest-desktop" {
+		status.Message = "服务器响应无效"
+		return status
+	}
+
+	status.State = "online"
+	status.ServerVersion = response.GetServerVersion()
+	return status
 }
 
 // Login authenticates the user and stores only the refresh token in the OS keyring.
@@ -439,5 +499,14 @@ func desktopAuthError(err error, fallback string) error {
 		return errors.New("无法连接 SyncNest Server")
 	default:
 		return errors.New(fallback)
+	}
+}
+
+func serverStatusError(err error) string {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeCanceled:
+		return "无法连接 SyncNest Server"
+	default:
+		return "服务器响应异常"
 	}
 }

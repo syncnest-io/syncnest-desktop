@@ -75,6 +75,17 @@ export interface MoveEntryResult {
     "existingNames": string[] | null;
 }
 
+/**
+ * ServerStatus reports whether the configured SyncNest desktop RPC service is reachable.
+ */
+export interface ServerStatus {
+    "state": string;
+    "serverVersion": string;
+    "latencyMs": number;
+    "checkedAt": string;
+    "message": string;
+}
+
 export interface UpdateStatus {
     "currentVersion": string;
     "state": string;

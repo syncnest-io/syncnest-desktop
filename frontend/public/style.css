@@ -94,10 +94,14 @@ button { border: 0; }
 .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid rgba(35, 39, 47, 0.09); }
 .connection-status { display: flex; align-items: flex-start; gap: 9px; padding: 8px 9px 4px; }
 .connection-dot { flex: 0 0 8px; width: 8px; height: 8px; margin-top: 4px; background: #a8adb5; border-radius: 50%; box-shadow: 0 0 0 3px rgba(168, 173, 181, 0.16); }
-.connection-status.connected .connection-dot { background: #2f9a61; box-shadow: 0 0 0 3px rgba(47, 154, 97, 0.14); }
+.connection-status.online .connection-dot { background: #2f9a61; box-shadow: 0 0 0 3px rgba(47, 154, 97, 0.14); }
+.connection-status.offline .connection-dot { background: #c84c4c; box-shadow: 0 0 0 3px rgba(200, 76, 76, 0.14); }
+.connection-status.checking .connection-dot { animation: connection-pulse 1.4s ease-in-out infinite; }
 .connection-status strong, .connection-status span { display: block; }
 .connection-status strong { margin-bottom: 3px; color: #454a52; font-size: 11px; font-weight: 650; }
 .connection-status span { color: #8a8f97; font-size: 10px; line-height: 1.3; }
+@keyframes connection-pulse { 50% { opacity: 0.42; } }
+@media (prefers-reduced-motion: reduce) { .connection-status.checking .connection-dot { animation: none; } }
 .settings-menu-item { display: grid; grid-template-columns: 19px minmax(0, 1fr) 14px; align-items: center; gap: 7px; width: 100%; height: 36px; padding: 0 9px; color: #51565e; background: transparent; border-radius: 6px; text-align: left; cursor: pointer; }
 .settings-menu-item > span { font-size: 12px; font-weight: 600; }
 .settings-menu-item > svg:last-child { color: #92979e; }

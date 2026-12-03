@@ -54,11 +54,13 @@ import type {
   DirectoryEntry,
   FileDetails,
   Folder as SyncedFolder,
+  ServerStatus,
   UpdateStatus,
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services/models'
 
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
+type ServerConnectionState = 'checking' | 'online' | 'offline'
 type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
@@ -93,6 +95,8 @@ const preferences = {
 
 const defaultServerURL = 'http://127.0.0.1:8081'
 const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
+const serverCheckIntervalMS = 30_000
+const serverCheckRetryMS = 1_500
 
 function storedBoolean(key: string, fallback: boolean) {
   const value = window.localStorage.getItem(key)
@@ -315,6 +319,9 @@ function App() {
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
   const [authError, setAuthError] = useState('')
   const [signingOut, setSigningOut] = useState(false)
+  const [serverConnection, setServerConnection] = useState<ServerConnectionState>('checking')
+  const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
+  const serverCheckFailures = useRef(0)
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
   const [currentPath, setCurrentPath] = useState('')
@@ -412,6 +419,72 @@ function App() {
       .finally(() => setAuthLoading(false))
     void UpdateService.GetStatus().then(setUpdateStatus).catch(() => undefined)
   }, [])
+
+  useEffect(() => {
+    if (!authSession) {
+      serverCheckFailures.current = 0
+      setServerConnection('checking')
+      setServerStatus(null)
+      return
+    }
+
+    let cancelled = false
+    let checking = false
+    let retryTimer: number | undefined
+
+    const recordFailure = (status?: ServerStatus) => {
+      serverCheckFailures.current += 1
+      if (serverCheckFailures.current >= 2) {
+        if (status) setServerStatus(status)
+        setServerConnection('offline')
+        return
+      }
+      window.clearTimeout(retryTimer)
+      retryTimer = window.setTimeout(() => void checkServer(), serverCheckRetryMS)
+    }
+
+    const checkServer = async () => {
+      if (checking || cancelled) return
+      checking = true
+      try {
+        const status = await AuthService.CheckServerStatus()
+        if (cancelled) return
+        if (status.state === 'online') {
+          window.clearTimeout(retryTimer)
+          serverCheckFailures.current = 0
+          setServerStatus(status)
+          setServerConnection('online')
+        } else {
+          recordFailure(status)
+        }
+      } catch {
+        if (!cancelled) recordFailure()
+      } finally {
+        checking = false
+      }
+    }
+
+    serverCheckFailures.current = 0
+    setServerConnection('checking')
+    setServerStatus(null)
+    void checkServer()
+
+    const interval = window.setInterval(() => void checkServer(), serverCheckIntervalMS)
+    const checkWhenVisible = () => {
+      if (document.visibilityState === 'visible') void checkServer()
+    }
+    const checkWhenFocused = () => void checkServer()
+    document.addEventListener('visibilitychange', checkWhenVisible)
+    window.addEventListener('focus', checkWhenFocused)
+
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+      window.clearTimeout(retryTimer)
+      document.removeEventListener('visibilitychange', checkWhenVisible)
+      window.removeEventListener('focus', checkWhenFocused)
+    }
+  }, [authSession])
 
   useEffect(() => {
     window.localStorage.setItem(preferences.viewMode, viewMode)
@@ -1155,6 +1228,13 @@ function App() {
     return <LoginView initialError={authError} onLogin={completeLogin} />
   }
 
+  const serverConnectionLabel = serverConnection === 'online'
+    ? '服务器在线'
+    : serverConnection === 'offline' ? '服务器离线' : '正在检测'
+  const serverConnectionTitle = serverConnection === 'online' && serverStatus
+    ? [serverConnectionLabel, serverStatus.serverVersion ? `v${serverStatus.serverVersion}` : '', `${serverStatus.latencyMs} ms`].filter(Boolean).join(' · ')
+    : serverStatus?.message || serverConnectionLabel
+
   return (
     <div className="app-shell">
       <aside className="sidebar" onContextMenu={(event) => event.preventDefault()}>
@@ -1197,10 +1277,10 @@ function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="connection-status connected">
+          <div className={`connection-status ${serverConnection}`} title={serverConnectionTitle}>
             <div className="connection-dot" />
             <div>
-              <strong>{authSession.user.displayName || authSession.user.username}</strong>
+              <strong>{serverConnectionLabel}</strong>
               <span title={authSession.serverUrl}>{authSession.serverUrl.replace(/^https?:\/\//, '')}</span>
             </div>
           </div>
