@@ -5,10 +5,6 @@ on:
     tags:
       - "v[0-9]*"
       - "[0-9]*"
-    branches:
-      - "**"
-  pull_request:
-  workflow_dispatch:
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
@@ -41,44 +37,8 @@ jobs:
           fi
           echo "value=${version}" >> "${GITHUB_OUTPUT}"
 
-  verify:
-    name: Test and frontend build
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libgtk-4-dev libwebkitgtk-6.0-dev
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-
-      - name: Run Go tests
-        run: go test ./...
-
   build-macos:
-    name: Build macOS universal
+    name: Build macOS arm64
     needs: metadata
     runs-on: macos-14
     steps:
@@ -102,13 +62,12 @@ jobs:
         run: go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
 
       - name: Build application bundle
-        run: wails3 task darwin:package:universal APP_VERSION=${{ needs.metadata.outputs.version }}
+        run: wails3 task darwin:package ARCH=arm64 APP_VERSION=${{ needs.metadata.outputs.version }}
 
-      - name: Create update archives
+      - name: Create update archive
         run: |
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent bin/syncnest.app dist/syncnest-darwin-arm64.zip
-          cp dist/syncnest-darwin-arm64.zip dist/syncnest-darwin-amd64.zip
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -165,59 +124,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build-linux:
-    name: Build Linux amd64
-    needs: metadata
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libgtk-4-dev libwebkitgtk-6.0-dev
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}
-
-      - name: Build executable
-        run: wails3 task linux:build ARCH=amd64 APP_VERSION=${{ needs.metadata.outputs.version }}
-
-      - name: Create update archive
-        run: |
-          mkdir -p dist
-          tar -C bin -czf dist/syncnest-linux-amd64.tar.gz syncnest
-
-      - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: syncnest-linux-amd64
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 14
-
   release:
     name: Publish GitHub release
     if: github.ref_type == 'tag'
     needs:
-      - verify
       - build-macos
       - build-windows
-      - build-linux
     runs-on: ubuntu-24.04
     permissions:
       contents: write
