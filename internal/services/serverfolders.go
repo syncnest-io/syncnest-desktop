@@ -16,7 +16,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	drivev1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive"
+	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -52,7 +52,7 @@ type serverCredentials interface {
 	ForceRefresh(ctx context.Context) (string, error)
 }
 
-type desktopServiceClientFactory func(baseURL string) drivev1.DesktopServiceClient
+type desktopServiceClientFactory func(baseURL string) desktopv1.DesktopServiceClient
 
 type serverFolderRegistrar struct {
 	credentials serverCredentials
@@ -63,17 +63,17 @@ func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serve
 	// RPC contexts bound each request. A client-wide timeout would terminate
 	// large streaming uploads after the short unary request deadline.
 	httpClient := &http.Client{}
-	return newServerFolderRegistrarWithClient(credentials, func(baseURL string) drivev1.DesktopServiceClient {
+	return newServerFolderRegistrarWithClient(credentials, func(baseURL string) desktopv1.DesktopServiceClient {
 		transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
-		return drivev1.NewDesktopServiceClient(connect.NewClient(transport))
+		return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
 	})
 }
 
 // newServerFolderRegistrar keeps in-process transport tests independent from HTTP.
 func newServerFolderRegistrar(transport connect.Transport, accessToken func() string) *serverFolderRegistrar {
 	credentials := &staticServerCredentials{accessToken: accessToken}
-	return newServerFolderRegistrarWithClient(credentials, func(string) drivev1.DesktopServiceClient {
-		return drivev1.NewDesktopServiceClient(connect.NewClient(transport))
+	return newServerFolderRegistrarWithClient(credentials, func(string) desktopv1.DesktopServiceClient {
+		return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
 	})
 }
 
@@ -110,7 +110,7 @@ func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modi
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &drivev1.AddFolderRequest{Name: name, ModifiedAt: timestamppb.New(modifiedAt)}
+	request := &desktopv1.AddFolderRequest{Name: name, ModifiedAt: timestamppb.New(modifiedAt)}
 	response, err := callAddFolder(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
@@ -136,7 +136,7 @@ func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID strin
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &drivev1.DeleteFolderRequest{FolderId: folderID}
+	request := &desktopv1.DeleteFolderRequest{FolderId: folderID}
 	_, err = callDeleteFolder(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
@@ -166,7 +166,7 @@ func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, rel
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &drivev1.ListDirectoryRequest{FolderId: folderID, RelativePath: relativePath}
+	request := &desktopv1.ListDirectoryRequest{FolderId: folderID, RelativePath: relativePath}
 	response, err := callListDirectory(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
@@ -206,7 +206,7 @@ func (r *serverFolderRegistrar) addDirectory(ctx context.Context, folderID, pare
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &drivev1.AddDirectoryRequest{
+	request := &desktopv1.AddDirectoryRequest{
 		FolderId:   folderID,
 		ParentId:   parentID,
 		Name:       name,
@@ -318,8 +318,8 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, folderID, parent
 	if err != nil {
 		return mapUploadError(err)
 	}
-	if err := stream.Send(&drivev1.UploadFileRequest{
-		Payload: &drivev1.UploadFileRequest_Metadata{Metadata: &drivev1.UploadFileMetadata{
+	if err := stream.Send(&desktopv1.UploadFileRequest{
+		Payload: &desktopv1.UploadFileRequest_Metadata{Metadata: &desktopv1.UploadFileMetadata{
 			FolderId:    folderID,
 			ParentId:    parentID,
 			Name:        node.name,
@@ -342,8 +342,8 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, folderID, parent
 		read, readErr := file.Read(buffer)
 		if read > 0 {
 			chunk := append([]byte(nil), buffer[:read]...)
-			if err := stream.Send(&drivev1.UploadFileRequest{
-				Payload: &drivev1.UploadFileRequest_Chunk{Chunk: chunk},
+			if err := stream.Send(&desktopv1.UploadFileRequest{
+				Payload: &desktopv1.UploadFileRequest_Chunk{Chunk: chunk},
 			}); err != nil {
 				return mapUploadError(err)
 			}
@@ -365,7 +365,7 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, folderID, parent
 	return nil
 }
 
-func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (drivev1.DesktopServiceClient, string, error) {
+func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (desktopv1.DesktopServiceClient, string, error) {
 	serverURL := r.credentials.ServerURL()
 	if serverURL == "" {
 		return nil, "", errNotAuthenticated
@@ -377,19 +377,19 @@ func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (drivev
 	return r.newClient(serverURL), token, nil
 }
 
-func callAddFolder(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.AddFolderRequest) (*drivev1.AddFolderResponse, error) {
+func callAddFolder(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.AddFolderRequest) (*desktopv1.AddFolderResponse, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.AddFolder(requestContext, request)
 }
 
-func callAddDirectory(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.AddDirectoryRequest) (*drivev1.AddDirectoryResponse, error) {
+func callAddDirectory(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.AddDirectoryRequest) (*desktopv1.AddDirectoryResponse, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.AddDirectory(requestContext, request)
 }
 
-func callListDirectory(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.ListDirectoryRequest) (*drivev1.ListDirectoryResponse, error) {
+func callListDirectory(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.ListDirectoryRequest) (*desktopv1.ListDirectoryResponse, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.ListDirectory(requestContext, request)
@@ -419,7 +419,7 @@ func mapAddFolderError(err error) error {
 	}
 }
 
-func callDeleteFolder(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.DeleteFolderRequest) (*drivev1.DeleteFolderResponse, error) {
+func callDeleteFolder(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.DeleteFolderRequest) (*desktopv1.DeleteFolderResponse, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.DeleteFolder(requestContext, request)

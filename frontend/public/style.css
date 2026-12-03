@@ -207,8 +207,11 @@ button { border: 0; }
 .file-tile:hover { background: #f4f7fa; }
 .file-tile.selected { background: #e8f2fc; border-color: #c7def4; }
 .file-tile.drop-target { background: #deefff; border-color: #78afe1; box-shadow: inset 0 0 0 1px rgba(68, 145, 211, 0.18); }
-.tile-icon { display: grid; flex: 0 0 48px; place-items: center; color: #758494; }
+.tile-icon { position: relative; display: grid; flex: 0 0 48px; place-items: center; color: #758494; }
 .tile-icon.directory { color: #58a4e9; }
+.tile-sync-status { position: absolute; right: -2px; bottom: -1px; display: grid; place-items: center; width: 20px; height: 20px; color: white; background: #2479bd; border: 2px solid white; border-radius: 50%; box-shadow: 0 1px 3px rgba(32, 43, 54, 0.22); }
+.tile-sync-status.download { background: #2d8258; }
+.tile-sync-status > svg { flex: 0 0 auto; }
 .tile-name { display: block; width: 100%; overflow: hidden; margin-top: 3px; color: #34393f; font-size: 11px; font-weight: 550; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .tile-kind { display: block; width: 100%; overflow: hidden; margin-top: 3px; color: #969ba2; font-size: 9px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .selection-marquee { position: fixed; z-index: 12; pointer-events: none; background: rgba(33, 126, 218, 0.12); border: 1px solid rgba(28, 111, 193, 0.58); border-radius: 2px; }

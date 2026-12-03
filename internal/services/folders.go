@@ -75,11 +75,12 @@ type entryTransfer struct {
 }
 
 type FolderService struct {
-	app     *application.App
-	store   *folderStore
-	watcher *folderWatcher
-	remote  folderRegistrar
-	mu      sync.Mutex
+	app             *application.App
+	store           *folderStore
+	watcher         *folderWatcher
+	remote          folderRegistrar
+	openFileManager func(string, bool) error
+	mu              sync.Mutex
 }
 
 const dataDirectoryEnv = "SYNCNEST_DATA_DIR"
@@ -129,6 +130,7 @@ func newFolderService(app *application.App, databasePath, legacyConfigPath strin
 	}
 	service := &FolderService{app: app, store: store}
 	if app != nil {
+		service.openFileManager = app.Env.OpenFileManager
 		watcher, err := newFolderWatcher(service)
 		if err != nil {
 			store.db.Close()
@@ -147,6 +149,32 @@ func (s *FolderService) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.store.db.Close()
+}
+
+// OpenInFileManager opens a registered root or one of its entries in the system file manager.
+func (s *FolderService) OpenInFileManager(rootPath, path string) error {
+	s.mu.Lock()
+	_, _, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolvedTarget, err := filepath.EvalSymlinks(resolvedPath)
+		if err != nil {
+			return fmt.Errorf("解析符号链接: %w", err)
+		}
+		if !pathWithinRoot(resolvedRoot, resolvedTarget) {
+			return errors.New("不能打开已添加文件夹之外的路径")
+		}
+	}
+	if s.openFileManager == nil {
+		return errors.New("当前环境无法打开本地文件管理器")
+	}
+	if err := s.openFileManager(resolvedPath, !info.IsDir()); err != nil {
+		return fmt.Errorf("打开本地文件管理器: %w", err)
+	}
+	return nil
 }
 
 // ListFolders returns folders in the order they were added, newest first.

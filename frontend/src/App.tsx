@@ -7,7 +7,9 @@ import {
   useState,
 } from 'react'
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   CircleAlert,
   CheckCircle2,
   ChevronRight,
@@ -242,6 +244,16 @@ function SyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }) {
     return <span className="sync-status download" title="需要下载" aria-label="需要下载"><CloudDownload size={16} /></span>
   }
   return <span className="sync-status" aria-hidden="true" />
+}
+
+function TileSyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }) {
+  if (status === 'upload') {
+    return <span className="tile-sync-status upload" title="需要上传" aria-label="需要上传"><ArrowUp size={13} strokeWidth={2.6} /></span>
+  }
+  if (status === 'download') {
+    return <span className="tile-sync-status download" title="需要下载" aria-label="需要下载"><ArrowDown size={13} strokeWidth={2.6} /></span>
+  }
+  return null
 }
 
 function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) {
@@ -538,6 +550,16 @@ function App() {
     setFolderPendingRemoval(folder)
   }
 
+  const openFolderInFileManager = async (folder: SyncedFolder) => {
+    setFolderContextMenu(null)
+    setError('')
+    try {
+      await FolderService.OpenInFileManager(folder.path, folder.path)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '无法在文件管理器中打开文件夹')
+    }
+  }
+
   const showFolderMenu = (event: ReactMouseEvent, folder: SyncedFolder) => {
     event.preventDefault()
     setEntryContextMenu(null)
@@ -545,7 +567,7 @@ function App() {
     setFolderContextMenu({
       folder,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 140)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 166)),
     })
   }
 
@@ -615,7 +637,7 @@ function App() {
     setEntryContextMenu({
       entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 294)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 330)),
     })
   }
 
@@ -669,6 +691,16 @@ function App() {
       }
     } finally {
       if (detailsRequest.current === request) setDetailsLoading(false)
+    }
+  }
+
+  const openEntryInFileManager = async (entry: DirectoryEntry) => {
+    setEntryContextMenu(null)
+    setBrowserError('')
+    try {
+      await FolderService.OpenInFileManager(selectedRoot, entry.path)
+    } catch (reason) {
+      setBrowserError(reason instanceof Error ? reason.message : '无法在文件管理器中打开项目')
     }
   }
 
@@ -1467,6 +1499,7 @@ function App() {
                   >
                     <span className={`tile-icon ${entry.isDirectory ? 'directory' : ''}`}>
                       <EntryIcon entry={entry} size={44} />
+                      <TileSyncStatusIcon status={entry.syncStatus} />
                     </span>
                     <span className="tile-name">{entry.name}</span>
                     <span className="tile-kind">{fileKind(entry)}</span>
@@ -1547,6 +1580,15 @@ function App() {
               <div className="context-separator" />
             </>
           )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void openFolderInFileManager(folderContextMenu.folder)}
+          >
+            <FolderOpen size={15} />
+            在文件管理器中打开
+          </button>
+          <div className="context-separator" />
           <button type="button" role="menuitem" onClick={() => requestFolderRename(folderContextMenu.folder)}>
             <Pencil size={15} />
             修改名称
@@ -1655,6 +1697,15 @@ function App() {
               粘贴到此文件夹
             </button>
           )}
+          <div className="context-separator" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void openEntryInFileManager(entryContextMenu.entry)}
+          >
+            <FolderOpen size={15} />
+            在文件管理器中打开
+          </button>
           <div className="context-separator" />
           <button type="button" role="menuitem" onClick={() => requestEntryRename(entryContextMenu.entry)}>
             <Pencil size={15} />

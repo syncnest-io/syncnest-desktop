@@ -128,6 +128,134 @@ func TestAppDataDirectoryUsesOverride(t *testing.T) {
 	}
 }
 
+func TestOpenInFileManagerOpensRegisteredFolder(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	var openedPath string
+	var selected bool
+	service.openFileManager = func(path string, selectFile bool) error {
+		openedPath = path
+		selected = selectFile
+		return nil
+	}
+
+	if err := service.OpenInFileManager(folderPath, folderPath); err != nil {
+		t.Fatalf("open folder in file manager: %v", err)
+	}
+	expectedPath, err := filepath.EvalSymlinks(folderPath)
+	if err != nil {
+		t.Fatalf("resolve folder path: %v", err)
+	}
+	if openedPath != expectedPath || selected {
+		t.Fatalf("open file manager called with path %q, selected %t", openedPath, selected)
+	}
+}
+
+func TestOpenInFileManagerSelectsRegisteredFile(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	filePath := filepath.Join(folderPath, "notes.txt")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o644); err != nil {
+		t.Fatalf("create file: %v", err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	var openedPath string
+	var selected bool
+	service.openFileManager = func(path string, selectFile bool) error {
+		openedPath = path
+		selected = selectFile
+		return nil
+	}
+
+	if err := service.OpenInFileManager(folderPath, filePath); err != nil {
+		t.Fatalf("open file in file manager: %v", err)
+	}
+	expectedPath, err := filepath.EvalSymlinks(filePath)
+	if err != nil {
+		t.Fatalf("resolve file path: %v", err)
+	}
+	if openedPath != expectedPath || !selected {
+		t.Fatalf("open file manager called with path %q, selected %t", openedPath, selected)
+	}
+}
+
+func TestOpenInFileManagerRejectsPathOutsideRegisteredFolder(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	outsidePath := filepath.Join(tempDir, "outside.txt")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+	if err := os.WriteFile(outsidePath, []byte("outside"), 0o644); err != nil {
+		t.Fatalf("create outside file: %v", err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	called := false
+	service.openFileManager = func(string, bool) error {
+		called = true
+		return nil
+	}
+
+	err := service.OpenInFileManager(folderPath, outsidePath)
+	if err == nil {
+		t.Fatal("expected path outside the registered folder to be rejected")
+	}
+	if called {
+		t.Fatal("file manager was opened for a path outside the registered folder")
+	}
+}
+
+func TestOpenInFileManagerRejectsSymlinkOutsideRegisteredFolder(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	outsidePath := filepath.Join(tempDir, "Outside")
+	symlinkPath := filepath.Join(folderPath, "outside-link")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+	if err := os.Mkdir(outsidePath, 0o755); err != nil {
+		t.Fatalf("create outside folder: %v", err)
+	}
+	if err := os.Symlink(outsidePath, symlinkPath); err != nil {
+		t.Skipf("create symlink: %v", err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	called := false
+	service.openFileManager = func(string, bool) error {
+		called = true
+		return nil
+	}
+
+	err := service.OpenInFileManager(folderPath, symlinkPath)
+	if err == nil {
+		t.Fatal("expected symlink outside the registered folder to be rejected")
+	}
+	if called {
+		t.Fatal("file manager was opened for a symlink outside the registered folder")
+	}
+}
+
 func TestAppDataDirectoryNormalizesRelativeOverride(t *testing.T) {
 	t.Setenv(dataDirectoryEnv, filepath.Join("testdata", "dev", "..", "dev"))
 	expected, err := filepath.Abs(filepath.Join("testdata", "dev"))

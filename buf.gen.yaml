@@ -14,14 +14,11 @@ managed:
   enabled: true
   override:
     - file_option: go_package
-      path: desktop/v1/auth
-      value: github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/auth;authv1
-    - file_option: go_package
-      path: desktop/v1/drive
-      value: github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive;drivev1
+      path: desktop/v1
+      value: github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1;desktopv1
 inputs:
-  - proto_file: proto/syncnest/desktop/v1/auth/service.proto
-  - proto_file: proto/syncnest/desktop/v1/drive/directory.proto
-  - proto_file: proto/syncnest/desktop/v1/drive/model.proto
-  - proto_file: proto/syncnest/desktop/v1/drive/service.proto
+  - proto_file: proto/syncnest/desktop/v1/auth.proto
+  - proto_file: proto/syncnest/desktop/v1/directory.proto
+  - proto_file: proto/syncnest/desktop/v1/model.proto
+  - proto_file: proto/syncnest/desktop/v1/service.proto
 

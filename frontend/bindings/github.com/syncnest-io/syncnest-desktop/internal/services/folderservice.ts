@@ -68,6 +68,13 @@ export function MoveEntry(rootPath: string, sourcePath: string, destinationDirec
 }
 
 /**
+ * OpenInFileManager opens a registered root or one of its entries in the system file manager.
+ */
+export function OpenInFileManager(rootPath: string, path: string): $CancellablePromise<void> {
+    return $Call.ByID(4231427041, rootPath, path);
+}
+
+/**
  * RemoveFolder removes a registered folder and its index without deleting files from disk.
  */
 export function RemoveFolder(path: string): $CancellablePromise<void> {

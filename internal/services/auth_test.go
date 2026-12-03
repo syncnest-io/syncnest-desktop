@@ -7,7 +7,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectinprocess"
-	authv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/auth"
+	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -38,7 +38,7 @@ func (s *memoryRefreshTokenStore) Delete(serverURL string) error {
 }
 
 type testDesktopAuthService struct {
-	authv1.UnimplementedDesktopAuthServiceHandler
+	desktopv1.UnimplementedDesktopAuthServiceHandler
 	t            *testing.T
 	now          time.Time
 	refreshCalls int
@@ -47,11 +47,11 @@ type testDesktopAuthService struct {
 	invalidLogin bool
 }
 
-func (s *testDesktopAuthService) Login(_ context.Context, request *authv1.DesktopAuthServiceLoginRequest) (*authv1.DesktopAuthServiceLoginResponse, error) {
+func (s *testDesktopAuthService) Login(_ context.Context, request *desktopv1.DesktopAuthServiceLoginRequest) (*desktopv1.DesktopAuthServiceLoginResponse, error) {
 	if s.invalidLogin || request.GetUsername() != "alice" || request.GetPassword() != "secret" {
 		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid credentials")
 	}
-	return &authv1.DesktopAuthServiceLoginResponse{
+	return &desktopv1.DesktopAuthServiceLoginResponse{
 		User:                  testAuthUser(),
 		AccessToken:           "access-1",
 		RefreshToken:          "refresh-1",
@@ -60,12 +60,12 @@ func (s *testDesktopAuthService) Login(_ context.Context, request *authv1.Deskto
 	}, nil
 }
 
-func (s *testDesktopAuthService) RefreshToken(_ context.Context, request *authv1.DesktopAuthServiceRefreshTokenRequest) (*authv1.DesktopAuthServiceRefreshTokenResponse, error) {
+func (s *testDesktopAuthService) RefreshToken(_ context.Context, request *desktopv1.DesktopAuthServiceRefreshTokenRequest) (*desktopv1.DesktopAuthServiceRefreshTokenResponse, error) {
 	if request.GetRefreshToken() != "refresh-1" {
 		return nil, connect.NewError(connect.CodeUnauthenticated, "invalid refresh token")
 	}
 	s.refreshCalls++
-	return &authv1.DesktopAuthServiceRefreshTokenResponse{
+	return &desktopv1.DesktopAuthServiceRefreshTokenResponse{
 		AccessToken:           "access-2",
 		RefreshToken:          "refresh-2",
 		AccessTokenExpiresAt:  timestamppb.New(s.now.Add(2 * time.Hour)),
@@ -73,22 +73,22 @@ func (s *testDesktopAuthService) RefreshToken(_ context.Context, request *authv1
 	}, nil
 }
 
-func (s *testDesktopAuthService) GetCurrentUser(ctx context.Context, _ *authv1.DesktopAuthServiceGetCurrentUserRequest) (*authv1.DesktopAuthServiceGetCurrentUserResponse, error) {
+func (s *testDesktopAuthService) GetCurrentUser(ctx context.Context, _ *desktopv1.DesktopAuthServiceGetCurrentUserRequest) (*desktopv1.DesktopAuthServiceGetCurrentUserResponse, error) {
 	callInfo, ok := connect.CallInfoForServerContext(ctx)
 	if !ok {
 		s.t.Fatal("GetCurrentUser() missing call info")
 	}
 	s.currentToken = callInfo.RequestHeader().Get("Authorization")
-	return &authv1.DesktopAuthServiceGetCurrentUserResponse{User: testAuthUser()}, nil
+	return &desktopv1.DesktopAuthServiceGetCurrentUserResponse{User: testAuthUser()}, nil
 }
 
-func (s *testDesktopAuthService) Logout(_ context.Context, request *authv1.DesktopAuthServiceLogoutRequest) (*authv1.DesktopAuthServiceLogoutResponse, error) {
+func (s *testDesktopAuthService) Logout(_ context.Context, request *desktopv1.DesktopAuthServiceLogoutRequest) (*desktopv1.DesktopAuthServiceLogoutResponse, error) {
 	s.logoutToken = request.GetRefreshToken()
-	return &authv1.DesktopAuthServiceLogoutResponse{}, nil
+	return &desktopv1.DesktopAuthServiceLogoutResponse{}, nil
 }
 
-func testAuthUser() *authv1.DesktopUser {
-	return &authv1.DesktopUser{Id: "7", Username: "alice", DisplayName: "Alice", Role: "user"}
+func testAuthUser() *desktopv1.DesktopUser {
+	return &desktopv1.DesktopUser{Id: "7", Username: "alice", DisplayName: "Alice", Role: "user"}
 }
 
 func TestAuthServiceLoginStoresRefreshTokenAndKeepsAccessTokenInMemory(t *testing.T) {
@@ -168,11 +168,11 @@ func TestNormalizeServerURLRejectsUnsupportedScheme(t *testing.T) {
 	}
 }
 
-func newTestAuthService(tokens refreshTokenStore, remote authv1.DesktopAuthServiceHandler) *AuthService {
+func newTestAuthService(tokens refreshTokenStore, remote desktopv1.DesktopAuthServiceHandler) *AuthService {
 	dispatcher := connect.NewServer()
-	authv1.RegisterDesktopAuthServiceHandler(dispatcher, remote)
+	desktopv1.RegisterDesktopAuthServiceHandler(dispatcher, remote)
 	transport := connectinprocess.New(dispatcher)
-	return newAuthService(tokens, func(string) authv1.DesktopAuthServiceClient {
-		return authv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
+	return newAuthService(tokens, func(string) desktopv1.DesktopAuthServiceClient {
+		return desktopv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
 	})
 }

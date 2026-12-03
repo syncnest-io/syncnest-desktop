@@ -13,12 +13,12 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectinprocess"
-	drivev1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive"
+	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type testDesktopService struct {
-	drivev1.UnimplementedDesktopServiceHandler
+	desktopv1.UnimplementedDesktopServiceHandler
 	t                *testing.T
 	wantToken        string
 	wantName         string
@@ -30,11 +30,11 @@ type testDesktopService struct {
 }
 
 type retryDesktopService struct {
-	drivev1.UnimplementedDesktopServiceHandler
+	desktopv1.UnimplementedDesktopServiceHandler
 	tokens []string
 }
 
-func (s *retryDesktopService) AddFolder(ctx context.Context, request *drivev1.AddFolderRequest) (*drivev1.AddFolderResponse, error) {
+func (s *retryDesktopService) AddFolder(ctx context.Context, request *desktopv1.AddFolderRequest) (*desktopv1.AddFolderResponse, error) {
 	callInfo, ok := connect.CallInfoForServerContext(ctx)
 	if !ok {
 		return nil, connect.NewError(connect.CodeInternal, "missing call info")
@@ -44,7 +44,7 @@ func (s *retryDesktopService) AddFolder(ctx context.Context, request *drivev1.Ad
 	if token != "Bearer fresh-token" {
 		return nil, connect.NewError(connect.CodeUnauthenticated, "expired token")
 	}
-	return &drivev1.AddFolderResponse{Folder: &drivev1.Folder{Id: "42", Name: request.GetName()}}, nil
+	return &desktopv1.AddFolderResponse{Folder: &desktopv1.Folder{Id: "42", Name: request.GetName()}}, nil
 }
 
 type retryServerCredentials struct {
@@ -80,22 +80,22 @@ type uploadedFile struct {
 }
 
 type uploadTestDesktopService struct {
-	drivev1.UnimplementedDesktopServiceHandler
+	desktopv1.UnimplementedDesktopServiceHandler
 	wantToken string
 	folders   []uploadedFolder
 	files     []uploadedFile
 }
 
-func (s *uploadTestDesktopService) AddDirectory(ctx context.Context, request *drivev1.AddDirectoryRequest) (*drivev1.AddDirectoryResponse, error) {
+func (s *uploadTestDesktopService) AddDirectory(ctx context.Context, request *desktopv1.AddDirectoryRequest) (*desktopv1.AddDirectoryResponse, error) {
 	if err := requireTestBearer(ctx, s.wantToken); err != nil {
 		return nil, err
 	}
 	id := fmt.Sprintf("folder-%d", len(s.folders)+1)
 	s.folders = append(s.folders, uploadedFolder{id: id, folderID: request.GetFolderId(), parentID: request.GetParentId(), name: request.GetName()})
-	return &drivev1.AddDirectoryResponse{Entry: &drivev1.DriveEntry{Id: id, FolderId: request.GetFolderId(), ParentId: request.GetParentId(), Name: request.GetName()}}, nil
+	return &desktopv1.AddDirectoryResponse{Entry: &desktopv1.DriveEntry{Id: id, FolderId: request.GetFolderId(), ParentId: request.GetParentId(), Name: request.GetName()}}, nil
 }
 
-func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream drivev1.DesktopServiceUploadFileServerStream) (*drivev1.UploadFileResponse, error) {
+func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream desktopv1.DesktopServiceUploadFileServerStream) (*desktopv1.UploadFileResponse, error) {
 	if err := requireTestBearer(ctx, s.wantToken); err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream drivev
 		file.content = append(file.content, request.GetChunk()...)
 	}
 	s.files = append(s.files, file)
-	return &drivev1.UploadFileResponse{Entry: &drivev1.DriveEntry{Id: fmt.Sprintf("file-%d", len(s.files)), ParentId: file.parentID, Name: file.name}}, nil
+	return &desktopv1.UploadFileResponse{Entry: &desktopv1.DriveEntry{Id: fmt.Sprintf("file-%d", len(s.files)), ParentId: file.parentID, Name: file.name}}, nil
 }
 
 func requireTestBearer(ctx context.Context, token string) error {
@@ -140,7 +140,7 @@ func requireTestBearer(ctx context.Context, token string) error {
 	return nil
 }
 
-func (s *testDesktopService) AddFolder(ctx context.Context, request *drivev1.AddFolderRequest) (*drivev1.AddFolderResponse, error) {
+func (s *testDesktopService) AddFolder(ctx context.Context, request *desktopv1.AddFolderRequest) (*desktopv1.AddFolderResponse, error) {
 	s.t.Helper()
 	callInfo, ok := connect.CallInfoForServerContext(ctx)
 	if !ok {
@@ -158,10 +158,10 @@ func (s *testDesktopService) AddFolder(ctx context.Context, request *drivev1.Add
 	if s.responseErr != nil {
 		return nil, s.responseErr
 	}
-	return &drivev1.AddFolderResponse{Folder: &drivev1.Folder{Id: "42", Name: request.GetName()}}, nil
+	return &desktopv1.AddFolderResponse{Folder: &desktopv1.Folder{Id: "42", Name: request.GetName()}}, nil
 }
 
-func (s *testDesktopService) DeleteFolder(ctx context.Context, request *drivev1.DeleteFolderRequest) (*drivev1.DeleteFolderResponse, error) {
+func (s *testDesktopService) DeleteFolder(ctx context.Context, request *desktopv1.DeleteFolderRequest) (*desktopv1.DeleteFolderResponse, error) {
 	s.t.Helper()
 	if err := requireTestBearer(ctx, s.wantToken); err != nil {
 		return nil, err
@@ -172,10 +172,10 @@ func (s *testDesktopService) DeleteFolder(ctx context.Context, request *drivev1.
 	if s.responseErr != nil {
 		return nil, s.responseErr
 	}
-	return &drivev1.DeleteFolderResponse{}, nil
+	return &desktopv1.DeleteFolderResponse{}, nil
 }
 
-func (s *testDesktopService) ListDirectory(ctx context.Context, request *drivev1.ListDirectoryRequest) (*drivev1.ListDirectoryResponse, error) {
+func (s *testDesktopService) ListDirectory(ctx context.Context, request *desktopv1.ListDirectoryRequest) (*desktopv1.ListDirectoryResponse, error) {
 	s.t.Helper()
 	if err := requireTestBearer(ctx, s.wantToken); err != nil {
 		return nil, err
@@ -186,7 +186,7 @@ func (s *testDesktopService) ListDirectory(ctx context.Context, request *drivev1
 	if s.responseErr != nil {
 		return nil, s.responseErr
 	}
-	return &drivev1.ListDirectoryResponse{Entries: []*drivev1.DriveEntry{{
+	return &desktopv1.ListDirectoryResponse{Entries: []*desktopv1.DriveEntry{{
 		Name:       "plan.pdf",
 		ModifiedAt: timestamppb.New(s.wantModified),
 	}}}, nil
@@ -277,8 +277,8 @@ func TestServerFolderRegistrarRefreshesAndRetriesUnauthenticatedRequest(t *testi
 	service := &retryDesktopService{}
 	credentials := &retryServerCredentials{}
 	transport := newTestDesktopTransport(t, service)
-	registrar := newServerFolderRegistrarWithClient(credentials, func(string) drivev1.DesktopServiceClient {
-		return drivev1.NewDesktopServiceClient(connect.NewClient(transport))
+	registrar := newServerFolderRegistrarWithClient(credentials, func(string) desktopv1.DesktopServiceClient {
+		return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
 	})
 
 	if _, err := registrar.AddFolder(context.Background(), "Projects", time.Now()); err != nil {
@@ -402,9 +402,9 @@ func assertUploadedFile(t *testing.T, file uploadedFile, wantFolderID, wantParen
 	}
 }
 
-func newTestDesktopTransport(t *testing.T, service drivev1.DesktopServiceHandler) connect.Transport {
+func newTestDesktopTransport(t *testing.T, service desktopv1.DesktopServiceHandler) connect.Transport {
 	t.Helper()
 	dispatcher := connect.NewServer()
-	drivev1.RegisterDesktopServiceHandler(dispatcher, service)
+	desktopv1.RegisterDesktopServiceHandler(dispatcher, service)
 	return connectinprocess.New(dispatcher)
 }

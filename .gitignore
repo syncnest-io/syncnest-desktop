@@ -7,6 +7,7 @@
 *.dll
 *.so
 *.dylib
+/syncnest-desktop
 
 # Test binary, built with `go test -c`
 *.test
@@ -27,6 +28,9 @@ go.work.sum
 
 # env file
 .env
+
+# macOS metadata
+.DS_Store
 
 # Editor/IDE
 # .idea/
