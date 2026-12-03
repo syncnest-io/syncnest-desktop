@@ -18,9 +18,9 @@ import (
 
 // Folder is a local folder registered with SyncNest.
 type Folder struct {
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	AddedAt  string `json:"addedAt"`
+	Name           string `json:"name"`
+	Path           string `json:"path"`
+	AddedAt        string `json:"addedAt"`
 	RemoteFolderID string `json:"-"`
 }
 

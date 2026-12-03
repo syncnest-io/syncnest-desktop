@@ -131,16 +131,27 @@ func (s *folderStore) migrateSchema() error {
 			return fmt.Errorf("迁移文件删除状态: %w", err)
 		}
 	}
+	hasLegacyRemoteID, err := tableHasColumn(tx, "folders", "remote_id")
+	if err != nil {
+		return err
+	}
 	hasRemoteFolderID, err := tableHasColumn(tx, "folders", "remote_folder_id")
 	if err != nil {
 		return err
 	}
 	if !hasRemoteFolderID {
-		// Legacy remote_id values are root Entry IDs, not Folder IDs. Leaving the
-		// new field empty forces a one-time remove and re-add instead of sending an
-		// ambiguous ID to the new protocol.
 		if _, err := tx.Exec(`ALTER TABLE folders ADD COLUMN remote_folder_id TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("迁移服务器目录标识: %w", err)
+		}
+	}
+	if hasLegacyRemoteID {
+		// The matching server migration promotes each root Entry ID to the Folder
+		// primary key, so the stored value keeps identifying the same root.
+		if _, err := tx.Exec(`UPDATE folders SET remote_folder_id = remote_id WHERE remote_folder_id = ''`); err != nil {
+			return fmt.Errorf("转换服务器目录标识: %w", err)
+		}
+		if _, err := tx.Exec(`ALTER TABLE folders DROP COLUMN remote_id`); err != nil {
+			return fmt.Errorf("移除旧服务器目录标识: %w", err)
 		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {

@@ -163,15 +163,15 @@ func TestAddFolderRegistersWithServerBeforePersisting(t *testing.T) {
 	if registration.name != "Projects" || !registration.modifiedAt.Equal(modifiedAt) {
 		t.Fatalf("server registration = %#v", registration)
 	}
-	if folder.RemoteID != "remote-projects" {
-		t.Fatalf("remote ID = %q, want remote-projects", folder.RemoteID)
+	if folder.RemoteFolderID != "remote-projects" {
+		t.Fatalf("remote folder ID = %q, want remote-projects", folder.RemoteFolderID)
 	}
 	persisted, _, err := service.store.findFolder(folderPath)
 	if err != nil {
 		t.Fatalf("read persisted folder: %v", err)
 	}
-	if persisted.RemoteID != "remote-projects" {
-		t.Fatalf("persisted remote ID = %q, want remote-projects", persisted.RemoteID)
+	if persisted.RemoteFolderID != "remote-projects" {
+		t.Fatalf("persisted remote folder ID = %q, want remote-projects", persisted.RemoteFolderID)
 	}
 }
 
@@ -299,7 +299,7 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	}
 	remote := &recordingFolderRegistrar{uploadResult: &UploadResult{Files: 1, Bytes: 5}}
 	service.remote = remote
-	if _, err := service.store.db.Exec(`UPDATE folders SET remote_id = 'remote-workspace' WHERE path = ?`, rootPath); err != nil {
+	if _, err := service.store.db.Exec(`UPDATE folders SET remote_folder_id = 'remote-workspace' WHERE path = ?`, rootPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -348,7 +348,7 @@ func TestUploadEntryRejectsPathOutsideRegisteredRoot(t *testing.T) {
 	}
 }
 
-func TestUploadEntryRejectsRootWithoutRemoteID(t *testing.T) {
+func TestUploadEntryRejectsRootWithoutRemoteFolderID(t *testing.T) {
 	tempDir := t.TempDir()
 	rootPath := filepath.Join(tempDir, "Workspace")
 	filePath := filepath.Join(rootPath, "notes.txt")

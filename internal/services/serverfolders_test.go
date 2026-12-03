@@ -41,7 +41,7 @@ func (s *retryDesktopService) AddFolder(ctx context.Context, request *drivev1.Ad
 	if token != "Bearer fresh-token" {
 		return nil, connect.NewError(connect.CodeUnauthenticated, "expired token")
 	}
-	return &drivev1.AddFolderResponse{Entry: &drivev1.DriveEntry{Id: "42", Name: request.GetName()}}, nil
+	return &drivev1.AddFolderResponse{Folder: &drivev1.Folder{Id: "42", Name: request.GetName()}}, nil
 }
 
 type retryServerCredentials struct {
@@ -61,11 +61,13 @@ func (c *retryServerCredentials) ForceRefresh(context.Context) (string, error) {
 
 type uploadedFolder struct {
 	id       string
+	folderID string
 	parentID string
 	name     string
 }
 
 type uploadedFile struct {
+	folderID    string
 	parentID    string
 	name        string
 	size        uint64
@@ -81,13 +83,13 @@ type uploadTestDesktopService struct {
 	files     []uploadedFile
 }
 
-func (s *uploadTestDesktopService) AddFolder(ctx context.Context, request *drivev1.AddFolderRequest) (*drivev1.AddFolderResponse, error) {
+func (s *uploadTestDesktopService) AddDirectory(ctx context.Context, request *drivev1.AddDirectoryRequest) (*drivev1.AddDirectoryResponse, error) {
 	if err := requireTestBearer(ctx, s.wantToken); err != nil {
 		return nil, err
 	}
 	id := fmt.Sprintf("folder-%d", len(s.folders)+1)
-	s.folders = append(s.folders, uploadedFolder{id: id, parentID: request.GetParentId(), name: request.GetName()})
-	return &drivev1.AddFolderResponse{Entry: &drivev1.DriveEntry{Id: id, ParentId: request.GetParentId(), Name: request.GetName()}}, nil
+	s.folders = append(s.folders, uploadedFolder{id: id, folderID: request.GetFolderId(), parentID: request.GetParentId(), name: request.GetName()})
+	return &drivev1.AddDirectoryResponse{Entry: &drivev1.DriveEntry{Id: id, FolderId: request.GetFolderId(), ParentId: request.GetParentId(), Name: request.GetName()}}, nil
 }
 
 func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream drivev1.DesktopServiceUploadFileServerStream) (*drivev1.UploadFileResponse, error) {
@@ -103,6 +105,7 @@ func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream drivev
 		return nil, connect.NewError(connect.CodeInvalidArgument, "metadata required")
 	}
 	file := uploadedFile{
+		folderID:    metadata.GetFolderId(),
 		parentID:    metadata.GetParentId(),
 		name:        metadata.GetName(),
 		size:        metadata.GetSize(),
@@ -143,7 +146,7 @@ func (s *testDesktopService) AddFolder(ctx context.Context, request *drivev1.Add
 	if authorization := callInfo.RequestHeader().Get("Authorization"); authorization != "Bearer "+s.wantToken {
 		s.t.Fatalf("Authorization = %q, want Bearer token", authorization)
 	}
-	if request.GetParentId() != "" || request.GetName() != s.wantName {
+	if request.GetName() != s.wantName {
 		s.t.Fatalf("request = %#v", request)
 	}
 	if request.GetModifiedAt() == nil || !request.GetModifiedAt().AsTime().Equal(s.wantModified) {
@@ -152,7 +155,7 @@ func (s *testDesktopService) AddFolder(ctx context.Context, request *drivev1.Add
 	if s.responseErr != nil {
 		return nil, s.responseErr
 	}
-	return &drivev1.AddFolderResponse{Entry: &drivev1.DriveEntry{Id: "42", Name: request.GetName()}}, nil
+	return &drivev1.AddFolderResponse{Folder: &drivev1.Folder{Id: "42", Name: request.GetName()}}, nil
 }
 
 func (s *testDesktopService) DeleteFolder(ctx context.Context, request *drivev1.DeleteFolderRequest) (*drivev1.DeleteFolderResponse, error) {
@@ -287,10 +290,10 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 	if len(service.folders) != 2 {
 		t.Fatalf("uploaded folders = %#v", service.folders)
 	}
-	if service.folders[0].name != "Package" || service.folders[0].parentID != "root-42" {
+	if service.folders[0].name != "Package" || service.folders[0].folderID != "root-42" || service.folders[0].parentID != "" {
 		t.Fatalf("root folder = %#v", service.folders[0])
 	}
-	if service.folders[1].name != "Docs" || service.folders[1].parentID != service.folders[0].id {
+	if service.folders[1].name != "Docs" || service.folders[1].folderID != "root-42" || service.folders[1].parentID != service.folders[0].id {
 		t.Fatalf("nested folder = %#v", service.folders[1])
 	}
 	if len(service.files) != 2 {
@@ -301,8 +304,8 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 	for _, file := range service.files {
 		filesByName[file.name] = file
 	}
-	assertUploadedFile(t, filesByName["root.txt"], service.folders[0].id, rootContent)
-	assertUploadedFile(t, filesByName["readme.md"], service.folders[1].id, nestedContent)
+	assertUploadedFile(t, filesByName["root.txt"], "root-42", service.folders[0].id, rootContent)
+	assertUploadedFile(t, filesByName["readme.md"], "root-42", service.folders[1].id, nestedContent)
 }
 
 func TestServerFolderRegistrarRejectsSymlinkBeforeRemoteMutation(t *testing.T) {
@@ -328,10 +331,10 @@ func TestServerFolderRegistrarRejectsSymlinkBeforeRemoteMutation(t *testing.T) {
 	}
 }
 
-func assertUploadedFile(t *testing.T, file uploadedFile, wantParentID string, wantContent []byte) {
+func assertUploadedFile(t *testing.T, file uploadedFile, wantFolderID, wantParentID string, wantContent []byte) {
 	t.Helper()
 	wantHash := sha256.Sum256(wantContent)
-	if file.parentID != wantParentID || file.size != uint64(len(wantContent)) || string(file.content) != string(wantContent) {
+	if file.folderID != wantFolderID || file.parentID != wantParentID || file.size != uint64(len(wantContent)) || string(file.content) != string(wantContent) {
 		t.Fatalf("uploaded file = %#v, want parent %q and content %q", file, wantParentID, wantContent)
 	}
 	if file.contentHash != hex.EncodeToString(wantHash[:]) {
