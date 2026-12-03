@@ -515,7 +515,7 @@ function App() {
         openRoot(folder)
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '添加文件夹失败')
+      setError(reason instanceof Error ? reason.message : '添加同步文件夹失败')
     } finally {
       setAdding(false)
     }
@@ -549,7 +549,7 @@ function App() {
     if (!folderPendingRename) return
     const alias = folderAlias.trim()
     if (!alias) {
-      setRenameError('文件夹名称不能为空')
+      setRenameError('同步文件夹名称不能为空')
       return
     }
     setRenamingFolder(true)
@@ -587,7 +587,7 @@ function App() {
       }
       setFolderPendingRemoval(null)
     } catch (reason) {
-      setRemoveError(reason instanceof Error ? reason.message : '移除文件夹失败')
+      setRemoveError(reason instanceof Error ? reason.message : '移除同步文件夹失败')
     } finally {
       setRemoving(false)
     }
@@ -746,7 +746,7 @@ function App() {
   const pasteClipboard = async (destinationPath: string, destinationName: string) => {
     if (!entryClipboard || movingEntry) return
     if (entryClipboard.rootPath !== selectedRoot) {
-      setBrowserError('当前仅支持在同一个已添加文件夹内复制或移动')
+      setBrowserError('当前仅支持在同一个同步文件夹内复制或移动')
       return
     }
 
@@ -1034,7 +1034,7 @@ function App() {
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <aside className="sidebar" onContextMenu={(event) => event.preventDefault()}>
         <div className="window-drag-region" aria-hidden="true" />
         <div className="brand-row">
           <div className="brand-mark"><Cloud size={17} strokeWidth={2.4} /></div>
@@ -1042,20 +1042,20 @@ function App() {
         </div>
 
         <div className="source-heading">
-          <span>文件夹</span>
+          <span>同步文件夹</span>
           <button
             className="icon-button subtle"
             type="button"
             onClick={() => void addFolder()}
             disabled={adding}
-            title="添加文件夹"
-            aria-label="添加文件夹"
+            title="添加同步文件夹"
+            aria-label="添加同步文件夹"
           >
             {adding ? <RefreshCw className="spin" size={14} /> : <Plus size={15} />}
           </button>
         </div>
 
-        <nav className="source-list" aria-label="已添加的文件夹">
+        <nav className="source-list" aria-label="同步文件夹列表">
           {folders.map((folder) => (
             <div className="source-row" key={folder.path}>
               <button
@@ -1070,7 +1070,7 @@ function App() {
               </button>
             </div>
           ))}
-          {!loading && folders.length === 0 && <p className="source-empty">还没有文件夹</p>}
+          {!loading && folders.length === 0 && <p className="source-empty">还没有同步文件夹</p>}
         </nav>
 
         <div className="sidebar-footer">
@@ -1342,11 +1342,11 @@ function App() {
         ) : folders.length === 0 ? (
           <div className="empty-state">
             <div className="empty-folder"><Folder size={52} strokeWidth={1.35} /></div>
-            <h1>添加第一个文件夹</h1>
-            <p>添加后，文件夹会固定在左侧，目录内容显示在这里。</p>
+            <h1>添加第一个同步文件夹</h1>
+            <p>添加后，同步文件夹会固定在左侧，目录内容显示在这里。</p>
             <button className="primary-button" type="button" onClick={() => void addFolder()} disabled={adding}>
               {adding ? <RefreshCw className="spin" size={16} /> : <Plus size={16} />}
-              添加文件夹
+              添加同步文件夹
             </button>
           </div>
         ) : (
@@ -1545,7 +1545,7 @@ function App() {
             onClick={() => requestFolderRemoval(folderContextMenu.folder)}
           >
             <Trash2 size={15} />
-            移除文件夹
+            移除同步文件夹
           </button>
         </div>
       )}
@@ -1800,9 +1800,9 @@ function App() {
             </button>
             <div className="dialog-icon"><Trash2 size={20} /></div>
             <div className="dialog-copy">
-              <h2 id="remove-folder-title">移除“{folderPendingRemoval.name}”？</h2>
+              <h2 id="remove-folder-title">移除同步文件夹“{folderPendingRemoval.name}”？</h2>
               <p id="remove-folder-description">
-                将移除该目录及其本地索引，并删除服务器上的对应文件夹；不会删除磁盘上的文件。
+                将移除该同步文件夹及其本地索引，并删除服务器上的对应文件夹；不会删除磁盘上的文件。
               </p>
               <span title={folderPendingRemoval.path}>{compactPath(folderPendingRemoval.path)}</span>
             </div>
@@ -1824,7 +1824,7 @@ function App() {
                 autoFocus
               >
                 {removing ? <RefreshCw className="spin" size={14} /> : <Trash2 size={14} />}
-                {removing ? '正在移除' : '移除目录'}
+                {removing ? '正在移除' : '移除同步文件夹'}
               </button>
             </div>
           </section>
@@ -1862,7 +1862,7 @@ function App() {
             <div className="rename-icon"><Pencil size={19} /></div>
             <div className="dialog-copy">
               <h2 id="rename-folder-title">修改显示名称</h2>
-              <p>名称仅作为 SyncNest 中的别名，不会修改磁盘上的真实文件夹名称。</p>
+              <p>名称仅作为同步文件夹在 SyncNest 中的别名，不会修改磁盘上的真实文件夹名称。</p>
             </div>
             <label className="rename-field">
               <span>显示名称</span>
