@@ -13,6 +13,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   Cloud,
+  CloudDownload,
   CloudUpload,
   Copy,
   Eye,
@@ -231,6 +232,16 @@ function EntryIcon({ entry, size }: { entry: DirectoryEntry; size: number }) {
     return <FileText size={size} strokeWidth={1.55} />
   }
   return <File size={size} strokeWidth={1.55} />
+}
+
+function SyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }) {
+  if (status === 'upload') {
+    return <span className="sync-status upload" title="需要上传" aria-label="需要上传"><CloudUpload size={16} /></span>
+  }
+  if (status === 'download') {
+    return <span className="sync-status download" title="需要下载" aria-label="需要下载"><CloudDownload size={16} /></span>
+  }
+  return <span className="sync-status" aria-hidden="true" />
 }
 
 function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) {
@@ -619,6 +630,7 @@ function App() {
         ? `${result.folders} 个文件夹、${result.files} 个文件（${formatSize(result.bytes)}）`
         : formatSize(result.bytes)
       setUploadStatus({ state: 'success', message: `“${entry.name}”上传完成：${summary}` })
+      setReloadKey((key) => key + 1)
     } catch (reason) {
       setUploadStatus({
         state: 'error',
@@ -1401,6 +1413,7 @@ function App() {
                   <span>种类</span>
                   <span>大小</span>
                   <span>修改日期</span>
+                  <span>同步状态</span>
                 </div>
                 <div className="file-table-body">
                   {visibleEntries.map((entry) => (
@@ -1428,6 +1441,7 @@ function App() {
                       <span>{fileKind(entry)}</span>
                       <span>{formatSize(entry.size)}</span>
                       <span>{formatDate(entry.modifiedAt)}</span>
+                      <SyncStatusIcon status={entry.syncStatus} />
                     </button>
                   ))}
                 </div>

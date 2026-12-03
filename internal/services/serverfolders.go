@@ -28,7 +28,13 @@ const (
 type folderRegistrar interface {
 	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error)
 	DeleteFolder(ctx context.Context, folderID string) error
+	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, path string) (*UploadResult, error)
+}
+
+type remoteDirectoryEntry struct {
+	Name       string
+	ModifiedAt time.Time
 }
 
 type uploadNode struct {
@@ -150,6 +156,46 @@ func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID strin
 	default:
 		return errors.New("SyncNest Server 删除文件夹失败")
 	}
+}
+
+func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &drivev1.ListDirectoryRequest{FolderId: folderID, RelativePath: relativePath}
+	response, err := callListDirectory(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return nil, refreshErr
+		}
+		response, err = callListDirectory(requestContext, client, token, request)
+	}
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		// A local-only directory has no remote children yet. Treat it as an
+		// empty remote directory so every local child is marked for upload.
+		return []remoteDirectoryEntry{}, nil
+	}
+	if err != nil {
+		return nil, mapListDirectoryError(err)
+	}
+
+	entries := make([]remoteDirectoryEntry, 0, len(response.GetEntries()))
+	for _, entry := range response.GetEntries() {
+		modifiedAt := time.Time{}
+		if entry.GetModifiedAt() != nil && entry.GetModifiedAt().CheckValid() == nil {
+			modifiedAt = entry.GetModifiedAt().AsTime()
+		}
+		entries = append(entries, remoteDirectoryEntry{
+			Name:       entry.GetName(),
+			ModifiedAt: modifiedAt,
+		})
+	}
+	return entries, nil
 }
 
 func (r *serverFolderRegistrar) addDirectory(ctx context.Context, folderID, parentID, name string, modifiedAt time.Time) (string, error) {
@@ -341,6 +387,23 @@ func callAddDirectory(ctx context.Context, client drivev1.DesktopServiceClient, 
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.AddDirectory(requestContext, request)
+}
+
+func callListDirectory(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.ListDirectoryRequest) (*drivev1.ListDirectoryResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.ListDirectory(requestContext, request)
+}
+
+func mapListDirectoryError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return errors.New("SyncNest Server 读取目录失败")
+	}
 }
 
 func mapAddFolderError(err error) error {

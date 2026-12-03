@@ -18,13 +18,16 @@ type folderRegistration struct {
 }
 
 type recordingFolderRegistrar struct {
-	registrations []folderRegistration
-	deletions     []string
-	uploads       []string
-	uploadParents []string
-	uploadResult  *UploadResult
-	remoteID      string
-	err           error
+	registrations     []folderRegistration
+	deletions         []string
+	uploads           []string
+	uploadParents     []string
+	uploadResult      *UploadResult
+	remoteID          string
+	err               error
+	directoryEntries  []remoteDirectoryEntry
+	directoryFolderID string
+	directoryPath     string
 }
 
 func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string) error {
@@ -41,6 +44,45 @@ func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, mod
 		return r.remoteID, nil
 	}
 	return "remote-root", nil
+}
+
+func (r *recordingFolderRegistrar) ListDirectory(_ context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error) {
+	r.directoryFolderID = folderID
+	r.directoryPath = relativePath
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.directoryEntries, nil
+}
+
+func TestApplySyncStatusesComparesMillisecondTimestamps(t *testing.T) {
+	baseTime := time.Date(2026, 12, 3, 9, 30, 0, 123456789, time.UTC)
+	entries := []DirectoryEntry{
+		{Name: "same.txt", ModifiedAt: baseTime.Format(time.RFC3339Nano)},
+		{Name: "local-newer.txt", ModifiedAt: baseTime.Add(time.Second).Format(time.RFC3339Nano)},
+		{Name: "remote-newer.txt", ModifiedAt: baseTime.Add(-time.Second).Format(time.RFC3339Nano)},
+		{Name: "local-only.txt", ModifiedAt: baseTime.Format(time.RFC3339Nano)},
+	}
+	remoteEntries := []remoteDirectoryEntry{
+		{Name: "same.txt", ModifiedAt: baseTime.Truncate(time.Millisecond)},
+		{Name: "local-newer.txt", ModifiedAt: baseTime},
+		{Name: "remote-newer.txt", ModifiedAt: baseTime},
+	}
+
+	applySyncStatuses(entries, remoteEntries)
+
+	if entries[0].SyncStatus != "" {
+		t.Fatalf("same timestamp status = %q, want empty", entries[0].SyncStatus)
+	}
+	if entries[1].SyncStatus != "upload" {
+		t.Fatalf("local newer status = %q, want upload", entries[1].SyncStatus)
+	}
+	if entries[2].SyncStatus != "download" {
+		t.Fatalf("remote newer status = %q, want download", entries[2].SyncStatus)
+	}
+	if entries[3].SyncStatus != "upload" {
+		t.Fatalf("local-only status = %q, want upload", entries[3].SyncStatus)
+	}
 }
 
 func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, path string) (*UploadResult, error) {

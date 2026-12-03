@@ -14,16 +14,19 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectinprocess"
 	drivev1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type testDesktopService struct {
 	drivev1.UnimplementedDesktopServiceHandler
-	t            *testing.T
-	wantToken    string
-	wantName     string
-	wantModified time.Time
-	wantDeleteID string
-	responseErr  error
+	t                *testing.T
+	wantToken        string
+	wantName         string
+	wantModified     time.Time
+	wantDeleteID     string
+	wantListFolderID string
+	wantListPath     string
+	responseErr      error
 }
 
 type retryDesktopService struct {
@@ -172,6 +175,23 @@ func (s *testDesktopService) DeleteFolder(ctx context.Context, request *drivev1.
 	return &drivev1.DeleteFolderResponse{}, nil
 }
 
+func (s *testDesktopService) ListDirectory(ctx context.Context, request *drivev1.ListDirectoryRequest) (*drivev1.ListDirectoryResponse, error) {
+	s.t.Helper()
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	if request.GetFolderId() != s.wantListFolderID || request.GetRelativePath() != s.wantListPath {
+		s.t.Fatalf("ListDirectory request = %#v", request)
+	}
+	if s.responseErr != nil {
+		return nil, s.responseErr
+	}
+	return &drivev1.ListDirectoryResponse{Entries: []*drivev1.DriveEntry{{
+		Name:       "plan.pdf",
+		ModifiedAt: timestamppb.New(s.wantModified),
+	}}}, nil
+}
+
 func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	modifiedAt := time.Date(2026, 12, 2, 9, 30, 0, 123000000, time.UTC)
 	transport := newTestDesktopTransport(t, &testDesktopService{
@@ -200,6 +220,43 @@ func TestServerFolderRegistrarDeletesFolderWithBearerToken(t *testing.T) {
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
 	if err := registrar.DeleteFolder(context.Background(), "42"); err != nil {
 		t.Fatalf("delete server folder: %v", err)
+	}
+}
+
+func TestServerFolderRegistrarListsDirectoryWithBearerToken(t *testing.T) {
+	modifiedAt := time.Date(2026, 12, 3, 11, 0, 0, 123000000, time.UTC)
+	transport := newTestDesktopTransport(t, &testDesktopService{
+		t:                t,
+		wantToken:        "access-token",
+		wantListFolderID: "42",
+		wantListPath:     "Design",
+		wantModified:     modifiedAt,
+	})
+	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
+	entries, err := registrar.ListDirectory(context.Background(), "42", "Design")
+	if err != nil {
+		t.Fatalf("list server directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "plan.pdf" || !entries[0].ModifiedAt.Equal(modifiedAt) {
+		t.Fatalf("entries = %#v", entries)
+	}
+}
+
+func TestServerFolderRegistrarTreatsMissingDirectoryAsEmpty(t *testing.T) {
+	transport := newTestDesktopTransport(t, &testDesktopService{
+		t:                t,
+		wantToken:        "access-token",
+		wantListFolderID: "42",
+		wantListPath:     "LocalOnly",
+		responseErr:      connect.NewError(connect.CodeNotFound, "missing"),
+	})
+	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
+	entries, err := registrar.ListDirectory(context.Background(), "42", "LocalOnly")
+	if err != nil {
+		t.Fatalf("list missing server directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries = %#v, want empty", entries)
 	}
 }
 

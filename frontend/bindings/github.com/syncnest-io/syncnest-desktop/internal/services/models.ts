@@ -29,6 +29,7 @@ export interface DirectoryEntry {
     "isDirectory": boolean;
     "size": number;
     "modifiedAt": string;
+    "syncStatus": string;
 }
 
 /**

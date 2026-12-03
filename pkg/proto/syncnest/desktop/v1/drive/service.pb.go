@@ -660,6 +660,104 @@ func (x *AddDirectoryResponse) GetEntry() *DriveEntry {
 	return nil
 }
 
+type ListDirectoryRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	FolderId string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
+	// Slash-separated path relative to the synchronization root. Empty lists
+	// entries directly below the root.
+	RelativePath  string `protobuf:"bytes,2,opt,name=relative_path,json=relativePath,proto3" json:"relative_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDirectoryRequest) Reset() {
+	*x = ListDirectoryRequest{}
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDirectoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDirectoryRequest) ProtoMessage() {}
+
+func (x *ListDirectoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDirectoryRequest.ProtoReflect.Descriptor instead.
+func (*ListDirectoryRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_drive_service_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ListDirectoryRequest) GetFolderId() string {
+	if x != nil {
+		return x.FolderId
+	}
+	return ""
+}
+
+func (x *ListDirectoryRequest) GetRelativePath() string {
+	if x != nil {
+		return x.RelativePath
+	}
+	return ""
+}
+
+type ListDirectoryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Entries       []*DriveEntry          `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDirectoryResponse) Reset() {
+	*x = ListDirectoryResponse{}
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDirectoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDirectoryResponse) ProtoMessage() {}
+
+func (x *ListDirectoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDirectoryResponse.ProtoReflect.Descriptor instead.
+func (*ListDirectoryResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_drive_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ListDirectoryResponse) GetEntries() []*DriveEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
 type DeleteFolderRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	FolderId      string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
@@ -669,7 +767,7 @@ type DeleteFolderRequest struct {
 
 func (x *DeleteFolderRequest) Reset() {
 	*x = DeleteFolderRequest{}
-	mi := &file_desktop_v1_drive_service_proto_msgTypes[10]
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -681,7 +779,7 @@ func (x *DeleteFolderRequest) String() string {
 func (*DeleteFolderRequest) ProtoMessage() {}
 
 func (x *DeleteFolderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_drive_service_proto_msgTypes[10]
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -694,7 +792,7 @@ func (x *DeleteFolderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteFolderRequest.ProtoReflect.Descriptor instead.
 func (*DeleteFolderRequest) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_drive_service_proto_rawDescGZIP(), []int{10}
+	return file_desktop_v1_drive_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *DeleteFolderRequest) GetFolderId() string {
@@ -712,7 +810,7 @@ type DeleteFolderResponse struct {
 
 func (x *DeleteFolderResponse) Reset() {
 	*x = DeleteFolderResponse{}
-	mi := &file_desktop_v1_drive_service_proto_msgTypes[11]
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -724,7 +822,7 @@ func (x *DeleteFolderResponse) String() string {
 func (*DeleteFolderResponse) ProtoMessage() {}
 
 func (x *DeleteFolderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_drive_service_proto_msgTypes[11]
+	mi := &file_desktop_v1_drive_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -737,7 +835,7 @@ func (x *DeleteFolderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteFolderResponse.ProtoReflect.Descriptor instead.
 func (*DeleteFolderResponse) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_drive_service_proto_rawDescGZIP(), []int{11}
+	return file_desktop_v1_drive_service_proto_rawDescGZIP(), []int{13}
 }
 
 var File_desktop_v1_drive_service_proto protoreflect.FileDescriptor
@@ -793,14 +891,20 @@ const file_desktop_v1_drive_service_proto_rawDesc = "" +
 	"\vmodified_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"modifiedAt\"S\n" +
 	"\x14AddDirectoryResponse\x12;\n" +
-	"\x05entry\x18\x01 \x01(\v2%.syncnest.desktop.v1.drive.DriveEntryR\x05entry\"2\n" +
+	"\x05entry\x18\x01 \x01(\v2%.syncnest.desktop.v1.drive.DriveEntryR\x05entry\"X\n" +
+	"\x14ListDirectoryRequest\x12\x1b\n" +
+	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12#\n" +
+	"\rrelative_path\x18\x02 \x01(\tR\frelativePath\"X\n" +
+	"\x15ListDirectoryResponse\x12?\n" +
+	"\aentries\x18\x01 \x03(\v2%.syncnest.desktop.v1.drive.DriveEntryR\aentries\"2\n" +
 	"\x13DeleteFolderRequest\x12\x1b\n" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\"\x16\n" +
-	"\x14DeleteFolderResponse2\xa0\x04\n" +
+	"\x14DeleteFolderResponse2\x94\x05\n" +
 	"\x0eDesktopService\x12W\n" +
 	"\x04Ping\x12&.syncnest.desktop.v1.drive.PingRequest\x1a'.syncnest.desktop.v1.drive.PingResponse\x12f\n" +
 	"\tAddFolder\x12+.syncnest.desktop.v1.drive.AddFolderRequest\x1a,.syncnest.desktop.v1.drive.AddFolderResponse\x12o\n" +
-	"\fAddDirectory\x12..syncnest.desktop.v1.drive.AddDirectoryRequest\x1a/.syncnest.desktop.v1.drive.AddDirectoryResponse\x12o\n" +
+	"\fAddDirectory\x12..syncnest.desktop.v1.drive.AddDirectoryRequest\x1a/.syncnest.desktop.v1.drive.AddDirectoryResponse\x12r\n" +
+	"\rListDirectory\x12/.syncnest.desktop.v1.drive.ListDirectoryRequest\x1a0.syncnest.desktop.v1.drive.ListDirectoryResponse\x12o\n" +
 	"\fDeleteFolder\x12..syncnest.desktop.v1.drive.DeleteFolderRequest\x1a/.syncnest.desktop.v1.drive.DeleteFolderResponse\x12k\n" +
 	"\n" +
 	"UploadFile\x12,.syncnest.desktop.v1.drive.UploadFileRequest\x1a-.syncnest.desktop.v1.drive.UploadFileResponse(\x01B\x8a\x02\n" +
@@ -818,7 +922,7 @@ func file_desktop_v1_drive_service_proto_rawDescGZIP() []byte {
 	return file_desktop_v1_drive_service_proto_rawDescData
 }
 
-var file_desktop_v1_drive_service_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_desktop_v1_drive_service_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_desktop_v1_drive_service_proto_goTypes = []any{
 	(*PingRequest)(nil),           // 0: syncnest.desktop.v1.drive.PingRequest
 	(*PingResponse)(nil),          // 1: syncnest.desktop.v1.drive.PingResponse
@@ -830,36 +934,41 @@ var file_desktop_v1_drive_service_proto_goTypes = []any{
 	(*AddFolderResponse)(nil),     // 7: syncnest.desktop.v1.drive.AddFolderResponse
 	(*AddDirectoryRequest)(nil),   // 8: syncnest.desktop.v1.drive.AddDirectoryRequest
 	(*AddDirectoryResponse)(nil),  // 9: syncnest.desktop.v1.drive.AddDirectoryResponse
-	(*DeleteFolderRequest)(nil),   // 10: syncnest.desktop.v1.drive.DeleteFolderRequest
-	(*DeleteFolderResponse)(nil),  // 11: syncnest.desktop.v1.drive.DeleteFolderResponse
-	(*timestamppb.Timestamp)(nil), // 12: google.protobuf.Timestamp
-	(*Folder)(nil),                // 13: syncnest.desktop.v1.drive.Folder
+	(*ListDirectoryRequest)(nil),  // 10: syncnest.desktop.v1.drive.ListDirectoryRequest
+	(*ListDirectoryResponse)(nil), // 11: syncnest.desktop.v1.drive.ListDirectoryResponse
+	(*DeleteFolderRequest)(nil),   // 12: syncnest.desktop.v1.drive.DeleteFolderRequest
+	(*DeleteFolderResponse)(nil),  // 13: syncnest.desktop.v1.drive.DeleteFolderResponse
+	(*timestamppb.Timestamp)(nil), // 14: google.protobuf.Timestamp
+	(*Folder)(nil),                // 15: syncnest.desktop.v1.drive.Folder
 }
 var file_desktop_v1_drive_service_proto_depIdxs = []int32{
-	12, // 0: syncnest.desktop.v1.drive.PingResponse.server_time:type_name -> google.protobuf.Timestamp
+	14, // 0: syncnest.desktop.v1.drive.PingResponse.server_time:type_name -> google.protobuf.Timestamp
 	3,  // 1: syncnest.desktop.v1.drive.UploadFileRequest.metadata:type_name -> syncnest.desktop.v1.drive.UploadFileMetadata
-	12, // 2: syncnest.desktop.v1.drive.UploadFileMetadata.modified_at:type_name -> google.protobuf.Timestamp
+	14, // 2: syncnest.desktop.v1.drive.UploadFileMetadata.modified_at:type_name -> google.protobuf.Timestamp
 	5,  // 3: syncnest.desktop.v1.drive.UploadFileResponse.entry:type_name -> syncnest.desktop.v1.drive.DriveEntry
-	12, // 4: syncnest.desktop.v1.drive.DriveEntry.modified_at:type_name -> google.protobuf.Timestamp
-	12, // 5: syncnest.desktop.v1.drive.AddFolderRequest.modified_at:type_name -> google.protobuf.Timestamp
-	13, // 6: syncnest.desktop.v1.drive.AddFolderResponse.folder:type_name -> syncnest.desktop.v1.drive.Folder
-	12, // 7: syncnest.desktop.v1.drive.AddDirectoryRequest.modified_at:type_name -> google.protobuf.Timestamp
+	14, // 4: syncnest.desktop.v1.drive.DriveEntry.modified_at:type_name -> google.protobuf.Timestamp
+	14, // 5: syncnest.desktop.v1.drive.AddFolderRequest.modified_at:type_name -> google.protobuf.Timestamp
+	15, // 6: syncnest.desktop.v1.drive.AddFolderResponse.folder:type_name -> syncnest.desktop.v1.drive.Folder
+	14, // 7: syncnest.desktop.v1.drive.AddDirectoryRequest.modified_at:type_name -> google.protobuf.Timestamp
 	5,  // 8: syncnest.desktop.v1.drive.AddDirectoryResponse.entry:type_name -> syncnest.desktop.v1.drive.DriveEntry
-	0,  // 9: syncnest.desktop.v1.drive.DesktopService.Ping:input_type -> syncnest.desktop.v1.drive.PingRequest
-	6,  // 10: syncnest.desktop.v1.drive.DesktopService.AddFolder:input_type -> syncnest.desktop.v1.drive.AddFolderRequest
-	8,  // 11: syncnest.desktop.v1.drive.DesktopService.AddDirectory:input_type -> syncnest.desktop.v1.drive.AddDirectoryRequest
-	10, // 12: syncnest.desktop.v1.drive.DesktopService.DeleteFolder:input_type -> syncnest.desktop.v1.drive.DeleteFolderRequest
-	2,  // 13: syncnest.desktop.v1.drive.DesktopService.UploadFile:input_type -> syncnest.desktop.v1.drive.UploadFileRequest
-	1,  // 14: syncnest.desktop.v1.drive.DesktopService.Ping:output_type -> syncnest.desktop.v1.drive.PingResponse
-	7,  // 15: syncnest.desktop.v1.drive.DesktopService.AddFolder:output_type -> syncnest.desktop.v1.drive.AddFolderResponse
-	9,  // 16: syncnest.desktop.v1.drive.DesktopService.AddDirectory:output_type -> syncnest.desktop.v1.drive.AddDirectoryResponse
-	11, // 17: syncnest.desktop.v1.drive.DesktopService.DeleteFolder:output_type -> syncnest.desktop.v1.drive.DeleteFolderResponse
-	4,  // 18: syncnest.desktop.v1.drive.DesktopService.UploadFile:output_type -> syncnest.desktop.v1.drive.UploadFileResponse
-	14, // [14:19] is the sub-list for method output_type
-	9,  // [9:14] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	5,  // 9: syncnest.desktop.v1.drive.ListDirectoryResponse.entries:type_name -> syncnest.desktop.v1.drive.DriveEntry
+	0,  // 10: syncnest.desktop.v1.drive.DesktopService.Ping:input_type -> syncnest.desktop.v1.drive.PingRequest
+	6,  // 11: syncnest.desktop.v1.drive.DesktopService.AddFolder:input_type -> syncnest.desktop.v1.drive.AddFolderRequest
+	8,  // 12: syncnest.desktop.v1.drive.DesktopService.AddDirectory:input_type -> syncnest.desktop.v1.drive.AddDirectoryRequest
+	10, // 13: syncnest.desktop.v1.drive.DesktopService.ListDirectory:input_type -> syncnest.desktop.v1.drive.ListDirectoryRequest
+	12, // 14: syncnest.desktop.v1.drive.DesktopService.DeleteFolder:input_type -> syncnest.desktop.v1.drive.DeleteFolderRequest
+	2,  // 15: syncnest.desktop.v1.drive.DesktopService.UploadFile:input_type -> syncnest.desktop.v1.drive.UploadFileRequest
+	1,  // 16: syncnest.desktop.v1.drive.DesktopService.Ping:output_type -> syncnest.desktop.v1.drive.PingResponse
+	7,  // 17: syncnest.desktop.v1.drive.DesktopService.AddFolder:output_type -> syncnest.desktop.v1.drive.AddFolderResponse
+	9,  // 18: syncnest.desktop.v1.drive.DesktopService.AddDirectory:output_type -> syncnest.desktop.v1.drive.AddDirectoryResponse
+	11, // 19: syncnest.desktop.v1.drive.DesktopService.ListDirectory:output_type -> syncnest.desktop.v1.drive.ListDirectoryResponse
+	13, // 20: syncnest.desktop.v1.drive.DesktopService.DeleteFolder:output_type -> syncnest.desktop.v1.drive.DeleteFolderResponse
+	4,  // 21: syncnest.desktop.v1.drive.DesktopService.UploadFile:output_type -> syncnest.desktop.v1.drive.UploadFileResponse
+	16, // [16:22] is the sub-list for method output_type
+	10, // [10:16] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_desktop_v1_drive_service_proto_init() }
@@ -878,7 +987,7 @@ func file_desktop_v1_drive_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_desktop_v1_drive_service_proto_rawDesc), len(file_desktop_v1_drive_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -31,6 +31,7 @@ type DirectoryEntry struct {
 	IsDirectory bool   `json:"isDirectory"`
 	Size        int64  `json:"size"`
 	ModifiedAt  string `json:"modifiedAt"`
+	SyncStatus  string `json:"syncStatus"`
 }
 
 // DirectoryListing is the result of browsing one local directory.
@@ -277,8 +278,22 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 			Path:        filepath.Join(resolvedPath, item.Name()),
 			IsDirectory: item.IsDir(),
 			Size:        size,
-			ModifiedAt:  info.ModTime().Format(time.RFC3339),
+			ModifiedAt:  info.ModTime().Format(time.RFC3339Nano),
 		})
+	}
+	if s.remote != nil && registeredFolder.RemoteFolderID != "" {
+		relativePath, err := filepath.Rel(resolvedRoot, resolvedPath)
+		if err != nil {
+			return nil, fmt.Errorf("解析远端目录相对路径: %w", err)
+		}
+		if relativePath == "." {
+			relativePath = ""
+		}
+		remoteEntries, err := s.remote.ListDirectory(context.Background(), registeredFolder.RemoteFolderID, filepath.ToSlash(relativePath))
+		if err != nil {
+			return nil, err
+		}
+		applySyncStatuses(entries, remoteEntries)
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].IsDirectory != entries[j].IsDirectory {
@@ -288,6 +303,33 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	})
 
 	return &DirectoryListing{Path: resolvedPath, Entries: entries}, nil
+}
+
+func applySyncStatuses(entries []DirectoryEntry, remoteEntries []remoteDirectoryEntry) {
+	remoteByName := make(map[string]remoteDirectoryEntry, len(remoteEntries))
+	for _, entry := range remoteEntries {
+		remoteByName[entry.Name] = entry
+	}
+	for index := range entries {
+		remoteEntry, exists := remoteByName[entries[index].Name]
+		if !exists {
+			entries[index].SyncStatus = "upload"
+			continue
+		}
+		localModifiedAt, err := time.Parse(time.RFC3339, entries[index].ModifiedAt)
+		if err != nil || remoteEntry.ModifiedAt.IsZero() {
+			entries[index].SyncStatus = "upload"
+			continue
+		}
+		localModifiedAt = localModifiedAt.Truncate(time.Millisecond)
+		remoteModifiedAt := remoteEntry.ModifiedAt.Truncate(time.Millisecond)
+		switch {
+		case localModifiedAt.Before(remoteModifiedAt):
+			entries[index].SyncStatus = "download"
+		case localModifiedAt.After(remoteModifiedAt):
+			entries[index].SyncStatus = "upload"
+		}
+	}
 }
 
 // GetFileDetails returns current filesystem metadata and indexed sync state.
