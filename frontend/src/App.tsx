@@ -326,6 +326,7 @@ function App() {
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
   const [currentPath, setCurrentPath] = useState('')
+  const [currentDirectoryLocal, setCurrentDirectoryLocal] = useState(false)
   const [entries, setEntries] = useState<DirectoryEntry[]>([])
   const [selectedEntryPaths, setSelectedEntryPaths] = useState<string[]>([])
   const [query, setQuery] = useState('')
@@ -464,7 +465,10 @@ function App() {
           setServerConnection('online')
           try {
             const refreshed = (await FolderService.RefreshFolders()) ?? []
-            if (!cancelled) setFolders(refreshed)
+            if (!cancelled) {
+              setFolders(refreshed)
+              setReloadKey((key) => key + 1)
+            }
           } catch (reason) {
             if (!cancelled) setError(reason instanceof Error ? reason.message : '同步文件夹列表失败')
           }
@@ -584,6 +588,7 @@ function App() {
   useEffect(() => {
     if (!selectedRoot || !currentPath) {
       loadedDirectory.current = ''
+      setCurrentDirectoryLocal(false)
       setEntries([])
       setSelectedEntryPaths([])
       selectionAnchorPath.current = ''
@@ -596,6 +601,7 @@ function App() {
     loadedDirectory.current = directoryKey
     if (directoryChanged) {
       setBrowserLoading(true)
+      setCurrentDirectoryLocal(false)
       setSelectedEntryPaths([])
       selectionAnchorPath.current = ''
     }
@@ -605,6 +611,7 @@ function App() {
         if (!cancelled) {
           const nextEntries = listing?.entries ?? []
           const nextPaths = new Set(nextEntries.map((entry) => entry.path))
+          setCurrentDirectoryLocal(Boolean(listing?.local))
           setEntries(nextEntries)
           setSelectedEntryPaths((paths) => paths.filter((path) => nextPaths.has(path)))
           if (!nextPaths.has(selectionAnchorPath.current)) selectionAnchorPath.current = ''
@@ -612,6 +619,7 @@ function App() {
       })
       .catch((reason) => {
         if (!cancelled) {
+          setCurrentDirectoryLocal(false)
           setEntries([])
           setBrowserError(reason instanceof Error ? reason.message : '无法读取目录内容')
         }
@@ -814,6 +822,10 @@ function App() {
       setSelectedEntryPaths([entry.path])
       selectionAnchorPath.current = entry.path
     }
+    if (!entry.local) {
+      setEntryContextMenu(null)
+      return
+    }
     setEntryContextMenu({
       entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
@@ -822,7 +834,7 @@ function App() {
   }
 
   const uploadEntries = async (entriesToUpload: DirectoryEntry[]) => {
-    if (entriesToUpload.length === 0 || uploadQueueActive) return
+    if (entriesToUpload.length === 0 || entriesToUpload.some((entry) => !entry.local) || uploadQueueActive) return
     setEntryContextMenu(null)
     const rootPath = selectedRoot
     const batchID = Date.now()
@@ -1043,14 +1055,14 @@ function App() {
       const key = event.key.toLocaleLowerCase()
       if ((key === 'c' || key === 'x') && selectedEntryPaths.length > 0) {
         const selected = entries.filter((entry) => selectedEntryPaths.includes(entry.path))
-        if (selected.length === 0) return
+        if (selected.length === 0 || selected.some((entry) => !entry.local)) return
         event.preventDefault()
         setEntryClipboard({
           mode: key === 'c' ? 'copy' : 'move',
           rootPath: selectedRoot,
           entries: selected.map((entry) => ({ path: entry.path, name: entry.name })),
         })
-      } else if (key === 'v' && entryClipboard && currentPath && !movingEntry) {
+      } else if (key === 'v' && entryClipboard && currentPath && currentDirectoryLocal && !movingEntry) {
         event.preventDefault()
         const segments = currentPath.split(/[\\/]/).filter(Boolean)
         void pasteClipboard(currentPath, segments[segments.length - 1] ?? '当前目录')
@@ -1058,14 +1070,15 @@ function App() {
     }
     window.addEventListener('keydown', handleClipboardShortcut)
     return () => window.removeEventListener('keydown', handleClipboardShortcut)
-  }, [appView, currentPath, entries, entryClipboard, movingEntry, selectedEntryPaths, selectedRoot])
+  }, [appView, currentDirectoryLocal, currentPath, entries, entryClipboard, movingEntry, selectedEntryPaths, selectedRoot])
 
   const startEntryDrag = (event: ReactDragEvent, entry: DirectoryEntry) => {
-    if (movingEntry) {
+    const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
+    const draggedEntries = entries.filter((item) => paths.includes(item.path))
+    if (movingEntry || !entry.local || draggedEntries.some((item) => !item.local)) {
       event.preventDefault()
       return
     }
-    const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
     setDraggedEntryPaths(paths)
     if (!selectedEntryPaths.includes(entry.path)) {
       setSelectedEntryPaths([entry.path])
@@ -1076,7 +1089,7 @@ function App() {
   }
 
   const allowFolderDrop = (event: ReactDragEvent, destination: DirectoryEntry) => {
-    if (!destination.isDirectory || draggedEntryPaths.length === 0 || draggedEntryPaths.includes(destination.path) || movingEntry) return
+    if (!destination.local || !destination.isDirectory || draggedEntryPaths.length === 0 || draggedEntryPaths.includes(destination.path) || movingEntry) return
     event.preventDefault()
     event.stopPropagation()
     event.dataTransfer.dropEffect = 'move'
@@ -1094,7 +1107,7 @@ function App() {
     event.stopPropagation()
     const sources = entries.filter((entry) => draggedEntryPaths.includes(entry.path))
     setDropTargetPath('')
-    if (sources.length === 0 || !destination.isDirectory || draggedEntryPaths.includes(destination.path)) return
+    if (sources.length === 0 || sources.some((source) => !source.local) || !destination.local || !destination.isDirectory || draggedEntryPaths.includes(destination.path)) return
 
     setMovingEntry(true)
     setBrowserError('')
@@ -1640,7 +1653,7 @@ function App() {
                 <p title={currentPath}>{compactPath(currentPath)}</p>
               </div>
               <div className="directory-actions">
-                {selectedEntries.length > 0 && (
+                {selectedEntries.length > 0 && selectedEntries.every((entry) => entry.local) && (
                   <button
                     className="upload-selection-button"
                     type="button"
@@ -1773,7 +1786,7 @@ function App() {
                       role="row"
                       key={entry.path}
                       data-entry-path={entry.path}
-                      draggable={!movingEntry}
+                      draggable={!movingEntry && entry.local}
                       onClick={(event) => selectEntry(event, entry)}
                       onDoubleClick={() => openEntry(entry)}
                       onContextMenu={(event) => showEntryMenu(event, entry)}
@@ -1804,7 +1817,7 @@ function App() {
                     type="button"
                     key={entry.path}
                     data-entry-path={entry.path}
-                    draggable={!movingEntry}
+                    draggable={!movingEntry && entry.local}
                     onClick={(event) => selectEntry(event, entry)}
                     onDoubleClick={() => openEntry(entry)}
                     onContextMenu={(event) => showEntryMenu(event, entry)}
@@ -1869,7 +1882,7 @@ function App() {
               currentPath,
               breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name ?? '当前目录',
             )}
-            disabled={!entryClipboard || movingEntry || entryClipboard.rootPath !== selectedRoot}
+            disabled={!currentDirectoryLocal || !entryClipboard || movingEntry || entryClipboard.rootPath !== selectedRoot}
           >
             <ClipboardPaste size={15} />
             粘贴到当前文件夹

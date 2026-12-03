@@ -32,6 +32,7 @@ type DirectoryEntry struct {
 	Name        string `json:"name"`
 	Path        string `json:"path"`
 	IsDirectory bool   `json:"isDirectory"`
+	Local       bool   `json:"local"`
 	Size        int64  `json:"size"`
 	ModifiedAt  string `json:"modifiedAt"`
 	SyncStatus  string `json:"syncStatus"`
@@ -40,6 +41,7 @@ type DirectoryEntry struct {
 // DirectoryListing is the result of browsing one local directory.
 type DirectoryListing struct {
 	Path    string           `json:"path"`
+	Local   bool             `json:"local"`
 	Entries []DirectoryEntry `json:"entries"`
 }
 
@@ -339,20 +341,23 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	if requestedPath == "" {
 		requestedPath = registeredRoot
 	}
-	resolvedPath, err := filepath.EvalSymlinks(requestedPath)
+	resolvedPath, localDirectory, err := resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取目录: %w", err)
+		return nil, err
 	}
 	if !pathWithinRoot(resolvedRoot, resolvedPath) {
 		return nil, errors.New("不能浏览已添加文件夹之外的路径")
 	}
 
-	items, err := os.ReadDir(resolvedPath)
-	if err != nil {
-		return nil, fmt.Errorf("读取目录内容: %w", err)
-	}
-	if err := s.store.refreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
-		return nil, err
+	var items []os.DirEntry
+	if localDirectory {
+		items, err = os.ReadDir(resolvedPath)
+		if err != nil {
+			return nil, fmt.Errorf("读取目录内容: %w", err)
+		}
+		if err := s.store.refreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
+			return nil, err
+		}
 	}
 	entries := make([]DirectoryEntry, 0, len(items))
 	for _, item := range items {
@@ -375,6 +380,7 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 			Name:        item.Name(),
 			Path:        filepath.Join(resolvedPath, item.Name()),
 			IsDirectory: item.IsDir(),
+			Local:       true,
 			Size:        size,
 			ModifiedAt:  info.ModTime().Format(time.RFC3339Nano),
 		})
@@ -391,7 +397,8 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		if err != nil {
 			return nil, err
 		}
-		if err := s.applySyncStatuses(folderID, resolvedRoot, entries, remoteEntries); err != nil {
+		entries, err = s.applySyncStatuses(folderID, resolvedRoot, resolvedPath, entries, remoteEntries)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -402,23 +409,80 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 
-	return &DirectoryListing{Path: resolvedPath, Entries: entries}, nil
+	return &DirectoryListing{Path: resolvedPath, Local: localDirectory, Entries: entries}, nil
 }
 
-func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, entries []DirectoryEntry, remoteEntries []remoteDirectoryEntry) error {
+func resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath string) (string, bool, error) {
+	resolvedPath, err := filepath.EvalSymlinks(requestedPath)
+	if err == nil {
+		return resolvedPath, true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", false, fmt.Errorf("读取目录: %w", err)
+	}
+
+	absPath, err := filepath.Abs(requestedPath)
+	if err != nil {
+		return "", false, fmt.Errorf("解析目录路径: %w", err)
+	}
+	absPath = filepath.Clean(absPath)
+	registeredAbs, err := filepath.Abs(registeredRoot)
+	if err != nil {
+		return "", false, fmt.Errorf("解析根目录路径: %w", err)
+	}
+	registeredAbs = filepath.Clean(registeredAbs)
+	if pathWithinRoot(registeredAbs, absPath) {
+		relativePath, relErr := filepath.Rel(registeredAbs, absPath)
+		if relErr != nil {
+			return "", false, fmt.Errorf("解析目录相对路径: %w", relErr)
+		}
+		absPath = filepath.Join(resolvedRoot, relativePath)
+	}
+	if !pathWithinRoot(resolvedRoot, absPath) {
+		return "", false, errors.New("不能浏览已添加文件夹之外的路径")
+	}
+
+	ancestor := absPath
+	for {
+		resolvedAncestor, ancestorErr := filepath.EvalSymlinks(ancestor)
+		if ancestorErr == nil {
+			if !pathWithinRoot(resolvedRoot, resolvedAncestor) {
+				return "", false, errors.New("不能浏览已添加文件夹之外的路径")
+			}
+			return absPath, false, nil
+		}
+		if !errors.Is(ancestorErr, os.ErrNotExist) {
+			return "", false, fmt.Errorf("读取目录: %w", ancestorErr)
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", false, fmt.Errorf("读取目录: %w", err)
+		}
+		ancestor = parent
+	}
+}
+
+func (s *FolderService) applySyncStatuses(
+	folderID int64,
+	resolvedRoot, resolvedPath string,
+	entries []DirectoryEntry,
+	remoteEntries []remoteDirectoryEntry,
+) ([]DirectoryEntry, error) {
 	remoteByName := make(map[string]remoteDirectoryEntry, len(remoteEntries))
 	for _, entry := range remoteEntries {
 		remoteByName[entry.Name] = entry
 	}
+	localNames := make(map[string]struct{}, len(entries))
 	for index := range entries {
+		localNames[entries[index].Name] = struct{}{}
 		relativePath, err := filepath.Rel(resolvedRoot, entries[index].Path)
 		if err != nil {
-			return fmt.Errorf("解析同步条目相对路径: %w", err)
+			return nil, fmt.Errorf("解析同步条目相对路径: %w", err)
 		}
 		relativePath = filepath.ToSlash(relativePath)
 		baseline, hasBaseline, err := s.store.entrySyncBaseline(folderID, relativePath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		remoteEntry, exists := remoteByName[entries[index].Name]
 		if !exists {
@@ -429,7 +493,7 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 				} else {
 					contentHash, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, true)
 					if err != nil {
-						return err
+						return nil, err
 					}
 					if contentHash == baseline.contentHash {
 						status = "download"
@@ -440,14 +504,14 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 			}
 			entries[index].SyncStatus = status
 			if err := s.store.setEntrySyncStatus(folderID, relativePath, status); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		if remoteEntry.IsDirectory != entries[index].IsDirectory {
 			entries[index].SyncStatus = "conflict"
 			if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
@@ -455,7 +519,7 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 			if hasBaseline && (baseline.remoteEntryID != remoteEntry.ID || baseline.remoteRevision != remoteEntry.Revision) {
 				entries[index].SyncStatus = "conflict"
 				if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
-					return err
+					return nil, err
 				}
 				continue
 			}
@@ -468,7 +532,7 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 				entries[index].Size,
 				entries[index].ModifiedAt,
 			); err != nil {
-				return err
+				return nil, err
 			}
 			entries[index].SyncStatus = "synced"
 			continue
@@ -476,12 +540,12 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 
 		contentHash, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, hasBaseline)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if remoteEntry.ContentHash == "" {
 			entries[index].SyncStatus = "conflict"
 			if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
@@ -489,7 +553,7 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 			if contentHash != remoteEntry.ContentHash {
 				entries[index].SyncStatus = "conflict"
 				if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
-					return err
+					return nil, err
 				}
 				continue
 			}
@@ -502,7 +566,7 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 				entries[index].Size,
 				entries[index].ModifiedAt,
 			); err != nil {
-				return err
+				return nil, err
 			}
 			entries[index].SyncStatus = "synced"
 			continue
@@ -529,16 +593,44 @@ func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, e
 				entries[index].Size,
 				entries[index].ModifiedAt,
 			); err != nil {
-				return err
+				return nil, err
 			}
 			entries[index].SyncStatus = "synced"
 			continue
 		}
 		if err := s.store.setEntrySyncStatus(folderID, relativePath, entries[index].SyncStatus); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+
+	addedRemoteNames := make(map[string]struct{}, len(remoteEntries))
+	for _, remoteEntry := range remoteEntries {
+		if _, exists := localNames[remoteEntry.Name]; exists {
+			continue
+		}
+		if _, exists := addedRemoteNames[remoteEntry.Name]; exists {
+			continue
+		}
+		if remoteEntry.Name == "" || remoteEntry.Name == "." || remoteEntry.Name == ".." ||
+			filepath.Base(remoteEntry.Name) != remoteEntry.Name {
+			return nil, errors.New("SyncNest Server 返回了无效的目录条目")
+		}
+		modifiedAt := ""
+		if !remoteEntry.ModifiedAt.IsZero() {
+			modifiedAt = remoteEntry.ModifiedAt.Format(time.RFC3339Nano)
+		}
+		entries = append(entries, DirectoryEntry{
+			Name:        remoteEntry.Name,
+			Path:        filepath.Join(resolvedPath, remoteEntry.Name),
+			IsDirectory: remoteEntry.IsDirectory,
+			Local:       false,
+			Size:        remoteEntry.Size,
+			ModifiedAt:  modifiedAt,
+			SyncStatus:  "download",
+		})
+		addedRemoteNames[remoteEntry.Name] = struct{}{}
+	}
+	return entries, nil
 }
 
 func (s *FolderService) localEntryHash(

@@ -27,6 +27,7 @@ export interface DirectoryEntry {
     "name": string;
     "path": string;
     "isDirectory": boolean;
+    "local": boolean;
     "size": number;
     "modifiedAt": string;
     "syncStatus": string;
@@ -37,6 +38,7 @@ export interface DirectoryEntry {
  */
 export interface DirectoryListing {
     "path": string;
+    "local": boolean;
     "entries": DirectoryEntry[] | null;
 }
 

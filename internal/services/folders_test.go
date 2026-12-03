@@ -18,20 +18,21 @@ type folderRegistration struct {
 }
 
 type recordingFolderRegistrar struct {
-	registrations     []folderRegistration
-	deletions         []string
-	deletionRevisions []uint64
-	renames           []remoteFolder
-	remoteFolders     []remoteFolder
-	uploads           []string
-	uploadParents     []string
-	uploadPaths       []string
-	uploadResult      *UploadResult
-	remoteID          string
-	err               error
-	directoryEntries  []remoteDirectoryEntry
-	directoryFolderID string
-	directoryPath     string
+	registrations          []folderRegistration
+	deletions              []string
+	deletionRevisions      []uint64
+	renames                []remoteFolder
+	remoteFolders          []remoteFolder
+	uploads                []string
+	uploadParents          []string
+	uploadPaths            []string
+	uploadResult           *UploadResult
+	remoteID               string
+	err                    error
+	directoryEntries       []remoteDirectoryEntry
+	directoryEntriesByPath map[string][]remoteDirectoryEntry
+	directoryFolderID      string
+	directoryPath          string
 }
 
 func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string, expectedRevision uint64) error {
@@ -81,7 +82,70 @@ func (r *recordingFolderRegistrar) ListDirectory(_ context.Context, folderID, re
 	if r.err != nil {
 		return nil, r.err
 	}
+	if r.directoryEntriesByPath != nil {
+		return append([]remoteDirectoryEntry(nil), r.directoryEntriesByPath[relativePath]...), nil
+	}
 	return r.directoryEntries, nil
+}
+
+func TestListDirectoryIncludesRemoteOnlyEntriesAndBrowsableDirectories(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+			"": {
+				{ID: "directory-1", Name: "Cloud", Revision: 1, IsDirectory: true},
+				{ID: "file-1", Name: "remote.txt", Revision: 1, Size: 12, ModifiedAt: time.Date(2026, 12, 4, 1, 2, 3, 0, time.UTC)},
+			},
+			"Cloud": {
+				{ID: "file-2", Name: "nested.txt", Revision: 1, Size: 6},
+			},
+		},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("list root: %v", err)
+	}
+	if len(listing.Entries) != 2 {
+		t.Fatalf("root entry count = %d, want 2", len(listing.Entries))
+	}
+	if !listing.Local {
+		t.Fatal("mounted root should be available locally")
+	}
+	if entry := listing.Entries[0]; entry.Name != "Cloud" || !entry.IsDirectory || entry.Local || entry.SyncStatus != "download" {
+		t.Fatalf("remote directory = %#v", entry)
+	}
+	if entry := listing.Entries[1]; entry.Name != "remote.txt" || entry.Local || entry.Size != 12 || entry.SyncStatus != "download" {
+		t.Fatalf("remote file = %#v", entry)
+	}
+
+	remoteDirectoryPath := filepath.Join(rootPath, "Cloud")
+	listing, err = service.ListDirectory(rootPath, remoteDirectoryPath)
+	if err != nil {
+		t.Fatalf("list remote-only directory: %v", err)
+	}
+	if remote.directoryPath != "Cloud" {
+		t.Fatalf("remote directory path = %q, want Cloud", remote.directoryPath)
+	}
+	if listing.Local {
+		t.Fatal("remote-only directory should not be available locally")
+	}
+	if len(listing.Entries) != 1 || listing.Entries[0].Name != "nested.txt" || listing.Entries[0].Local {
+		t.Fatalf("nested remote entries = %#v", listing.Entries)
+	}
+	if _, err := os.Stat(remoteDirectoryPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("remote browsing created local directory: %v", err)
+	}
 }
 
 func TestSyncStatusesUseHashAndRevisionInsteadOfTimestamps(t *testing.T) {
