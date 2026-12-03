@@ -26,6 +26,7 @@ type testDesktopService struct {
 	wantName         string
 	wantModified     time.Time
 	wantDeleteID     string
+	wantDeleteRev    uint64
 	wantListFolderID string
 	wantListPath     string
 	responseErr      error
@@ -34,6 +35,31 @@ type testDesktopService struct {
 type retryDesktopService struct {
 	desktopv1.UnimplementedDesktopServiceHandler
 	tokens []string
+}
+
+type testDirectoryService struct {
+	desktopv1.UnimplementedDirectoryServiceHandler
+	t       *testing.T
+	folders []*desktopv1.Folder
+}
+
+func (s *testDirectoryService) ListFolders(ctx context.Context, _ *desktopv1.ListFoldersRequest) (*desktopv1.ListFoldersResponse, error) {
+	if err := requireTestBearer(ctx, "access-token"); err != nil {
+		return nil, err
+	}
+	return &desktopv1.ListFoldersResponse{Folders: s.folders, TotalCount: int64(len(s.folders))}, nil
+}
+
+func (s *testDirectoryService) RenameFolder(ctx context.Context, request *desktopv1.RenameFolderRequest) (*desktopv1.RenameFolderResponse, error) {
+	if err := requireTestBearer(ctx, "access-token"); err != nil {
+		return nil, err
+	}
+	if request.GetFolderId() != "42" || request.GetName() != "Work" || request.GetExpectedRevision() != 2 {
+		s.t.Fatalf("RenameFolder request = %#v", request)
+	}
+	return &desktopv1.RenameFolderResponse{Folder: &desktopv1.Folder{
+		Id: "42", Name: "Work", Revision: 3,
+	}}, nil
 }
 
 func (s *retryDesktopService) AddFolder(ctx context.Context, request *desktopv1.AddFolderRequest) (*desktopv1.AddFolderResponse, error) {
@@ -46,7 +72,7 @@ func (s *retryDesktopService) AddFolder(ctx context.Context, request *desktopv1.
 	if token != "Bearer fresh-token" {
 		return nil, connect.NewError(connect.CodeUnauthenticated, "expired token")
 	}
-	return &desktopv1.AddFolderResponse{Folder: &desktopv1.Folder{Id: "42", Name: request.GetName()}}, nil
+	return &desktopv1.AddFolderResponse{Folder: &desktopv1.Folder{Id: "42", Name: request.GetName(), Revision: 1}}, nil
 }
 
 type retryServerCredentials struct {
@@ -215,7 +241,7 @@ func (s *testDesktopService) AddFolder(ctx context.Context, request *desktopv1.A
 	if s.responseErr != nil {
 		return nil, s.responseErr
 	}
-	return &desktopv1.AddFolderResponse{Folder: &desktopv1.Folder{Id: "42", Name: request.GetName()}}, nil
+	return &desktopv1.AddFolderResponse{Folder: &desktopv1.Folder{Id: "42", Name: request.GetName(), Revision: 1}}, nil
 }
 
 func (s *testDesktopService) DeleteFolder(ctx context.Context, request *desktopv1.DeleteFolderRequest) (*desktopv1.DeleteFolderResponse, error) {
@@ -225,6 +251,9 @@ func (s *testDesktopService) DeleteFolder(ctx context.Context, request *desktopv
 	}
 	if request.GetFolderId() != s.wantDeleteID {
 		s.t.Fatalf("folder ID = %q, want %q", request.GetFolderId(), s.wantDeleteID)
+	}
+	if request.GetExpectedRevision() != s.wantDeleteRev {
+		s.t.Fatalf("folder revision = %d, want %d", request.GetExpectedRevision(), s.wantDeleteRev)
 	}
 	if s.responseErr != nil {
 		return nil, s.responseErr
@@ -259,24 +288,54 @@ func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	})
 
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
-	remoteID, err := registrar.AddFolder(context.Background(), "Projects", modifiedAt)
+	remote, err := registrar.AddFolder(context.Background(), "Projects", modifiedAt)
 	if err != nil {
 		t.Fatalf("add server folder: %v", err)
 	}
-	if remoteID != "42" {
-		t.Fatalf("remote folder ID = %q, want 42", remoteID)
+	if remote.ID != "42" || remote.Revision != 1 {
+		t.Fatalf("remote folder = %#v", remote)
 	}
 }
 
 func TestServerFolderRegistrarDeletesFolderWithBearerToken(t *testing.T) {
 	transport := newTestDesktopTransport(t, &testDesktopService{
-		t:            t,
-		wantToken:    "access-token",
-		wantDeleteID: "42",
+		t:             t,
+		wantToken:     "access-token",
+		wantDeleteID:  "42",
+		wantDeleteRev: 2,
 	})
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
-	if err := registrar.DeleteFolder(context.Background(), "42"); err != nil {
+	if err := registrar.DeleteFolder(context.Background(), "42", 2); err != nil {
 		t.Fatalf("delete server folder: %v", err)
+	}
+}
+
+func TestServerFolderRegistrarListsAndRenamesFolders(t *testing.T) {
+	service := &testDirectoryService{t: t, folders: []*desktopv1.Folder{{
+		Id: "42", Name: "Projects", Revision: 2,
+	}}}
+	transport := newTestDirectoryTransport(t, service)
+	registrar := newServerFolderRegistrarWithClients(
+		&staticServerCredentials{accessToken: func() string { return "access-token" }},
+		nil,
+		func(string) desktopv1.DirectoryServiceClient {
+			return desktopv1.NewDirectoryServiceClient(connect.NewClient(transport))
+		},
+	)
+
+	folders, err := registrar.ListFolders(context.Background())
+	if err != nil {
+		t.Fatalf("list folders: %v", err)
+	}
+	if len(folders) != 1 || folders[0].ID != "42" || folders[0].Revision != 2 {
+		t.Fatalf("folders = %#v", folders)
+	}
+	renamed, err := registrar.RenameFolder(context.Background(), "42", "Work", 2)
+	if err != nil {
+		t.Fatalf("rename folder: %v", err)
+	}
+	if renamed.Name != "Work" || renamed.Revision != 3 {
+		t.Fatalf("renamed folder = %#v", renamed)
 	}
 }
 
@@ -319,13 +378,14 @@ func TestServerFolderRegistrarTreatsMissingDirectoryAsEmpty(t *testing.T) {
 
 func TestServerFolderRegistrarTreatsMissingFolderAsDeleted(t *testing.T) {
 	transport := newTestDesktopTransport(t, &testDesktopService{
-		t:            t,
-		wantToken:    "access-token",
-		wantDeleteID: "42",
-		responseErr:  connect.NewError(connect.CodeNotFound, "missing"),
+		t:             t,
+		wantToken:     "access-token",
+		wantDeleteID:  "42",
+		wantDeleteRev: 2,
+		responseErr:   connect.NewError(connect.CodeNotFound, "missing"),
 	})
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
-	if err := registrar.DeleteFolder(context.Background(), "42"); err != nil {
+	if err := registrar.DeleteFolder(context.Background(), "42", 2); err != nil {
 		t.Fatalf("delete missing server folder: %v", err)
 	}
 }
@@ -577,5 +637,12 @@ func newTestDesktopTransport(t *testing.T, service desktopv1.DesktopServiceHandl
 	t.Helper()
 	dispatcher := connect.NewServer()
 	desktopv1.RegisterDesktopServiceHandler(dispatcher, service)
+	return connectinprocess.New(dispatcher)
+}
+
+func newTestDirectoryTransport(t *testing.T, service desktopv1.DirectoryServiceHandler) connect.Transport {
+	t.Helper()
+	dispatcher := connect.NewServer()
+	desktopv1.RegisterDirectoryServiceHandler(dispatcher, service)
 	return connectinprocess.New(dispatcher)
 }

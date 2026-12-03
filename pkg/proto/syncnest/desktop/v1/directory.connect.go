@@ -26,6 +26,9 @@ const (
 	// DirectoryServiceListFoldersProcedure is the procedure name of the DirectoryService's ListFolders
 	// RPC.
 	DirectoryServiceListFoldersProcedure = "/syncnest.desktop.v1.DirectoryService/ListFolders"
+	// DirectoryServiceRenameFolderProcedure is the procedure name of the DirectoryService's
+	// RenameFolder RPC.
+	DirectoryServiceRenameFolderProcedure = "/syncnest.desktop.v1.DirectoryService/RenameFolder"
 )
 
 var (
@@ -36,12 +39,21 @@ var (
 			Procedure:  DirectoryServiceListFoldersProcedure,
 		}
 	})
+	directoryServiceRenameFolderSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_directory_proto.Services().ByName("DirectoryService").Methods().ByName("RenameFolder"),
+			Procedure:  DirectoryServiceRenameFolderProcedure,
+		}
+	})
 )
 
 // DirectoryServiceClient is a client for the syncnest.desktop.v1.DirectoryService service.
 type DirectoryServiceClient interface {
 	// ListFolders returns the folders directly under a parent folder.
 	ListFolders(context.Context, *ListFoldersRequest) (*ListFoldersResponse, error)
+	// RenameFolder updates the shared display name of a synchronization root.
+	RenameFolder(context.Context, *RenameFolderRequest) (*RenameFolderResponse, error)
 }
 
 // NewDirectoryServiceClient constructs a client for the syncnest.desktop.v1.DirectoryService
@@ -54,6 +66,8 @@ func NewDirectoryServiceClient(client *connect.Client) DirectoryServiceClient {
 type DirectoryServiceHandler interface {
 	// ListFolders returns the folders directly under a parent folder.
 	ListFolders(context.Context, *ListFoldersRequest) (*ListFoldersResponse, error)
+	// RenameFolder updates the shared display name of a synchronization root.
+	RenameFolder(context.Context, *RenameFolderRequest) (*RenameFolderResponse, error)
 }
 
 // RegisterDirectoryServiceHandler registers svc as the syncnest.desktop.v1.DirectoryService
@@ -62,6 +76,7 @@ func RegisterDirectoryServiceHandler(server *connect.Server, svc DirectoryServic
 	adapter := directoryServiceHandler{svc: svc}
 	server.Register(
 		connect.Method{Spec: directoryServiceListFoldersSpec(), Handler: adapter.listFolders},
+		connect.Method{Spec: directoryServiceRenameFolderSpec(), Handler: adapter.renameFolder},
 	)
 }
 
@@ -70,6 +85,10 @@ type UnimplementedDirectoryServiceHandler struct{}
 
 func (UnimplementedDirectoryServiceHandler) ListFolders(context.Context, *ListFoldersRequest) (*ListFoldersResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DirectoryService.ListFolders is not implemented")
+}
+
+func (UnimplementedDirectoryServiceHandler) RenameFolder(context.Context, *RenameFolderRequest) (*RenameFolderResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DirectoryService.RenameFolder is not implemented")
 }
 
 type directoryServiceClient struct {
@@ -84,6 +103,14 @@ func (c *directoryServiceClient) ListFolders(ctx context.Context, req *ListFolde
 	return &res, nil
 }
 
+func (c *directoryServiceClient) RenameFolder(ctx context.Context, req *RenameFolderRequest) (*RenameFolderResponse, error) {
+	var res RenameFolderResponse
+	if err := c.client.CallUnary(ctx, directoryServiceRenameFolderSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 type directoryServiceHandler struct{ svc DirectoryServiceHandler }
 
 func (h directoryServiceHandler) listFolders(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
@@ -92,6 +119,18 @@ func (h directoryServiceHandler) listFolders(ctx context.Context, _ connect.Spec
 		return err
 	}
 	res, err := h.svc.ListFolders(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h directoryServiceHandler) renameFolder(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req RenameFolderRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RenameFolder(ctx, &req)
 	if err != nil {
 		return err
 	}

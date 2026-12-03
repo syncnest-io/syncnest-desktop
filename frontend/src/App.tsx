@@ -44,6 +44,7 @@ import {
   Server,
   Settings,
   Trash2,
+  Unplug,
   UserRound,
   X,
 } from 'lucide-react'
@@ -341,6 +342,7 @@ function App() {
   const [browserLoading, setBrowserLoading] = useState(false)
   const [adding, setAdding] = useState(false)
   const [folderPendingRemoval, setFolderPendingRemoval] = useState<SyncedFolder | null>(null)
+  const [folderPendingDeletion, setFolderPendingDeletion] = useState<SyncedFolder | null>(null)
   const [folderContextMenu, setFolderContextMenu] = useState<FolderContextMenu | null>(null)
   const [folderPendingRename, setFolderPendingRename] = useState<SyncedFolder | null>(null)
   const [folderAlias, setFolderAlias] = useState('')
@@ -348,6 +350,9 @@ function App() {
   const [renameError, setRenameError] = useState('')
   const [removing, setRemoving] = useState(false)
   const [removeError, setRemoveError] = useState('')
+  const [deletingFolder, setDeletingFolder] = useState(false)
+  const [deleteFolderError, setDeleteFolderError] = useState('')
+  const [mountingFolderID, setMountingFolderID] = useState('')
   const [error, setError] = useState('')
   const [browserError, setBrowserError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
@@ -384,21 +389,24 @@ function App() {
       setError('')
       const result = (await FolderService.ListFolders()) ?? []
       setFolders(result)
-      const selection = result.find((folder) => folder.path === selectedRoot) ?? result[0]
-      if (selection && selection.path !== selectedRoot) {
-        setSelectedRoot(selection.path)
-        setCurrentPath(selection.path)
-      }
-      if (!selection) {
-        setSelectedRoot('')
-        setCurrentPath('')
-      }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '无法读取文件夹列表')
     } finally {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    const selection = folders.find((folder) => folder.mounted && folder.path === selectedRoot)
+      ?? folders.find((folder) => folder.mounted)
+    const nextPath = selection?.path ?? ''
+    if (nextPath === selectedRoot) return
+    setSelectedRoot(nextPath)
+    setCurrentPath(nextPath)
+    setEntries([])
+    setSelectedEntryPaths([])
+    setQuery('')
+  }, [folders, selectedRoot])
 
   useEffect(() => {
     const serverURL = window.localStorage.getItem(preferences.serverURL) ?? defaultServerURL
@@ -454,6 +462,12 @@ function App() {
           serverCheckFailures.current = 0
           setServerStatus(status)
           setServerConnection('online')
+          try {
+            const refreshed = (await FolderService.RefreshFolders()) ?? []
+            if (!cancelled) setFolders(refreshed)
+          } catch (reason) {
+            if (!cancelled) setError(reason instanceof Error ? reason.message : '同步文件夹列表失败')
+          }
         } else {
           recordFailure(status)
         }

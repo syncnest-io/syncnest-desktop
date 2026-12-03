@@ -63,6 +63,10 @@ export interface Folder {
     "name": string;
     "path": string;
     "addedAt": string;
+    "remoteFolderId": string;
+    "remoteRevision": number;
+    "remoteModifiedAt": string;
+    "mounted": boolean;
 }
 
 /**

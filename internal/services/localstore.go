@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 var scanSequence atomic.Uint64
 
@@ -43,6 +43,11 @@ type entrySyncBaseline struct {
 	contentHash      string
 	syncedSize       int64
 	syncedModifiedAt string
+}
+
+type folderMountChange struct {
+	id   int64
+	path string
 }
 
 func openFolderStore(databasePath string) (*folderStore, error) {
@@ -84,10 +89,12 @@ func (s *folderStore) initialize() error {
 		`CREATE TABLE IF NOT EXISTS folders (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL,
-			path TEXT NOT NULL UNIQUE,
+			path TEXT UNIQUE,
 			added_at TEXT NOT NULL,
 			indexed_at TEXT,
-			remote_folder_id TEXT NOT NULL DEFAULT ''
+			remote_folder_id TEXT NOT NULL DEFAULT '',
+			remote_revision INTEGER NOT NULL DEFAULT 0,
+			remote_modified_at TEXT
 		)`,
 		`CREATE TABLE IF NOT EXISTS file_entries (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -193,6 +200,11 @@ func (s *folderStore) migrateSchema() error {
 			return err
 		}
 	}
+	if version < 7 {
+		if err := rebuildSchemaV7(tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
 		return fmt.Errorf("更新数据库版本: %w", err)
 	}
@@ -259,6 +271,67 @@ func rebuildSchemaV6(tx *sql.Tx) error {
 	return nil
 }
 
+func rebuildSchemaV7(tx *sql.Tx) error {
+	statements := []string{
+		`CREATE TABLE folders_v7 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			path TEXT UNIQUE,
+			added_at TEXT NOT NULL,
+			indexed_at TEXT,
+			remote_folder_id TEXT NOT NULL DEFAULT '',
+			remote_revision INTEGER NOT NULL DEFAULT 0,
+			remote_modified_at TEXT
+		)`,
+		`INSERT INTO folders_v7(id, name, path, added_at, indexed_at, remote_folder_id)
+		 SELECT id, name, path, added_at, indexed_at, remote_folder_id FROM folders`,
+		`CREATE TABLE file_entries_v7 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			folder_id INTEGER NOT NULL REFERENCES folders_v7(id) ON DELETE CASCADE,
+			relative_path TEXT NOT NULL,
+			parent_path TEXT NOT NULL,
+			name TEXT NOT NULL,
+			entry_type TEXT NOT NULL CHECK (entry_type IN ('file', 'directory', 'symlink')),
+			size INTEGER NOT NULL,
+			modified_at TEXT NOT NULL,
+			content_hash TEXT,
+			last_seen_at TEXT NOT NULL,
+			deleted_at TEXT,
+			sync_status TEXT NOT NULL DEFAULT 'pending',
+			remote_entry_id TEXT NOT NULL DEFAULT '',
+			remote_revision INTEGER NOT NULL DEFAULT 0,
+			synced_content_hash TEXT NOT NULL DEFAULT '',
+			synced_size INTEGER,
+			synced_modified_at TEXT,
+			UNIQUE(folder_id, relative_path)
+		)`,
+		`INSERT INTO file_entries_v7(
+			id, folder_id, relative_path, parent_path, name, entry_type,
+			size, modified_at, content_hash, last_seen_at, deleted_at,
+			sync_status, remote_entry_id, remote_revision, synced_content_hash,
+			synced_size, synced_modified_at
+		)
+		SELECT id, folder_id, relative_path, parent_path, name, entry_type,
+		       size, modified_at, content_hash, last_seen_at, deleted_at,
+		       sync_status, remote_entry_id, remote_revision, synced_content_hash,
+		       synced_size, synced_modified_at
+		FROM file_entries`,
+		`DROP TABLE file_entries`,
+		`DROP TABLE folders`,
+		`ALTER TABLE folders_v7 RENAME TO folders`,
+		`ALTER TABLE file_entries_v7 RENAME TO file_entries`,
+		`CREATE INDEX file_entries_parent_idx ON file_entries(folder_id, parent_path)`,
+		`CREATE UNIQUE INDEX folders_remote_id_idx
+		 ON folders(remote_folder_id) WHERE remote_folder_id <> ''`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("迁移远程文件夹挂载: %w", err)
+		}
+	}
+	return nil
+}
+
 func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
 	rows, err := tx.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
 	if err != nil {
@@ -284,7 +357,10 @@ func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
 }
 
 func (s *folderStore) listFolders() ([]Folder, error) {
-	rows, err := s.db.Query(`SELECT name, path, added_at, remote_folder_id FROM folders ORDER BY added_at DESC`)
+	rows, err := s.db.Query(`
+		SELECT name, path, added_at, remote_folder_id, remote_revision, remote_modified_at
+		FROM folders
+		ORDER BY added_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件夹列表: %w", err)
 	}
@@ -293,9 +369,20 @@ func (s *folderStore) listFolders() ([]Folder, error) {
 	folders := make([]Folder, 0)
 	for rows.Next() {
 		var folder Folder
-		if err := rows.Scan(&folder.Name, &folder.Path, &folder.AddedAt, &folder.RemoteFolderID); err != nil {
+		var path, remoteModifiedAt sql.NullString
+		if err := rows.Scan(
+			&folder.Name,
+			&path,
+			&folder.AddedAt,
+			&folder.RemoteFolderID,
+			&folder.RemoteRevision,
+			&remoteModifiedAt,
+		); err != nil {
 			return nil, fmt.Errorf("读取文件夹: %w", err)
 		}
+		folder.Path = path.String
+		folder.Mounted = path.Valid && path.String != ""
+		folder.RemoteModifiedAt = remoteModifiedAt.String
 		folders = append(folders, folder)
 	}
 	if err := rows.Err(); err != nil {
@@ -307,28 +394,71 @@ func (s *folderStore) listFolders() ([]Folder, error) {
 func (s *folderStore) findFolder(path string) (Folder, int64, error) {
 	var folder Folder
 	var id int64
+	var remoteModifiedAt sql.NullString
 	err := s.db.QueryRow(
-		`SELECT id, name, path, added_at, remote_folder_id FROM folders WHERE path = ?`,
+		`SELECT id, name, path, added_at, remote_folder_id, remote_revision, remote_modified_at
+		 FROM folders WHERE path = ?`,
 		path,
-	).Scan(&id, &folder.Name, &folder.Path, &folder.AddedAt, &folder.RemoteFolderID)
+	).Scan(
+		&id,
+		&folder.Name,
+		&folder.Path,
+		&folder.AddedAt,
+		&folder.RemoteFolderID,
+		&folder.RemoteRevision,
+		&remoteModifiedAt,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Folder{}, 0, os.ErrNotExist
 	}
 	if err != nil {
 		return Folder{}, 0, fmt.Errorf("读取文件夹: %w", err)
 	}
+	folder.Mounted = true
+	folder.RemoteModifiedAt = remoteModifiedAt.String
+	return folder, id, nil
+}
+
+func (s *folderStore) findFolderByRemoteID(remoteFolderID string) (Folder, int64, error) {
+	var folder Folder
+	var id int64
+	var path, remoteModifiedAt sql.NullString
+	err := s.db.QueryRow(
+		`SELECT id, name, path, added_at, remote_folder_id, remote_revision, remote_modified_at
+		 FROM folders WHERE remote_folder_id = ?`,
+		remoteFolderID,
+	).Scan(
+		&id,
+		&folder.Name,
+		&path,
+		&folder.AddedAt,
+		&folder.RemoteFolderID,
+		&folder.RemoteRevision,
+		&remoteModifiedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Folder{}, 0, os.ErrNotExist
+	}
+	if err != nil {
+		return Folder{}, 0, fmt.Errorf("读取远程文件夹: %w", err)
+	}
+	folder.Path = path.String
+	folder.Mounted = path.Valid && path.String != ""
+	folder.RemoteModifiedAt = remoteModifiedAt.String
 	return folder, id, nil
 }
 
 func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
 	_, err := s.db.Exec(
-		`INSERT INTO folders(name, path, added_at, remote_folder_id)
-		 VALUES(?, ?, ?, ?)
+		`INSERT INTO folders(name, path, added_at, remote_folder_id, remote_revision, remote_modified_at)
+		 VALUES(?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(path) DO NOTHING`,
 		folder.Name,
 		folder.Path,
 		folder.AddedAt,
 		folder.RemoteFolderID,
+		folder.RemoteRevision,
+		nullableString(folder.RemoteModifiedAt),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("保存文件夹: %w", err)
@@ -338,8 +468,16 @@ func (s *folderStore) upsertFolder(folder Folder) (int64, error) {
 	return id, err
 }
 
-func (s *folderStore) renameFolder(id int64, name string) error {
-	result, err := s.db.Exec(`UPDATE folders SET name = ? WHERE id = ?`, name, id)
+func (s *folderStore) renameFolder(id int64, folder remoteFolder) error {
+	result, err := s.db.Exec(
+		`UPDATE folders
+		 SET name = ?, remote_revision = ?, remote_modified_at = ?
+		 WHERE id = ?`,
+		folder.Name,
+		folder.Revision,
+		nullableTime(folder.ModifiedAt),
+		id,
+	)
 	if err != nil {
 		return fmt.Errorf("修改文件夹名称: %w", err)
 	}
@@ -358,6 +496,163 @@ func (s *folderStore) deleteFolder(id int64) error {
 		return fmt.Errorf("删除文件夹记录: %w", err)
 	}
 	return nil
+}
+
+func (s *folderStore) mountFolder(remoteFolderID, path string) (Folder, int64, error) {
+	result, err := s.db.Exec(
+		`UPDATE folders SET path = ?, indexed_at = NULL WHERE remote_folder_id = ?`,
+		path,
+		remoteFolderID,
+	)
+	if err != nil {
+		return Folder{}, 0, fmt.Errorf("关联本地文件夹: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return Folder{}, 0, fmt.Errorf("确认本地文件夹关联: %w", err)
+	}
+	if updated == 0 {
+		return Folder{}, 0, os.ErrNotExist
+	}
+	return s.findFolderByRemoteID(remoteFolderID)
+}
+
+func (s *folderStore) detachFolder(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始解除文件夹关联: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM file_entries WHERE folder_id = ?`, id); err != nil {
+		return fmt.Errorf("清理文件夹索引: %w", err)
+	}
+	result, err := tx.Exec(`UPDATE folders SET path = NULL, indexed_at = NULL WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("解除文件夹关联: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("确认文件夹关联: %w", err)
+	}
+	if updated == 0 {
+		return os.ErrNotExist
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交文件夹关联: %w", err)
+	}
+	return nil
+}
+
+func (s *folderStore) deleteFolderByRemoteID(remoteFolderID string) (folderMountChange, error) {
+	_, id, err := s.findFolderByRemoteID(remoteFolderID)
+	if err != nil {
+		return folderMountChange{}, err
+	}
+	var path sql.NullString
+	if err := s.db.QueryRow(`SELECT path FROM folders WHERE id = ?`, id).Scan(&path); err != nil {
+		return folderMountChange{}, fmt.Errorf("读取本地挂载: %w", err)
+	}
+	if err := s.deleteFolder(id); err != nil {
+		return folderMountChange{}, err
+	}
+	return folderMountChange{id: id, path: path.String}, nil
+}
+
+func (s *folderStore) reconcileRemoteFolders(remoteFolders []remoteFolder) ([]folderMountChange, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("开始同步文件夹列表: %w", err)
+	}
+	defer tx.Rollback()
+
+	type storedFolder struct {
+		id   int64
+		path sql.NullString
+	}
+	stored := make(map[string]storedFolder)
+	rows, err := tx.Query(`SELECT id, path, remote_folder_id FROM folders WHERE remote_folder_id <> ''`)
+	if err != nil {
+		return nil, fmt.Errorf("读取本地同步文件夹: %w", err)
+	}
+	for rows.Next() {
+		var item storedFolder
+		var remoteFolderID string
+		if err := rows.Scan(&item.id, &item.path, &remoteFolderID); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("读取本地同步文件夹: %w", err)
+		}
+		stored[remoteFolderID] = item
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("关闭本地同步文件夹结果: %w", err)
+	}
+
+	seen := make(map[string]struct{}, len(remoteFolders))
+	for _, folder := range remoteFolders {
+		if folder.ID == "" || folder.Revision == 0 {
+			return nil, errors.New("SyncNest Server 返回了无效的同步文件夹")
+		}
+		seen[folder.ID] = struct{}{}
+		if item, ok := stored[folder.ID]; ok {
+			if _, err := tx.Exec(
+				`UPDATE folders
+				 SET name = ?, remote_revision = ?, remote_modified_at = ?
+				 WHERE id = ?`,
+				folder.Name,
+				folder.Revision,
+				nullableTime(folder.ModifiedAt),
+				item.id,
+			); err != nil {
+				return nil, fmt.Errorf("更新同步文件夹: %w", err)
+			}
+			continue
+		}
+		addedAt := folder.ModifiedAt
+		if addedAt.IsZero() {
+			addedAt = time.Now()
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO folders(
+				name, path, added_at, remote_folder_id, remote_revision, remote_modified_at
+			) VALUES(?, NULL, ?, ?, ?, ?)`,
+			folder.Name,
+			addedAt.Format(time.RFC3339),
+			folder.ID,
+			folder.Revision,
+			nullableTime(folder.ModifiedAt),
+		); err != nil {
+			return nil, fmt.Errorf("添加远程同步文件夹: %w", err)
+		}
+	}
+
+	removed := make([]folderMountChange, 0)
+	for remoteFolderID, item := range stored {
+		if _, ok := seen[remoteFolderID]; ok {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM folders WHERE id = ?`, item.id); err != nil {
+			return nil, fmt.Errorf("移除已删除的同步文件夹: %w", err)
+		}
+		removed = append(removed, folderMountChange{id: item.id, path: item.path.String})
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交同步文件夹列表: %w", err)
+	}
+	return removed, nil
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+func nullableTime(value time.Time) any {
+	if value.IsZero() {
+		return nil
+	}
+	return value.Format(time.RFC3339Nano)
 }
 
 func (s *folderStore) entryDetails(folderID int64, relativePath string) (indexedEntryDetails, error) {

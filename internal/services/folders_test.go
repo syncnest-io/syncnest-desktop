@@ -20,6 +20,9 @@ type folderRegistration struct {
 type recordingFolderRegistrar struct {
 	registrations     []folderRegistration
 	deletions         []string
+	deletionRevisions []uint64
+	renames           []remoteFolder
+	remoteFolders     []remoteFolder
 	uploads           []string
 	uploadParents     []string
 	uploadPaths       []string
@@ -31,20 +34,45 @@ type recordingFolderRegistrar struct {
 	directoryPath     string
 }
 
-func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string) error {
+func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string, expectedRevision uint64) error {
 	r.deletions = append(r.deletions, folderID)
+	r.deletionRevisions = append(r.deletionRevisions, expectedRevision)
 	return r.err
 }
 
-func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, modifiedAt time.Time) (string, error) {
+func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, modifiedAt time.Time) (remoteFolder, error) {
 	r.registrations = append(r.registrations, folderRegistration{name: name, modifiedAt: modifiedAt})
 	if r.err != nil {
-		return "", r.err
+		return remoteFolder{}, r.err
 	}
+	remoteID := "remote-root"
 	if r.remoteID != "" {
-		return r.remoteID, nil
+		remoteID = r.remoteID
 	}
-	return "remote-root", nil
+	folder := remoteFolder{ID: remoteID, Name: name, Revision: 1, ModifiedAt: modifiedAt}
+	r.remoteFolders = append(r.remoteFolders, folder)
+	return folder, nil
+}
+
+func (r *recordingFolderRegistrar) ListFolders(context.Context) ([]remoteFolder, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return append([]remoteFolder(nil), r.remoteFolders...), nil
+}
+
+func (r *recordingFolderRegistrar) RenameFolder(_ context.Context, folderID, name string, expectedRevision uint64) (remoteFolder, error) {
+	if r.err != nil {
+		return remoteFolder{}, r.err
+	}
+	folder := remoteFolder{ID: folderID, Name: name, Revision: expectedRevision + 1, ModifiedAt: time.Now()}
+	r.renames = append(r.renames, folder)
+	for index := range r.remoteFolders {
+		if r.remoteFolders[index].ID == folderID {
+			r.remoteFolders[index] = folder
+		}
+	}
+	return folder, nil
 }
 
 func (r *recordingFolderRegistrar) ListDirectory(_ context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error) {
@@ -396,6 +424,89 @@ func TestAddFolderServerFailureDoesNotPersistLocally(t *testing.T) {
 	}
 }
 
+func TestRefreshFoldersAddsMountsRenamesAndRemovesRemoteFolders(t *testing.T) {
+	tempDir := t.TempDir()
+	localPath := filepath.Join(tempDir, "Projects")
+	if err := os.Mkdir(localPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(localPath, "notes.txt")
+	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	modifiedAt := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	remote := &recordingFolderRegistrar{remoteFolders: []remoteFolder{{
+		ID: "remote-projects", Name: "Projects", Revision: 1, ModifiedAt: modifiedAt,
+	}}}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+
+	folders, err := service.RefreshFolders()
+	if err != nil {
+		t.Fatalf("refresh folders: %v", err)
+	}
+	if len(folders) != 1 || folders[0].Mounted || folders[0].RemoteFolderID != "remote-projects" {
+		t.Fatalf("remote folders = %#v", folders)
+	}
+	mounted, err := service.mountFolder("remote-projects", localPath)
+	if err != nil {
+		t.Fatalf("mount folder: %v", err)
+	}
+	if !mounted.Mounted || mounted.Path != localPath {
+		t.Fatalf("mounted folder = %#v", mounted)
+	}
+
+	remote.remoteFolders[0].Name = "Work"
+	remote.remoteFolders[0].Revision = 2
+	folders, err = service.RefreshFolders()
+	if err != nil {
+		t.Fatalf("refresh renamed folder: %v", err)
+	}
+	if len(folders) != 1 || folders[0].Name != "Work" || folders[0].RemoteRevision != 2 || folders[0].Path != localPath {
+		t.Fatalf("renamed folders = %#v", folders)
+	}
+
+	remote.remoteFolders = nil
+	folders, err = service.RefreshFolders()
+	if err != nil {
+		t.Fatalf("refresh deleted folder: %v", err)
+	}
+	if len(folders) != 0 {
+		t.Fatalf("folders after remote deletion = %#v", folders)
+	}
+	if content, err := os.ReadFile(filePath); err != nil || string(content) != "notes" {
+		t.Fatalf("local file after remote deletion = %q, %v", content, err)
+	}
+}
+
+func TestRemoveFolderDetachesDeviceWithoutDeletingRemoteFolder(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{remoteID: "remote-documents"}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	if err := service.RemoveFolder(folderPath); err != nil {
+		t.Fatalf("remove folder: %v", err)
+	}
+	folders, err := service.ListFolders()
+	if err != nil {
+		t.Fatalf("list folders: %v", err)
+	}
+	if len(folders) != 1 || folders[0].Mounted || folders[0].Path != "" {
+		t.Fatalf("detached folders = %#v", folders)
+	}
+	if len(remote.deletions) != 0 {
+		t.Fatalf("server deletions = %#v", remote.deletions)
+	}
+}
+
 func TestAddFolderDoesNotRegisterExistingFolderAgain(t *testing.T) {
 	tempDir := t.TempDir()
 	folderPath := filepath.Join(tempDir, "Projects")
@@ -430,7 +541,7 @@ func TestAddFolderRejectsFile(t *testing.T) {
 	}
 }
 
-func TestRenameFolderUpdatesAliasWithoutRenamingDirectory(t *testing.T) {
+func TestRenameFolderUpdatesSharedNameWithoutRenamingDirectory(t *testing.T) {
 	tempDir := t.TempDir()
 	folderPath := filepath.Join(tempDir, "Documents")
 	if err := os.Mkdir(folderPath, 0o755); err != nil {
@@ -438,10 +549,13 @@ func TestRenameFolderUpdatesAliasWithoutRenamingDirectory(t *testing.T) {
 	}
 
 	service := newTestFolderService(t, tempDir)
-	if _, err := service.addFolder(folderPath); err != nil {
+	remote := &recordingFolderRegistrar{remoteID: "remote-documents"}
+	service.remote = remote
+	folder, err := service.addFolder(folderPath)
+	if err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	renamed, err := service.RenameFolder(folderPath, "  工作资料  ")
+	renamed, err := service.RenameFolder(folder.RemoteFolderID, "  工作资料  ")
 	if err != nil {
 		t.Fatalf("rename folder alias: %v", err)
 	}
@@ -474,10 +588,13 @@ func TestRenameFolderRejectsEmptyAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := newTestFolderService(t, tempDir)
-	if _, err := service.addFolder(folderPath); err != nil {
+	remote := &recordingFolderRegistrar{remoteID: "remote-documents"}
+	service.remote = remote
+	folder, err := service.addFolder(folderPath)
+	if err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	if _, err := service.RenameFolder(folderPath, "   "); err == nil {
+	if _, err := service.RenameFolder(folder.RemoteFolderID, "   "); err == nil {
 		t.Fatal("expected an empty alias to be rejected")
 	}
 }
@@ -787,7 +904,7 @@ func TestRemoveFolderDeletesRecordAndIndexButPreservesFiles(t *testing.T) {
 	}
 }
 
-func TestRemoveFolderDeletesServerFolderBeforeLocalRecord(t *testing.T) {
+func TestDeleteFolderDeletesServerFolderAndLocalRecord(t *testing.T) {
 	tempDir := t.TempDir()
 	folderPath := filepath.Join(tempDir, "Documents")
 	if err := os.Mkdir(folderPath, 0o755); err != nil {
@@ -800,15 +917,15 @@ func TestRemoveFolderDeletesServerFolderBeforeLocalRecord(t *testing.T) {
 	if _, err := service.addFolder(folderPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	if err := service.RemoveFolder(folderPath); err != nil {
-		t.Fatalf("remove folder: %v", err)
+	if err := service.DeleteFolder("remote-documents", 1); err != nil {
+		t.Fatalf("delete folder: %v", err)
 	}
 	if len(remote.deletions) != 1 || remote.deletions[0] != "remote-documents" {
 		t.Fatalf("server deletions = %#v", remote.deletions)
 	}
 }
 
-func TestRemoveFolderServerFailurePreservesLocalRecord(t *testing.T) {
+func TestDeleteFolderServerFailurePreservesLocalRecord(t *testing.T) {
 	tempDir := t.TempDir()
 	folderPath := filepath.Join(tempDir, "Documents")
 	if err := os.Mkdir(folderPath, 0o755); err != nil {
@@ -822,7 +939,7 @@ func TestRemoveFolderServerFailurePreservesLocalRecord(t *testing.T) {
 		t.Fatalf("add folder: %v", err)
 	}
 	remote.err = errors.New("server rejected deletion")
-	if err := service.RemoveFolder(folderPath); err == nil {
+	if err := service.DeleteFolder("remote-documents", 1); err == nil {
 		t.Fatal("expected the server failure to be returned")
 	}
 	folders, err := service.ListFolders()

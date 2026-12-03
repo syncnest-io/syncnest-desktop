@@ -40,7 +40,7 @@ jobs:
   build-macos:
     name: Build macOS arm64
     needs: metadata
-    runs-on: macos-14
+    runs-on: macos-13
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -77,59 +77,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build-windows:
-    name: Build Windows ${{ matrix.arch }}
-    needs: metadata
-    runs-on: windows-2022
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - amd64
-          - arm64
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@${env:WAILS_VERSION}
-
-      - name: Build executable
-        run: wails3 task windows:build ARCH=${{ matrix.arch }} APP_VERSION=${{ needs.metadata.outputs.version }}
-
-      - name: Prepare artifact
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item bin/syncnest.exe dist/syncnest-windows-${{ matrix.arch }}.exe
-
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: syncnest-windows-${{ matrix.arch }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 14
-
   release:
     name: Publish GitHub release
     if: github.ref_type == 'tag'
     needs:
       - build-macos
-      - build-windows
     runs-on: ubuntu-24.04
     permissions:
       contents: write

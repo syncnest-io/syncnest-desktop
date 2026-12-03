@@ -18,10 +18,13 @@ import (
 
 // Folder is a local folder registered with SyncNest.
 type Folder struct {
-	Name           string `json:"name"`
-	Path           string `json:"path"`
-	AddedAt        string `json:"addedAt"`
-	RemoteFolderID string `json:"-"`
+	Name             string `json:"name"`
+	Path             string `json:"path"`
+	AddedAt          string `json:"addedAt"`
+	RemoteFolderID   string `json:"remoteFolderId"`
+	RemoteRevision   uint64 `json:"remoteRevision"`
+	RemoteModifiedAt string `json:"remoteModifiedAt"`
+	Mounted          bool   `json:"mounted"`
 }
 
 // DirectoryEntry describes one direct child of a registered folder.
@@ -194,8 +197,31 @@ func (s *FolderService) ListFolders() ([]Folder, error) {
 	return s.store.listFolders()
 }
 
-// RenameFolder updates the display alias without renaming the directory on disk.
-func (s *FolderService) RenameFolder(path, name string) (*Folder, error) {
+// RefreshFolders reconciles the local folder list with the server's authoritative roots.
+func (s *FolderService) RefreshFolders() ([]Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.remote == nil {
+		return s.store.listFolders()
+	}
+	remoteFolders, err := s.remote.ListFolders(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	removed, err := s.store.reconcileRemoteFolders(remoteFolders)
+	if err != nil {
+		return nil, err
+	}
+	if s.watcher != nil {
+		for _, folder := range removed {
+			s.watcher.removeRoot(folder.id)
+		}
+	}
+	return s.store.listFolders()
+}
+
+// RenameFolder updates the shared server name without renaming the directory on disk.
+func (s *FolderService) RenameFolder(remoteFolderID, name string) (*Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -206,25 +232,35 @@ func (s *FolderService) RenameFolder(path, name string) (*Folder, error) {
 	if len([]rune(name)) > 100 {
 		return nil, errors.New("文件夹名称不能超过 100 个字符")
 	}
-	absolutePath, err := filepath.Abs(path)
-	if err != nil {
-		return nil, fmt.Errorf("解析文件夹路径: %w", err)
-	}
-	folder, folderID, err := s.store.findFolder(filepath.Clean(absolutePath))
+	folder, folderID, err := s.store.findFolderByRemoteID(remoteFolderID)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, errors.New("该文件夹尚未添加")
+		return nil, errors.New("同步文件夹不存在")
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.renameFolder(folderID, name); err != nil {
+	if s.remote == nil {
+		return nil, errors.New("未配置 SyncNest Server")
+	}
+	renamed, err := s.remote.RenameFolder(
+		context.Background(),
+		folder.RemoteFolderID,
+		name,
+		folder.RemoteRevision,
+	)
+	if err != nil {
 		return nil, err
 	}
-	folder.Name = name
+	if err := s.store.renameFolder(folderID, renamed); err != nil {
+		return nil, err
+	}
+	folder.Name = renamed.Name
+	folder.RemoteRevision = renamed.Revision
+	folder.RemoteModifiedAt = renamed.ModifiedAt.Format(time.RFC3339Nano)
 	return &folder, nil
 }
 
-// RemoveFolder removes a registered folder and its index without deleting files from disk.
+// RemoveFolder detaches a local path without deleting the shared server folder or local files.
 func (s *FolderService) RemoveFolder(path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -240,16 +276,41 @@ func (s *FolderService) RemoveFolder(path string) error {
 	if err != nil {
 		return err
 	}
-	if s.remote != nil && folder.RemoteFolderID != "" {
-		if err := s.remote.DeleteFolder(context.Background(), folder.RemoteFolderID); err != nil {
+	if folder.RemoteFolderID == "" {
+		if err := s.store.deleteFolder(folderID); err != nil {
+			return err
+		}
+	} else {
+		if err := s.store.detachFolder(folderID); err != nil {
 			return err
 		}
 	}
-	if err := s.store.deleteFolder(folderID); err != nil {
+	if s.watcher != nil {
+		s.watcher.removeRoot(folderID)
+	}
+	return nil
+}
+
+// DeleteFolder deletes a shared server folder and removes its local mount metadata.
+// Files on disk are never deleted.
+func (s *FolderService) DeleteFolder(remoteFolderID string, expectedRevision uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.remote == nil {
+		return errors.New("未配置 SyncNest Server")
+	}
+	if err := s.remote.DeleteFolder(context.Background(), remoteFolderID, expectedRevision); err != nil {
+		return err
+	}
+	removed, err := s.store.deleteFolderByRemoteID(remoteFolderID)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	if s.watcher != nil {
-		s.watcher.removeRoot(folderID)
+		s.watcher.removeRoot(removed.id)
 	}
 	return nil
 }
@@ -990,6 +1051,67 @@ func (s *FolderService) AddFolder() (*Folder, error) {
 	return s.addFolder(path)
 }
 
+// MountFolder associates an existing server folder with a local directory on this device.
+func (s *FolderService) MountFolder(remoteFolderID string) (*Folder, error) {
+	path, err := s.app.Dialog.OpenFile().
+		SetTitle("关联同步文件夹").
+		SetMessage("选择用于同步该文件夹的本地目录").
+		SetButtonText("关联").
+		CanChooseFiles(false).
+		CanChooseDirectories(true).
+		CanCreateDirectories(true).
+		PromptForSingleSelection()
+	if err != nil {
+		return nil, fmt.Errorf("选择文件夹: %w", err)
+	}
+	if path == "" {
+		return nil, nil
+	}
+	return s.mountFolder(remoteFolderID, path)
+}
+
+func (s *FolderService) mountFolder(remoteFolderID, path string) (*Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件夹: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, errors.New("所选路径不是文件夹")
+	}
+	resolvedPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	if existing, _, err := s.store.findFolder(absPath); err == nil && existing.RemoteFolderID != remoteFolderID {
+		return nil, errors.New("该本地文件夹已关联到其他同步文件夹")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	folder, folderID, err := s.store.mountFolder(remoteFolderID, absPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("同步文件夹不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.replaceFolderIndex(folderID, resolvedPath); err != nil {
+		_ = s.store.detachFolder(folderID)
+		return nil, err
+	}
+	if s.watcher != nil {
+		_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
+	}
+	return &folder, nil
+}
+
 func (s *FolderService) addFolder(path string) (*Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1026,13 +1148,16 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		Name:    filepath.Base(absPath),
 		Path:    absPath,
 		AddedAt: time.Now().Format(time.RFC3339),
+		Mounted: true,
 	}
 	if s.remote != nil {
-		remoteFolderID, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
+		remoteFolder, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
 		if err != nil {
 			return nil, err
 		}
-		folder.RemoteFolderID = remoteFolderID
+		folder.RemoteFolderID = remoteFolder.ID
+		folder.RemoteRevision = remoteFolder.Revision
+		folder.RemoteModifiedAt = remoteFolder.ModifiedAt.Format(time.RFC3339Nano)
 	}
 	folderID, err := s.store.upsertFolder(folder)
 	if err != nil {

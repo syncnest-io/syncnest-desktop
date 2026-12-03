@@ -148,6 +148,110 @@ func (x *ListFoldersResponse) GetNextPageToken() string {
 	return ""
 }
 
+type RenameFolderRequest struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	FolderId         string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
+	Name             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	ExpectedRevision uint64                 `protobuf:"varint,3,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RenameFolderRequest) Reset() {
+	*x = RenameFolderRequest{}
+	mi := &file_desktop_v1_directory_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenameFolderRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenameFolderRequest) ProtoMessage() {}
+
+func (x *RenameFolderRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_directory_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenameFolderRequest.ProtoReflect.Descriptor instead.
+func (*RenameFolderRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_directory_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RenameFolderRequest) GetFolderId() string {
+	if x != nil {
+		return x.FolderId
+	}
+	return ""
+}
+
+func (x *RenameFolderRequest) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *RenameFolderRequest) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+type RenameFolderResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Folder        *Folder                `protobuf:"bytes,1,opt,name=folder,proto3" json:"folder,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RenameFolderResponse) Reset() {
+	*x = RenameFolderResponse{}
+	mi := &file_desktop_v1_directory_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RenameFolderResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RenameFolderResponse) ProtoMessage() {}
+
+func (x *RenameFolderResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_directory_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RenameFolderResponse.ProtoReflect.Descriptor instead.
+func (*RenameFolderResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_directory_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RenameFolderResponse) GetFolder() *Folder {
+	if x != nil {
+		return x.Folder
+	}
+	return nil
+}
+
 var File_desktop_v1_directory_proto protoreflect.FileDescriptor
 
 const file_desktop_v1_directory_proto_rawDesc = "" +
@@ -162,9 +266,16 @@ const file_desktop_v1_directory_proto_rawDesc = "" +
 	"\afolders\x18\x01 \x03(\v2\x1b.syncnest.desktop.v1.FolderR\afolders\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x03R\n" +
 	"totalCount\x12&\n" +
-	"\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken2t\n" +
+	"\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken\"s\n" +
+	"\x13RenameFolderRequest\x12\x1b\n" +
+	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12+\n" +
+	"\x11expected_revision\x18\x03 \x01(\x04R\x10expectedRevision\"K\n" +
+	"\x14RenameFolderResponse\x123\n" +
+	"\x06folder\x18\x01 \x01(\v2\x1b.syncnest.desktop.v1.FolderR\x06folder2\xd9\x01\n" +
 	"\x10DirectoryService\x12`\n" +
-	"\vListFolders\x12'.syncnest.desktop.v1.ListFoldersRequest\x1a(.syncnest.desktop.v1.ListFoldersResponseB\xe8\x01\n" +
+	"\vListFolders\x12'.syncnest.desktop.v1.ListFoldersRequest\x1a(.syncnest.desktop.v1.ListFoldersResponse\x12c\n" +
+	"\fRenameFolder\x12(.syncnest.desktop.v1.RenameFolderRequest\x1a).syncnest.desktop.v1.RenameFolderResponseB\xe8\x01\n" +
 	"\x17com.syncnest.desktop.v1B\x0eDirectoryProtoP\x01ZOgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1;desktopv1\xa2\x02\x03SDX\xaa\x02\x13Syncnest.Desktop.V1\xca\x02\x13Syncnest\\Desktop\\V1\xe2\x02\x1fSyncnest\\Desktop\\V1\\GPBMetadata\xea\x02\x15Syncnest::Desktop::V1b\x06proto3"
 
 var (
@@ -179,21 +290,26 @@ func file_desktop_v1_directory_proto_rawDescGZIP() []byte {
 	return file_desktop_v1_directory_proto_rawDescData
 }
 
-var file_desktop_v1_directory_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_desktop_v1_directory_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_desktop_v1_directory_proto_goTypes = []any{
-	(*ListFoldersRequest)(nil),  // 0: syncnest.desktop.v1.ListFoldersRequest
-	(*ListFoldersResponse)(nil), // 1: syncnest.desktop.v1.ListFoldersResponse
-	(*Folder)(nil),              // 2: syncnest.desktop.v1.Folder
+	(*ListFoldersRequest)(nil),   // 0: syncnest.desktop.v1.ListFoldersRequest
+	(*ListFoldersResponse)(nil),  // 1: syncnest.desktop.v1.ListFoldersResponse
+	(*RenameFolderRequest)(nil),  // 2: syncnest.desktop.v1.RenameFolderRequest
+	(*RenameFolderResponse)(nil), // 3: syncnest.desktop.v1.RenameFolderResponse
+	(*Folder)(nil),               // 4: syncnest.desktop.v1.Folder
 }
 var file_desktop_v1_directory_proto_depIdxs = []int32{
-	2, // 0: syncnest.desktop.v1.ListFoldersResponse.folders:type_name -> syncnest.desktop.v1.Folder
-	0, // 1: syncnest.desktop.v1.DirectoryService.ListFolders:input_type -> syncnest.desktop.v1.ListFoldersRequest
-	1, // 2: syncnest.desktop.v1.DirectoryService.ListFolders:output_type -> syncnest.desktop.v1.ListFoldersResponse
-	2, // [2:3] is the sub-list for method output_type
-	1, // [1:2] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	4, // 0: syncnest.desktop.v1.ListFoldersResponse.folders:type_name -> syncnest.desktop.v1.Folder
+	4, // 1: syncnest.desktop.v1.RenameFolderResponse.folder:type_name -> syncnest.desktop.v1.Folder
+	0, // 2: syncnest.desktop.v1.DirectoryService.ListFolders:input_type -> syncnest.desktop.v1.ListFoldersRequest
+	2, // 3: syncnest.desktop.v1.DirectoryService.RenameFolder:input_type -> syncnest.desktop.v1.RenameFolderRequest
+	1, // 4: syncnest.desktop.v1.DirectoryService.ListFolders:output_type -> syncnest.desktop.v1.ListFoldersResponse
+	3, // 5: syncnest.desktop.v1.DirectoryService.RenameFolder:output_type -> syncnest.desktop.v1.RenameFolderResponse
+	4, // [4:6] is the sub-list for method output_type
+	2, // [2:4] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_desktop_v1_directory_proto_init() }
@@ -208,7 +324,7 @@ func file_desktop_v1_directory_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_desktop_v1_directory_proto_rawDesc), len(file_desktop_v1_directory_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

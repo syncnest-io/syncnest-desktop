@@ -76,6 +76,7 @@ func TestOpenFolderStoreMigratesVersionOneDatabase(t *testing.T) {
 	}
 	assertTableColumns(t, store.db, "folders", []string{
 		"id", "name", "path", "added_at", "indexed_at", "remote_folder_id",
+		"remote_revision", "remote_modified_at",
 	})
 	assertTableColumns(t, store.db, "file_entries", []string{
 		"id", "folder_id", "relative_path", "parent_path", "name", "entry_type",

@@ -27,10 +27,19 @@ const (
 )
 
 type folderRegistrar interface {
-	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error)
-	DeleteFolder(ctx context.Context, folderID string) error
+	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (remoteFolder, error)
+	ListFolders(ctx context.Context) ([]remoteFolder, error)
+	RenameFolder(ctx context.Context, folderID, name string, expectedRevision uint64) (remoteFolder, error)
+	DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
+}
+
+type remoteFolder struct {
+	ID         string
+	Name       string
+	Revision   uint64
+	ModifiedAt time.Time
 }
 
 type remoteDirectoryEntry struct {
@@ -64,34 +73,58 @@ type serverCredentials interface {
 }
 
 type desktopServiceClientFactory func(baseURL string) desktopv1.DesktopServiceClient
+type directoryServiceClientFactory func(baseURL string) desktopv1.DirectoryServiceClient
 
 type serverFolderRegistrar struct {
-	credentials serverCredentials
-	newClient   desktopServiceClientFactory
+	credentials        serverCredentials
+	newClient          desktopServiceClientFactory
+	newDirectoryClient directoryServiceClientFactory
 }
 
 func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serverFolderRegistrar {
 	// RPC contexts bound each request. A client-wide timeout would terminate
 	// large streaming uploads after the short unary request deadline.
 	httpClient := &http.Client{}
-	return newServerFolderRegistrarWithClient(credentials, func(baseURL string) desktopv1.DesktopServiceClient {
-		transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
-		return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
-	})
+	return newServerFolderRegistrarWithClients(
+		credentials,
+		func(baseURL string) desktopv1.DesktopServiceClient {
+			transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
+			return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
+		},
+		func(baseURL string) desktopv1.DirectoryServiceClient {
+			transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
+			return desktopv1.NewDirectoryServiceClient(connect.NewClient(transport))
+		},
+	)
 }
 
 // newServerFolderRegistrar keeps in-process transport tests independent from HTTP.
 func newServerFolderRegistrar(transport connect.Transport, accessToken func() string) *serverFolderRegistrar {
 	credentials := &staticServerCredentials{accessToken: accessToken}
-	return newServerFolderRegistrarWithClient(credentials, func(string) desktopv1.DesktopServiceClient {
-		return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
-	})
+	return newServerFolderRegistrarWithClients(
+		credentials,
+		func(string) desktopv1.DesktopServiceClient {
+			return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
+		},
+		func(string) desktopv1.DirectoryServiceClient {
+			return desktopv1.NewDirectoryServiceClient(connect.NewClient(transport))
+		},
+	)
 }
 
 func newServerFolderRegistrarWithClient(credentials serverCredentials, newClient desktopServiceClientFactory) *serverFolderRegistrar {
+	return newServerFolderRegistrarWithClients(credentials, newClient, nil)
+}
+
+func newServerFolderRegistrarWithClients(
+	credentials serverCredentials,
+	newClient desktopServiceClientFactory,
+	newDirectoryClient directoryServiceClientFactory,
+) *serverFolderRegistrar {
 	return &serverFolderRegistrar{
-		credentials: credentials,
-		newClient:   newClient,
+		credentials:        credentials,
+		newClient:          newClient,
+		newDirectoryClient: newDirectoryClient,
 	}
 }
 
@@ -113,10 +146,10 @@ func (c *staticServerCredentials) ForceRefresh(ctx context.Context) (string, err
 	return c.AccessToken(ctx)
 }
 
-func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error) {
+func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modifiedAt time.Time) (remoteFolder, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
-		return "", err
+		return remoteFolder{}, err
 	}
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
@@ -126,20 +159,86 @@ func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modi
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
 		if refreshErr != nil {
-			return "", refreshErr
+			return remoteFolder{}, refreshErr
 		}
 		response, err = callAddFolder(requestContext, client, token, request)
 	}
 	if err != nil {
-		return "", mapAddFolderError(err)
+		return remoteFolder{}, mapAddFolderError(err)
 	}
 	if response.GetFolder() == nil {
-		return "", errors.New("SyncNest Server 未返回同步文件夹")
+		return remoteFolder{}, errors.New("SyncNest Server 未返回同步文件夹")
 	}
-	return response.GetFolder().GetId(), nil
+	return remoteFolderFromProto(response.GetFolder()), nil
 }
 
-func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID string) error {
+func (r *serverFolderRegistrar) ListFolders(ctx context.Context) ([]remoteFolder, error) {
+	client, token, err := r.authenticatedDirectoryClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	folders := make([]remoteFolder, 0)
+	pageToken := ""
+	for {
+		requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+		request := &desktopv1.ListFoldersRequest{PageSize: 200, PageToken: pageToken}
+		response, callErr := callListFolders(requestContext, client, token, request)
+		if connect.CodeOf(callErr) == connect.CodeUnauthenticated {
+			token, err = r.credentials.ForceRefresh(requestContext)
+			if err == nil {
+				response, callErr = callListFolders(requestContext, client, token, request)
+			}
+		}
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if callErr != nil {
+			return nil, mapFolderMutationError(callErr, "读取同步文件夹失败")
+		}
+		for _, folder := range response.GetFolders() {
+			folders = append(folders, remoteFolderFromProto(folder))
+		}
+		pageToken = response.GetNextPageToken()
+		if pageToken == "" {
+			return folders, nil
+		}
+	}
+}
+
+func (r *serverFolderRegistrar) RenameFolder(
+	ctx context.Context,
+	folderID, name string,
+	expectedRevision uint64,
+) (remoteFolder, error) {
+	client, token, err := r.authenticatedDirectoryClient(ctx)
+	if err != nil {
+		return remoteFolder{}, err
+	}
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &desktopv1.RenameFolderRequest{
+		FolderId: folderID, Name: name, ExpectedRevision: expectedRevision,
+	}
+	response, err := callRenameFolder(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteFolder{}, refreshErr
+		}
+		response, err = callRenameFolder(requestContext, client, token, request)
+	}
+	if err != nil {
+		return remoteFolder{}, mapFolderMutationError(err, "修改同步文件夹名称失败")
+	}
+	if response.GetFolder() == nil {
+		return remoteFolder{}, errors.New("SyncNest Server 未返回同步文件夹")
+	}
+	return remoteFolderFromProto(response.GetFolder()), nil
+}
+
+func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
 		return err
@@ -147,7 +246,7 @@ func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID strin
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.DeleteFolderRequest{FolderId: folderID}
+	request := &desktopv1.DeleteFolderRequest{FolderId: folderID, ExpectedRevision: expectedRevision}
 	_, err = callDeleteFolder(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
@@ -164,6 +263,8 @@ func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID strin
 		return errors.New("SyncNest Server 访问令牌无效或已过期")
 	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
 		return errors.New("无法连接 SyncNest Server")
+	case connect.CodeAborted:
+		return errors.New("同步文件夹已在其他客户端发生变化，请刷新后重试")
 	default:
 		return errors.New("SyncNest Server 删除文件夹失败")
 	}
@@ -509,6 +610,31 @@ func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (deskto
 	return r.newClient(serverURL), token, nil
 }
 
+func (r *serverFolderRegistrar) authenticatedDirectoryClient(ctx context.Context) (desktopv1.DirectoryServiceClient, string, error) {
+	serverURL := r.credentials.ServerURL()
+	if serverURL == "" || r.newDirectoryClient == nil {
+		return nil, "", errNotAuthenticated
+	}
+	token, err := r.credentials.AccessToken(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	return r.newDirectoryClient(serverURL), token, nil
+}
+
+func remoteFolderFromProto(folder *desktopv1.Folder) remoteFolder {
+	modifiedAt := time.Time{}
+	if folder.GetModifiedAt() != nil && folder.GetModifiedAt().CheckValid() == nil {
+		modifiedAt = folder.GetModifiedAt().AsTime()
+	}
+	return remoteFolder{
+		ID:         folder.GetId(),
+		Name:       folder.GetName(),
+		Revision:   folder.GetRevision(),
+		ModifiedAt: modifiedAt,
+	}
+}
+
 func callAddFolder(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.AddFolderRequest) (*desktopv1.AddFolderResponse, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
@@ -525,6 +651,18 @@ func callListDirectory(ctx context.Context, client desktopv1.DesktopServiceClien
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.ListDirectory(requestContext, request)
+}
+
+func callListFolders(ctx context.Context, client desktopv1.DirectoryServiceClient, token string, request *desktopv1.ListFoldersRequest) (*desktopv1.ListFoldersResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.ListFolders(requestContext, request)
+}
+
+func callRenameFolder(ctx context.Context, client desktopv1.DirectoryServiceClient, token string, request *desktopv1.RenameFolderRequest) (*desktopv1.RenameFolderResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.RenameFolder(requestContext, request)
 }
 
 func mapListDirectoryError(err error) error {
@@ -548,6 +686,23 @@ func mapAddFolderError(err error) error {
 		return errors.New("无法连接 SyncNest Server")
 	default:
 		return errors.New("SyncNest Server 添加文件夹失败")
+	}
+}
+
+func mapFolderMutationError(err error, fallback string) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeAlreadyExists:
+		return errors.New("SyncNest Server 中已存在同名文件夹")
+	case connect.CodeAborted:
+		return errors.New("同步文件夹已在其他客户端发生变化，请刷新后重试")
+	case connect.CodeNotFound:
+		return errors.New("同步文件夹已被删除")
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return errors.New(fallback)
 	}
 }
 

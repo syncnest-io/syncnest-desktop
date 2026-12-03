@@ -32,6 +32,14 @@ export function DeleteEntry(rootPath: string, path: string): $CancellablePromise
 }
 
 /**
+ * DeleteFolder deletes a shared server folder and removes its local mount metadata.
+ * Files on disk are never deleted.
+ */
+export function DeleteFolder(remoteFolderID: string, expectedRevision: number): $CancellablePromise<void> {
+    return $Call.ByID(4100284012, remoteFolderID, expectedRevision);
+}
+
+/**
  * GetFileDetails returns current filesystem metadata and indexed sync state.
  */
 export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<$models.FileDetails | null> {
@@ -51,6 +59,13 @@ export function ListDirectory(rootPath: string, path: string): $CancellablePromi
  */
 export function ListFolders(): $CancellablePromise<$models.Folder[] | null> {
     return $Call.ByID(1809643676);
+}
+
+/**
+ * MountFolder associates an existing server folder with a local directory on this device.
+ */
+export function MountFolder(remoteFolderID: string): $CancellablePromise<$models.Folder | null> {
+    return $Call.ByID(2946387760, remoteFolderID);
 }
 
 /**
@@ -75,7 +90,14 @@ export function OpenInFileManager(rootPath: string, path: string): $CancellableP
 }
 
 /**
- * RemoveFolder removes a registered folder and its index without deleting files from disk.
+ * RefreshFolders reconciles the local folder list with the server's authoritative roots.
+ */
+export function RefreshFolders(): $CancellablePromise<$models.Folder[] | null> {
+    return $Call.ByID(2501156423);
+}
+
+/**
+ * RemoveFolder detaches a local path without deleting the shared server folder or local files.
  */
 export function RemoveFolder(path: string): $CancellablePromise<void> {
     return $Call.ByID(1754619987, path);
@@ -89,10 +111,10 @@ export function RenameEntry(rootPath: string, path: string, name: string): $Canc
 }
 
 /**
- * RenameFolder updates the display alias without renaming the directory on disk.
+ * RenameFolder updates the shared server name without renaming the directory on disk.
  */
-export function RenameFolder(path: string, name: string): $CancellablePromise<$models.Folder | null> {
-    return $Call.ByID(1564834897, path, name);
+export function RenameFolder(remoteFolderID: string, name: string): $CancellablePromise<$models.Folder | null> {
+    return $Call.ByID(1564834897, remoteFolderID, name);
 }
 
 /**

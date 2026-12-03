@@ -805,10 +805,11 @@ func (x *ListDirectoryResponse) GetEntries() []*DriveEntry {
 }
 
 type DeleteFolderRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FolderId      string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	FolderId         string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
+	ExpectedRevision uint64                 `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *DeleteFolderRequest) Reset() {
@@ -846,6 +847,13 @@ func (x *DeleteFolderRequest) GetFolderId() string {
 		return x.FolderId
 	}
 	return ""
+}
+
+func (x *DeleteFolderRequest) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
 }
 
 type DeleteFolderResponse struct {
@@ -949,9 +957,10 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12#\n" +
 	"\rrelative_path\x18\x02 \x01(\tR\frelativePath\"R\n" +
 	"\x15ListDirectoryResponse\x129\n" +
-	"\aentries\x18\x01 \x03(\v2\x1f.syncnest.desktop.v1.DriveEntryR\aentries\"2\n" +
+	"\aentries\x18\x01 \x03(\v2\x1f.syncnest.desktop.v1.DriveEntryR\aentries\"_\n" +
 	"\x13DeleteFolderRequest\x12\x1b\n" +
-	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\"\x16\n" +
+	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12+\n" +
+	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\"\x16\n" +
 	"\x14DeleteFolderResponse2\xcc\x04\n" +
 	"\x0eDesktopService\x12K\n" +
 	"\x04Ping\x12 .syncnest.desktop.v1.PingRequest\x1a!.syncnest.desktop.v1.PingResponse\x12Z\n" +
