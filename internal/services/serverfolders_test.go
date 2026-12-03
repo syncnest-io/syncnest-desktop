@@ -22,6 +22,7 @@ type testDesktopService struct {
 	wantToken    string
 	wantName     string
 	wantModified time.Time
+	wantDeleteID string
 	responseErr  error
 }
 
@@ -154,6 +155,20 @@ func (s *testDesktopService) AddFolder(ctx context.Context, request *drivev1.Add
 	return &drivev1.AddFolderResponse{Entry: &drivev1.DriveEntry{Id: "42", Name: request.GetName()}}, nil
 }
 
+func (s *testDesktopService) DeleteFolder(ctx context.Context, request *drivev1.DeleteFolderRequest) (*drivev1.DeleteFolderResponse, error) {
+	s.t.Helper()
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	if request.GetFolderId() != s.wantDeleteID {
+		s.t.Fatalf("folder ID = %q, want %q", request.GetFolderId(), s.wantDeleteID)
+	}
+	if s.responseErr != nil {
+		return nil, s.responseErr
+	}
+	return &drivev1.DeleteFolderResponse{}, nil
+}
+
 func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	modifiedAt := time.Date(2026, 12, 2, 9, 30, 0, 123000000, time.UTC)
 	transport := newTestDesktopTransport(t, &testDesktopService{
@@ -170,6 +185,31 @@ func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	}
 	if remoteID != "42" {
 		t.Fatalf("remote folder ID = %q, want 42", remoteID)
+	}
+}
+
+func TestServerFolderRegistrarDeletesFolderWithBearerToken(t *testing.T) {
+	transport := newTestDesktopTransport(t, &testDesktopService{
+		t:            t,
+		wantToken:    "access-token",
+		wantDeleteID: "42",
+	})
+	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
+	if err := registrar.DeleteFolder(context.Background(), "42"); err != nil {
+		t.Fatalf("delete server folder: %v", err)
+	}
+}
+
+func TestServerFolderRegistrarTreatsMissingFolderAsDeleted(t *testing.T) {
+	transport := newTestDesktopTransport(t, &testDesktopService{
+		t:            t,
+		wantToken:    "access-token",
+		wantDeleteID: "42",
+		responseErr:  connect.NewError(connect.CodeNotFound, "missing"),
+	})
+	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
+	if err := registrar.DeleteFolder(context.Background(), "42"); err != nil {
+		t.Fatalf("delete missing server folder: %v", err)
 	}
 }
 

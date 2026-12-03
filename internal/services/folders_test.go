@@ -19,11 +19,17 @@ type folderRegistration struct {
 
 type recordingFolderRegistrar struct {
 	registrations []folderRegistration
+	deletions     []string
 	uploads       []string
 	uploadParents []string
 	uploadResult  *UploadResult
 	remoteID      string
 	err           error
+}
+
+func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string) error {
+	r.deletions = append(r.deletions, folderID)
+	return r.err
 }
 
 func (r *recordingFolderRegistrar) AddFolder(_ context.Context, name string, modifiedAt time.Time) (string, error) {
@@ -553,6 +559,53 @@ func TestRemoveFolderDeletesRecordAndIndexButPreservesFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filePath); err != nil {
 		t.Fatalf("source file was removed: %v", err)
+	}
+}
+
+func TestRemoveFolderDeletesServerFolderBeforeLocalRecord(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	remote := &recordingFolderRegistrar{remoteID: "remote-documents"}
+	service.remote = remote
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if err := service.RemoveFolder(folderPath); err != nil {
+		t.Fatalf("remove folder: %v", err)
+	}
+	if len(remote.deletions) != 1 || remote.deletions[0] != "remote-documents" {
+		t.Fatalf("server deletions = %#v", remote.deletions)
+	}
+}
+
+func TestRemoveFolderServerFailurePreservesLocalRecord(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	remote := &recordingFolderRegistrar{remoteID: "remote-documents"}
+	service.remote = remote
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	remote.err = errors.New("server rejected deletion")
+	if err := service.RemoveFolder(folderPath); err == nil {
+		t.Fatal("expected the server failure to be returned")
+	}
+	folders, err := service.ListFolders()
+	if err != nil {
+		t.Fatalf("list folders: %v", err)
+	}
+	if len(folders) != 1 || folders[0].Path != folderPath {
+		t.Fatalf("folders after failed removal = %#v", folders)
 	}
 }
 

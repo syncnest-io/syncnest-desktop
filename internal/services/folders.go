@@ -195,12 +195,17 @@ func (s *FolderService) RemoveFolder(path string) error {
 	if err != nil {
 		return fmt.Errorf("解析文件夹路径: %w", err)
 	}
-	_, folderID, err := s.store.findFolder(filepath.Clean(absolutePath))
+	folder, folderID, err := s.store.findFolder(filepath.Clean(absolutePath))
 	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("该文件夹尚未添加")
 	}
 	if err != nil {
 		return err
+	}
+	if s.remote != nil && folder.RemoteID != "" {
+		if err := s.remote.DeleteFolder(context.Background(), folder.RemoteID); err != nil {
+			return err
+		}
 	}
 	if err := s.store.deleteFolder(folderID); err != nil {
 		return err

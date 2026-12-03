@@ -1802,7 +1802,7 @@ function App() {
             <div className="dialog-copy">
               <h2 id="remove-folder-title">移除“{folderPendingRemoval.name}”？</h2>
               <p id="remove-folder-description">
-                将从 SyncNest 中移除该目录及其索引，不会删除磁盘上的文件。
+                将移除该目录及其本地索引，并删除服务器上的对应文件夹；不会删除磁盘上的文件。
               </p>
               <span title={folderPendingRemoval.path}>{compactPath(folderPendingRemoval.path)}</span>
             </div>

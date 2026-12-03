@@ -27,6 +27,7 @@ const (
 
 type folderRegistrar interface {
 	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error)
+	DeleteFolder(ctx context.Context, folderID string) error
 	UploadEntry(ctx context.Context, parentID, path string) (*UploadResult, error)
 }
 
@@ -97,6 +98,36 @@ func (c *staticServerCredentials) ForceRefresh(ctx context.Context) (string, err
 
 func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error) {
 	return r.addFolder(ctx, "", name, modifiedAt)
+}
+
+func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID string) error {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &drivev1.DeleteFolderRequest{FolderId: folderID}
+	_, err = callDeleteFolder(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return refreshErr
+		}
+		_, err = callDeleteFolder(requestContext, client, token, request)
+	}
+	if err == nil || connect.CodeOf(err) == connect.CodeNotFound {
+		return nil
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return errors.New("SyncNest Server 删除文件夹失败")
+	}
 }
 
 func (r *serverFolderRegistrar) addFolder(ctx context.Context, parentID, name string, modifiedAt time.Time) (string, error) {
@@ -289,6 +320,12 @@ func callAddFolder(ctx context.Context, client drivev1.DesktopServiceClient, tok
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.AddFolder(requestContext, request)
+}
+
+func callDeleteFolder(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.DeleteFolderRequest) (*drivev1.DeleteFolderResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.DeleteFolder(requestContext, request)
 }
 
 func inspectUploadFile(node *uploadNode) (string, string, error) {
