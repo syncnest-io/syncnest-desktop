@@ -10,9 +10,11 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Check,
   CircleAlert,
   CheckCircle2,
   ChevronRight,
+  Clock3,
   ClipboardPaste,
   Cloud,
   CloudDownload,
@@ -29,6 +31,7 @@ import {
   Grid2X2,
   Info,
   List,
+  ListChecks,
   LockKeyhole,
   LogIn,
   LogOut,
@@ -59,7 +62,15 @@ type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
 type SelectionMarquee = { left: number; top: number; width: number; height: number }
-type UploadStatus = { state: 'uploading' | 'success' | 'error'; message: string }
+type UploadQueueItem = {
+  id: string
+  rootPath: string
+  path: string
+  name: string
+  isDirectory: boolean
+  state: 'pending' | 'uploading' | 'success' | 'error'
+  detail: string
+}
 type MoveConflict = {
   operation: '复制' | '移动'
   sourceNames: string[]
@@ -243,6 +254,9 @@ function SyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }) {
   if (status === 'download') {
     return <span className="sync-status download" title="需要下载" aria-label="需要下载"><CloudDownload size={16} /></span>
   }
+  if (status === 'synced') {
+    return <span className="sync-status synced" title="已同步" aria-label="已同步"><CheckCircle2 size={16} /></span>
+  }
   return <span className="sync-status" aria-hidden="true" />
 }
 
@@ -252,6 +266,9 @@ function TileSyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }
   }
   if (status === 'download') {
     return <span className="tile-sync-status download" title="需要下载" aria-label="需要下载"><ArrowDown size={13} strokeWidth={2.6} /></span>
+  }
+  if (status === 'synced') {
+    return <span className="tile-sync-status synced" title="已同步" aria-label="已同步"><Check size={13} strokeWidth={2.8} /></span>
   }
   return null
 }
@@ -337,8 +354,11 @@ function App() {
   const [moveConflict, setMoveConflict] = useState<MoveConflict | null>(null)
   const [entryClipboard, setEntryClipboard] = useState<EntryClipboard | null>(null)
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee | null>(null)
-  const [uploadingPath, setUploadingPath] = useState('')
-  const [uploadStatus, setUploadStatus] = useState<UploadStatus | null>(null)
+  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([])
+  const [uploadQueueOpen, setUploadQueueOpen] = useState(false)
+  const uploadQueueActive = uploadQueue.some((item) => item.state === 'pending' || item.state === 'uploading')
+  const uploadQueueCompleted = uploadQueue.filter((item) => item.state === 'success' || item.state === 'error').length
+  const uploadQueueErrors = uploadQueue.filter((item) => item.state === 'error').length
 
   const loadFolders = async () => {
     try {
@@ -641,26 +661,51 @@ function App() {
     })
   }
 
-  const uploadEntry = async (entry: DirectoryEntry) => {
+  const uploadEntries = async (entriesToUpload: DirectoryEntry[]) => {
+    if (entriesToUpload.length === 0 || uploadQueueActive) return
     setEntryContextMenu(null)
-    setUploadingPath(entry.path)
-    setUploadStatus({ state: 'uploading', message: `正在上传“${entry.name}”…` })
-    try {
-      const result = await FolderService.UploadEntry(selectedRoot, entry.path)
-      if (!result) throw new Error('SyncNest Server 未返回上传结果')
-      const summary = entry.isDirectory
-        ? `${result.folders} 个文件夹、${result.files} 个文件（${formatSize(result.bytes)}）`
-        : formatSize(result.bytes)
-      setUploadStatus({ state: 'success', message: `“${entry.name}”上传完成：${summary}` })
-      setReloadKey((key) => key + 1)
-    } catch (reason) {
-      setUploadStatus({
-        state: 'error',
-        message: reason instanceof Error ? reason.message : `“${entry.name}”上传失败`,
-      })
-    } finally {
-      setUploadingPath('')
+    const rootPath = selectedRoot
+    const batchID = Date.now()
+    const queuedEntries: UploadQueueItem[] = entriesToUpload.map((entry, index) => ({
+      id: `${batchID}-${index}`,
+      rootPath,
+      path: entry.path,
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      state: 'pending',
+      detail: '等待上传',
+    }))
+    setUploadQueue(queuedEntries)
+    setUploadQueueOpen(true)
+
+    let uploaded = false
+    for (const queuedEntry of queuedEntries) {
+      setUploadQueue((current) => current.map((item) => (
+        item.id === queuedEntry.id ? { ...item, state: 'uploading', detail: '正在上传' } : item
+      )))
+      try {
+        const result = await FolderService.UploadEntry(queuedEntry.rootPath, queuedEntry.path)
+        if (!result) throw new Error('SyncNest Server 未返回上传结果')
+        const summary = queuedEntry.isDirectory
+          ? `${result.folders} 个文件夹、${result.files} 个文件（${formatSize(result.bytes)}）${result.existing > 0 ? `，其中 ${result.existing} 个秒传` : ''}`
+          : result.existing > 0 ? '已存在，秒传完成' : formatSize(result.bytes)
+        setUploadQueue((current) => current.map((item) => (
+          item.id === queuedEntry.id ? { ...item, state: 'success', detail: summary } : item
+        )))
+        uploaded = true
+      } catch (reason) {
+        setUploadQueue((current) => current.map((item) => (
+          item.id === queuedEntry.id
+            ? {
+              ...item,
+              state: 'error',
+              detail: reason instanceof Error ? reason.message : `“${queuedEntry.name}”上传失败`,
+            }
+            : item
+        )))
+      }
     }
+    if (uploaded) setReloadKey((key) => key + 1)
   }
 
   const showBrowserMenu = (event: ReactMouseEvent) => {
@@ -1406,23 +1451,108 @@ function App() {
                 <h1>{breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name}</h1>
                 <p title={currentPath}>{compactPath(currentPath)}</p>
               </div>
-              <span>{visibleEntries.length} 个项目</span>
-            </div>
-
-            {uploadStatus && (
-              <div className={`upload-status ${uploadStatus.state}`} role={uploadStatus.state === 'error' ? 'alert' : 'status'}>
-                {uploadStatus.state === 'uploading'
-                  ? <RefreshCw className="spin" size={14} />
-                  : uploadStatus.state === 'success'
-                    ? <CheckCircle2 size={14} />
-                    : <CircleAlert size={14} />}
-                <span>{uploadStatus.message}</span>
-                {uploadStatus.state !== 'uploading' && (
-                  <button type="button" onClick={() => setUploadStatus(null)} title="关闭" aria-label="关闭上传提示">
-                    <X size={13} />
+              <div className="directory-actions">
+                {selectedEntries.length > 0 && (
+                  <button
+                    className="upload-selection-button"
+                    type="button"
+                    onClick={() => void uploadEntries(selectedEntries)}
+                    disabled={uploadQueueActive}
+                  >
+                    {uploadQueueActive
+                      ? <RefreshCw className="spin" size={14} />
+                      : <CloudUpload size={14} />}
+                    上传{selectedEntries.length > 1 ? ` ${selectedEntries.length} 项` : ''}
                   </button>
                 )}
+                {uploadQueue.length > 0 && (
+                  <button
+                    className={`upload-queue-toggle${uploadQueueActive ? ' active' : ''}`}
+                    type="button"
+                    onClick={() => setUploadQueueOpen((open) => !open)}
+                    title="上传队列"
+                    aria-label="上传队列"
+                    aria-expanded={uploadQueueOpen}
+                  >
+                    <ListChecks size={15} />
+                    <span>{uploadQueueCompleted}/{uploadQueue.length}</span>
+                  </button>
+                )}
+                <span className="directory-item-count">{visibleEntries.length} 个项目</span>
               </div>
+            </div>
+
+            {uploadQueueOpen && uploadQueue.length > 0 && (
+              <aside className="upload-queue" aria-label="上传队列">
+                <header className="upload-queue-header">
+                  <div>
+                    <ListChecks size={17} />
+                    <span>
+                      <strong>上传队列</strong>
+                      <small>
+                        {uploadQueueActive
+                          ? `已处理 ${uploadQueueCompleted}/${uploadQueue.length}`
+                          : uploadQueueErrors > 0
+                            ? `已完成，${uploadQueueErrors} 项失败`
+                            : `已完成 ${uploadQueue.length} 项`}
+                      </small>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUploadQueueOpen(false)}
+                    title="收起队列"
+                    aria-label="收起上传队列"
+                  >
+                    <X size={14} />
+                  </button>
+                </header>
+                <div
+                  className="upload-queue-progress"
+                  role="progressbar"
+                  aria-label="上传队列进度"
+                  aria-valuemin={0}
+                  aria-valuemax={uploadQueue.length}
+                  aria-valuenow={uploadQueueCompleted}
+                >
+                  <span style={{ width: `${uploadQueueCompleted / uploadQueue.length * 100}%` }} />
+                </div>
+                <div className="upload-queue-list">
+                  {uploadQueue.map((item) => (
+                    <div className={`upload-queue-item ${item.state}`} key={item.id}>
+                      <span className={`upload-queue-file-icon${item.isDirectory ? ' directory' : ''}`}>
+                        {item.isDirectory ? <Folder size={17} /> : <File size={17} />}
+                      </span>
+                      <span className="upload-queue-item-copy">
+                        <strong title={item.name}>{item.name}</strong>
+                        <small title={item.detail}>{item.detail}</small>
+                      </span>
+                      <span className="upload-queue-state" aria-label={item.detail}>
+                        {item.state === 'pending'
+                          ? <Clock3 size={14} />
+                          : item.state === 'uploading'
+                            ? <RefreshCw className="spin" size={14} />
+                            : item.state === 'success'
+                              ? <CheckCircle2 size={14} />
+                              : <CircleAlert size={14} />}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {!uploadQueueActive && (
+                  <footer className="upload-queue-footer">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadQueue([])
+                        setUploadQueueOpen(false)
+                      }}
+                    >
+                      清除记录
+                    </button>
+                  </footer>
+                )}
+              </aside>
             )}
 
             {browserError ? (
@@ -1661,13 +1791,19 @@ function App() {
           <button
             type="button"
             role="menuitem"
-            onClick={() => void uploadEntry(entryContextMenu.entry)}
-            disabled={uploadingPath !== ''}
+            onClick={() => void uploadEntries(
+              selectedEntryPaths.includes(entryContextMenu.entry.path)
+                ? entries.filter((entry) => selectedEntryPaths.includes(entry.path))
+                : [entryContextMenu.entry],
+            )}
+            disabled={uploadQueueActive}
           >
-            {uploadingPath === entryContextMenu.entry.path
+            {uploadQueueActive
               ? <RefreshCw className="spin" size={15} />
               : <CloudUpload size={15} />}
-            上传
+            上传{selectedEntryPaths.includes(entryContextMenu.entry.path) && selectedEntryPaths.length > 1
+              ? ` ${selectedEntryPaths.length} 个项目`
+              : ''}
           </button>
           <div className="context-separator" />
           <button

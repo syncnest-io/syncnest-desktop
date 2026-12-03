@@ -87,5 +87,6 @@ export interface UpdateStatus {
 export interface UploadResult {
     "files": number;
     "folders": number;
+    "existing": number;
     "bytes": number;
 }

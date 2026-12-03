@@ -64,9 +64,10 @@ type MoveEntryResult struct {
 
 // UploadResult summarizes one completed upload operation.
 type UploadResult struct {
-	Files   int   `json:"files"`
-	Folders int   `json:"folders"`
-	Bytes   int64 `json:"bytes"`
+	Files    int   `json:"files"`
+	Folders  int   `json:"folders"`
+	Existing int   `json:"existing"`
+	Bytes    int64 `json:"bytes"`
 }
 
 type entryTransfer struct {
@@ -356,6 +357,8 @@ func applySyncStatuses(entries []DirectoryEntry, remoteEntries []remoteDirectory
 			entries[index].SyncStatus = "download"
 		case localModifiedAt.After(remoteModifiedAt):
 			entries[index].SyncStatus = "upload"
+		default:
+			entries[index].SyncStatus = "synced"
 		}
 	}
 }
@@ -426,7 +429,7 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 // UploadEntry uploads one file or directory tree below its registered server root.
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
 	s.mu.Lock()
-	registeredFolder, _, _, resolvedPath, _, err := s.resolveEntry(rootPath, path)
+	registeredFolder, _, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, path)
 	remote := s.remote
 	s.mu.Unlock()
 	if err != nil {
@@ -438,8 +441,19 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 	if registeredFolder.RemoteFolderID == "" {
 		return nil, errors.New("该根目录缺少服务器目录标识，请移除后重新添加")
 	}
+	relativePath, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析上传路径: %w", err)
+	}
+	relativeParentPath := ""
+	if relativePath != "." {
+		relativeParentPath = filepath.ToSlash(filepath.Dir(relativePath))
+		if relativeParentPath == "." {
+			relativeParentPath = ""
+		}
+	}
 
-	result, err := remote.UploadEntry(context.Background(), registeredFolder.RemoteFolderID, resolvedPath)
+	result, err := remote.UploadEntry(context.Background(), registeredFolder.RemoteFolderID, relativeParentPath, resolvedPath)
 	if err != nil {
 		return nil, err
 	}

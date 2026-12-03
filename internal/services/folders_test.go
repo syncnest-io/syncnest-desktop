@@ -22,6 +22,7 @@ type recordingFolderRegistrar struct {
 	deletions         []string
 	uploads           []string
 	uploadParents     []string
+	uploadPaths       []string
 	uploadResult      *UploadResult
 	remoteID          string
 	err               error
@@ -71,8 +72,8 @@ func TestApplySyncStatusesComparesMillisecondTimestamps(t *testing.T) {
 
 	applySyncStatuses(entries, remoteEntries)
 
-	if entries[0].SyncStatus != "" {
-		t.Fatalf("same timestamp status = %q, want empty", entries[0].SyncStatus)
+	if entries[0].SyncStatus != "synced" {
+		t.Fatalf("same timestamp status = %q, want synced", entries[0].SyncStatus)
 	}
 	if entries[1].SyncStatus != "upload" {
 		t.Fatalf("local newer status = %q, want upload", entries[1].SyncStatus)
@@ -85,9 +86,10 @@ func TestApplySyncStatusesComparesMillisecondTimestamps(t *testing.T) {
 	}
 }
 
-func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, path string) (*UploadResult, error) {
+func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string) (*UploadResult, error) {
 	r.uploads = append(r.uploads, path)
 	r.uploadParents = append(r.uploadParents, parentID)
+	r.uploadPaths = append(r.uploadPaths, relativeParentPath)
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -455,8 +457,9 @@ func TestRenameFolderRejectsEmptyAlias(t *testing.T) {
 func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	tempDir := t.TempDir()
 	rootPath := filepath.Join(tempDir, "Workspace")
-	filePath := filepath.Join(rootPath, "notes.txt")
-	if err := os.Mkdir(rootPath, 0o755); err != nil {
+	parentPath := filepath.Join(rootPath, "Documents")
+	filePath := filepath.Join(parentPath, "notes.txt")
+	if err := os.MkdirAll(parentPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filePath, []byte("notes"), 0o600); err != nil {
@@ -486,6 +489,9 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	}
 	if len(remote.uploadParents) != 1 || remote.uploadParents[0] != "remote-workspace" {
 		t.Fatalf("upload parent IDs = %#v, want remote-workspace", remote.uploadParents)
+	}
+	if len(remote.uploadPaths) != 1 || remote.uploadPaths[0] != "Documents" {
+		t.Fatalf("upload relative parent paths = %#v, want Documents", remote.uploadPaths)
 	}
 	if result.Files != 1 || result.Bytes != 5 {
 		t.Fatalf("upload result = %#v", result)
