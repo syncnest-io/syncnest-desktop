@@ -525,15 +525,16 @@ function App() {
   }, [selectedRoot])
 
   useEffect(() => {
-    if (!folderPendingRemoval && !folderPendingRename) return
+    if (!folderPendingRemoval && !folderPendingDeletion && !folderPendingRename) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       if (folderPendingRemoval && !removing) setFolderPendingRemoval(null)
+      if (folderPendingDeletion && !deletingFolder) setFolderPendingDeletion(null)
       if (folderPendingRename && !renamingFolder) setFolderPendingRename(null)
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [folderPendingRemoval, folderPendingRename, removing, renamingFolder])
+  }, [folderPendingRemoval, folderPendingDeletion, folderPendingRename, removing, deletingFolder, renamingFolder])
 
   useEffect(() => {
     if (!entryContextMenu && !folderContextMenu && !browserContextMenu) return
@@ -662,7 +663,24 @@ function App() {
     }
   }
 
-  const openRoot = (folder: SyncedFolder) => {
+  const openRoot = async (folder: SyncedFolder) => {
+    if (!folder.mounted) {
+      setMountingFolderID(folder.remoteFolderId)
+      setError('')
+      try {
+        const mounted = await FolderService.MountFolder(folder.remoteFolderId)
+        if (!mounted) return
+        setFolders((current) => current.map((item) => (
+          item.remoteFolderId === mounted.remoteFolderId ? mounted : item
+        )))
+        folder = mounted
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : '关联本地文件夹失败')
+        return
+      } finally {
+        setMountingFolderID('')
+      }
+    }
     setAppView('browser')
     setSelectedRoot(folder.path)
     setCurrentPath(folder.path)
@@ -675,8 +693,8 @@ function App() {
     try {
       const folder = await FolderService.AddFolder()
       if (folder) {
-        setFolders((current) => [folder, ...current.filter((item) => item.path !== folder.path)])
-        openRoot(folder)
+        setFolders((current) => [folder, ...current.filter((item) => item.remoteFolderId !== folder.remoteFolderId)])
+        void openRoot(folder)
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '添加同步文件夹失败')
@@ -689,6 +707,12 @@ function App() {
     setFolderContextMenu(null)
     setRemoveError('')
     setFolderPendingRemoval(folder)
+  }
+
+  const requestFolderDeletion = (folder: SyncedFolder) => {
+    setFolderContextMenu(null)
+    setDeleteFolderError('')
+    setFolderPendingDeletion(folder)
   }
 
   const openFolderInFileManager = async (folder: SyncedFolder) => {
@@ -708,7 +732,7 @@ function App() {
     setFolderContextMenu({
       folder,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 166)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 260)),
     })
   }
 
@@ -729,10 +753,10 @@ function App() {
     setRenamingFolder(true)
     setRenameError('')
     try {
-      const renamed = await FolderService.RenameFolder(folderPendingRename.path, alias)
+      const renamed = await FolderService.RenameFolder(folderPendingRename.remoteFolderId, alias)
       if (renamed) {
         setFolders((current) => current.map((folder) => (
-          folder.path === renamed.path ? renamed : folder
+          folder.remoteFolderId === renamed.remoteFolderId ? renamed : folder
         )))
       }
       setFolderPendingRename(null)
@@ -749,21 +773,36 @@ function App() {
     setRemoveError('')
     try {
       await FolderService.RemoveFolder(folderPendingRemoval.path)
-      const remaining = folders.filter((folder) => folder.path !== folderPendingRemoval.path)
-      setFolders(remaining)
-      if (selectedRoot === folderPendingRemoval.path) {
-        const nextFolder = remaining[0]
-        setSelectedRoot(nextFolder?.path ?? '')
-        setCurrentPath(nextFolder?.path ?? '')
-        setEntries([])
-        setSelectedEntryPaths([])
-        setQuery('')
-      }
+      setFolders((current) => current.map((folder) => (
+        folder.remoteFolderId === folderPendingRemoval.remoteFolderId
+          ? { ...folder, path: '', mounted: false }
+          : folder
+      )))
       setFolderPendingRemoval(null)
     } catch (reason) {
       setRemoveError(reason instanceof Error ? reason.message : '移除同步文件夹失败')
     } finally {
       setRemoving(false)
+    }
+  }
+
+  const deleteFolder = async () => {
+    if (!folderPendingDeletion) return
+    setDeletingFolder(true)
+    setDeleteFolderError('')
+    try {
+      await FolderService.DeleteFolder(
+        folderPendingDeletion.remoteFolderId,
+        folderPendingDeletion.remoteRevision,
+      )
+      setFolders((current) => current.filter((folder) => (
+        folder.remoteFolderId !== folderPendingDeletion.remoteFolderId
+      )))
+      setFolderPendingDeletion(null)
+    } catch (reason) {
+      setDeleteFolderError(reason instanceof Error ? reason.message : '删除同步文件夹失败')
+    } finally {
+      setDeletingFolder(false)
     }
   }
 
@@ -1274,15 +1313,19 @@ function App() {
 
         <nav className="source-list" aria-label="同步文件夹列表">
           {folders.map((folder) => (
-            <div className="source-row" key={folder.path}>
+            <div className="source-row" key={folder.remoteFolderId || folder.path}>
               <button
-                className={`source-item${appView === 'browser' && folder.path === selectedRoot ? ' active' : ''}`}
+                className={`source-item${folder.mounted ? '' : ' unmounted'}${appView === 'browser' && folder.mounted && folder.path === selectedRoot ? ' active' : ''}`}
                 type="button"
-                onClick={() => openRoot(folder)}
+                onClick={() => void openRoot(folder)}
                 onContextMenu={(event) => showFolderMenu(event, folder)}
-                title={folder.path}
+                title={folder.mounted ? folder.path : '未关联本地目录，点击选择目录'}
               >
-                <Folder size={17} fill="currentColor" strokeWidth={1.7} />
+                {folder.mounted
+                  ? <Folder size={17} fill="currentColor" strokeWidth={1.7} />
+                  : mountingFolderID === folder.remoteFolderId
+                    ? <RefreshCw className="spin" size={16} />
+                    : <CloudDownload size={17} strokeWidth={1.8} />}
                 <span>{folder.name}</span>
               </button>
             </div>
@@ -1566,6 +1609,23 @@ function App() {
               添加同步文件夹
             </button>
           </div>
+        ) : !selectedFolder ? (
+          <div className="empty-state">
+            <div className="empty-folder"><CloudDownload size={46} strokeWidth={1.35} /></div>
+            <h1>本机尚未关联同步目录</h1>
+            <p>服务器上的同步文件夹已就绪，当前设备还没有对应的本地目录。</p>
+            <button
+              className="primary-button"
+              type="button"
+              onClick={() => void openRoot(folders[0])}
+              disabled={Boolean(mountingFolderID)}
+            >
+              {mountingFolderID
+                ? <RefreshCw className="spin" size={16} />
+                : <CloudDownload size={16} />}
+              {mountingFolderID ? '正在关联' : `关联“${folders[0].name}”`}
+            </button>
+          </div>
         ) : (
           <section
             ref={fileBrowserRef}
@@ -1825,7 +1885,7 @@ function App() {
           style={{ left: folderContextMenu.x, top: folderContextMenu.y }}
           onMouseDown={(event) => event.stopPropagation()}
         >
-          {entryClipboard && entryClipboard.rootPath === folderContextMenu.folder.path && (
+          {folderContextMenu.folder.mounted && entryClipboard && entryClipboard.rootPath === folderContextMenu.folder.path && (
             <>
               <button
                 type="button"
@@ -1838,29 +1898,63 @@ function App() {
               <div className="context-separator" />
             </>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void openFolderInFileManager(folderContextMenu.folder)}
-          >
-            <FolderOpen size={15} />
-            在文件管理器中打开
-          </button>
+          {folderContextMenu.folder.mounted ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void openFolderInFileManager(folderContextMenu.folder)}
+            >
+              <FolderOpen size={15} />
+              在文件管理器中打开
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const folder = folderContextMenu.folder
+                setFolderContextMenu(null)
+                void openRoot(folder)
+              }}
+              disabled={mountingFolderID === folderContextMenu.folder.remoteFolderId}
+            >
+              {mountingFolderID === folderContextMenu.folder.remoteFolderId
+                ? <RefreshCw className="spin" size={15} />
+                : <CloudDownload size={15} />}
+              关联本地目录
+            </button>
+          )}
           <div className="context-separator" />
-          <button type="button" role="menuitem" onClick={() => requestFolderRename(folderContextMenu.folder)}>
-            <Pencil size={15} />
-            修改名称
-          </button>
-          <div className="context-separator" />
-          <button
-            className="danger"
-            type="button"
-            role="menuitem"
-            onClick={() => requestFolderRemoval(folderContextMenu.folder)}
-          >
-            <Trash2 size={15} />
-            移除同步文件夹
-          </button>
+          {folderContextMenu.folder.remoteFolderId && (
+            <button type="button" role="menuitem" onClick={() => requestFolderRename(folderContextMenu.folder)}>
+              <Pencil size={15} />
+              修改名称
+            </button>
+          )}
+          {folderContextMenu.folder.mounted && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => requestFolderRemoval(folderContextMenu.folder)}
+            >
+              <Unplug size={15} />
+              从此设备移除
+            </button>
+          )}
+          {folderContextMenu.folder.remoteFolderId && (
+            <>
+              <div className="context-separator" />
+              <button
+                className="danger"
+                type="button"
+                role="menuitem"
+                onClick={() => requestFolderDeletion(folderContextMenu.folder)}
+              >
+                <Trash2 size={15} />
+                删除同步文件夹
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -2127,11 +2221,11 @@ function App() {
             >
               <X size={16} />
             </button>
-            <div className="dialog-icon"><Trash2 size={20} /></div>
+            <div className="detach-icon"><Unplug size={20} /></div>
             <div className="dialog-copy">
-              <h2 id="remove-folder-title">移除同步文件夹“{folderPendingRemoval.name}”？</h2>
+              <h2 id="remove-folder-title">从此设备移除“{folderPendingRemoval.name}”？</h2>
               <p id="remove-folder-description">
-                将移除该同步文件夹及其本地索引，并删除服务器上的对应文件夹；不会删除磁盘上的文件。
+                只会移除当前设备上的目录关联和本地索引。服务器上的同步文件夹以及磁盘中的文件都会保留。
               </p>
               <span title={folderPendingRemoval.path}>{compactPath(folderPendingRemoval.path)}</span>
             </div>
@@ -2152,8 +2246,68 @@ function App() {
                 disabled={removing}
                 autoFocus
               >
-                {removing ? <RefreshCw className="spin" size={14} /> : <Trash2 size={14} />}
-                {removing ? '正在移除' : '移除同步文件夹'}
+                {removing ? <RefreshCw className="spin" size={14} /> : <Unplug size={14} />}
+                {removing ? '正在移除' : '从此设备移除'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {folderPendingDeletion && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={() => {
+            if (!deletingFolder) setFolderPendingDeletion(null)
+          }}
+        >
+          <section
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-folder-title"
+            aria-describedby="delete-folder-description"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setFolderPendingDeletion(null)}
+              disabled={deletingFolder}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className="dialog-icon"><Trash2 size={20} /></div>
+            <div className="dialog-copy">
+              <h2 id="delete-folder-title">删除同步文件夹“{folderPendingDeletion.name}”？</h2>
+              <p id="delete-folder-description">
+                该同步文件夹会从服务器和所有客户端中移除。各设备磁盘中的本地文件不会被删除。
+              </p>
+              <span title={folderPendingDeletion.mounted ? folderPendingDeletion.path : undefined}>
+                {folderPendingDeletion.mounted ? compactPath(folderPendingDeletion.path) : '当前设备未关联本地目录'}
+              </span>
+            </div>
+            {deleteFolderError && <p className="dialog-error" role="alert">{deleteFolderError}</p>}
+            <div className="dialog-actions">
+              <button
+                className="dialog-button"
+                type="button"
+                onClick={() => setFolderPendingDeletion(null)}
+                disabled={deletingFolder}
+              >
+                取消
+              </button>
+              <button
+                className="dialog-button danger"
+                type="button"
+                onClick={() => void deleteFolder()}
+                disabled={deletingFolder}
+                autoFocus
+              >
+                {deletingFolder ? <RefreshCw className="spin" size={14} /> : <Trash2 size={14} />}
+                {deletingFolder ? '正在删除' : '删除同步文件夹'}
               </button>
             </div>
           </section>
@@ -2190,11 +2344,11 @@ function App() {
             </button>
             <div className="rename-icon"><Pencil size={19} /></div>
             <div className="dialog-copy">
-              <h2 id="rename-folder-title">修改显示名称</h2>
-              <p>名称仅作为同步文件夹在 SyncNest 中的别名，不会修改磁盘上的真实文件夹名称。</p>
+              <h2 id="rename-folder-title">修改同步文件夹名称</h2>
+              <p>新名称会同步到所有客户端，但不会修改各设备磁盘上的真实目录名称。</p>
             </div>
             <label className="rename-field">
-              <span>显示名称</span>
+              <span>文件夹名称</span>
               <input
                 value={folderAlias}
                 onChange={(event) => setFolderAlias(event.target.value)}
@@ -2204,7 +2358,9 @@ function App() {
                 onFocus={(event) => event.currentTarget.select()}
               />
             </label>
-            <p className="rename-path" title={folderPendingRename.path}>{compactPath(folderPendingRename.path)}</p>
+            <p className="rename-path" title={folderPendingRename.mounted ? folderPendingRename.path : undefined}>
+              {folderPendingRename.mounted ? compactPath(folderPendingRename.path) : '未关联本地目录'}
+            </p>
             {renameError && <p className="dialog-error" role="alert">{renameError}</p>}
             <div className="dialog-actions">
               <button

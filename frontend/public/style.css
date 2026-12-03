@@ -83,6 +83,9 @@ button { border: 0; }
 .source-item:hover { background: rgba(255, 255, 255, 0.5); }
 .source-item.active { color: #0c579f; background: rgba(28, 119, 218, 0.14); }
 .source-item.active > svg { color: #267fd4; }
+.source-item.unmounted { color: #727a84; }
+.source-item.unmounted > svg { color: #7b8997; }
+.source-item.unmounted:hover { color: #465462; background: rgba(255, 255, 255, 0.62); }
 .source-empty { margin: 6px 10px; color: #9a9fa6; font-size: 11px; }
 
 .icon-button { display: grid; flex: 0 0 30px; place-items: center; width: 30px; height: 30px; padding: 0; color: #555b63; background: transparent; border-radius: 5px; cursor: pointer; }
@@ -289,6 +292,7 @@ button { border: 0; }
 .dialog-close:hover:not(:disabled) { color: #34393f; background: #f0f2f4; }
 .dialog-close:disabled { opacity: 0.45; cursor: default; }
 .dialog-icon { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 14px; color: #a44039; background: #fff0ee; border-radius: 7px; }
+.detach-icon { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 14px; color: #346e9e; background: #edf5fb; border-radius: 7px; }
 .conflict-icon { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 14px; color: #967021; background: #fff7dc; border-radius: 7px; }
 .dialog-copy h2 { margin: 0 34px 7px 0; color: #292e34; font-size: 15px; letter-spacing: 0; }
 .dialog-copy p { margin: 0 0 10px; color: #656c75; font-size: 11px; line-height: 1.55; }
