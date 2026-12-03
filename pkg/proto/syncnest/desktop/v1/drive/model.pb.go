@@ -9,6 +9,7 @@ package drivev1
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -28,8 +29,13 @@ type Folder struct {
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// Display name of the folder.
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	// Parent folder ID. Empty for a folder directly under the root.
-	ParentId      string `protobuf:"bytes,3,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
+	// Retained for compatibility. Synchronization folders are roots and have no
+	// parent folder.
+	//
+	// Deprecated: Marked as deprecated in desktop/v1/drive/model.proto.
+	ParentId      string                 `protobuf:"bytes,3,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
+	Revision      uint64                 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	ModifiedAt    *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -78,6 +84,7 @@ func (x *Folder) GetName() string {
 	return ""
 }
 
+// Deprecated: Marked as deprecated in desktop/v1/drive/model.proto.
 func (x *Folder) GetParentId() string {
 	if x != nil {
 		return x.ParentId
@@ -85,15 +92,32 @@ func (x *Folder) GetParentId() string {
 	return ""
 }
 
+func (x *Folder) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *Folder) GetModifiedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ModifiedAt
+	}
+	return nil
+}
+
 var File_desktop_v1_drive_model_proto protoreflect.FileDescriptor
 
 const file_desktop_v1_drive_model_proto_rawDesc = "" +
 	"\n" +
-	"\x1cdesktop/v1/drive/model.proto\x12\x19syncnest.desktop.v1.drive\"I\n" +
+	"\x1cdesktop/v1/drive/model.proto\x12\x19syncnest.desktop.v1.drive\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa6\x01\n" +
 	"\x06Folder\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
-	"\tparent_id\x18\x03 \x01(\tR\bparentIdB\x88\x02\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1f\n" +
+	"\tparent_id\x18\x03 \x01(\tB\x02\x18\x01R\bparentId\x12\x1a\n" +
+	"\brevision\x18\x04 \x01(\x04R\brevision\x12;\n" +
+	"\vmodified_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"modifiedAtB\x88\x02\n" +
 	"\x1dcom.syncnest.desktop.v1.driveB\n" +
 	"ModelProtoP\x01ZSgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive;drivev1\xa2\x02\x04SDVD\xaa\x02\x19Syncnest.Desktop.V1.Drive\xca\x02\x19Syncnest\\Desktop\\V1\\Drive\xe2\x02%Syncnest\\Desktop\\V1\\Drive\\GPBMetadata\xea\x02\x1cSyncnest::Desktop::V1::Driveb\x06proto3"
 
@@ -111,14 +135,16 @@ func file_desktop_v1_drive_model_proto_rawDescGZIP() []byte {
 
 var file_desktop_v1_drive_model_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
 var file_desktop_v1_drive_model_proto_goTypes = []any{
-	(*Folder)(nil), // 0: syncnest.desktop.v1.drive.Folder
+	(*Folder)(nil),                // 0: syncnest.desktop.v1.drive.Folder
+	(*timestamppb.Timestamp)(nil), // 1: google.protobuf.Timestamp
 }
 var file_desktop_v1_drive_model_proto_depIdxs = []int32{
-	0, // [0:0] is the sub-list for method output_type
-	0, // [0:0] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	1, // 0: syncnest.desktop.v1.drive.Folder.modified_at:type_name -> google.protobuf.Timestamp
+	1, // [1:1] is the sub-list for method output_type
+	1, // [1:1] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_desktop_v1_drive_model_proto_init() }

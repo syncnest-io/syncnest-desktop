@@ -28,7 +28,7 @@ const (
 type folderRegistrar interface {
 	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error)
 	DeleteFolder(ctx context.Context, folderID string) error
-	UploadEntry(ctx context.Context, parentID, path string) (*UploadResult, error)
+	UploadEntry(ctx context.Context, folderID, path string) (*UploadResult, error)
 }
 
 type uploadNode struct {
@@ -97,7 +97,29 @@ func (c *staticServerCredentials) ForceRefresh(ctx context.Context) (string, err
 }
 
 func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error) {
-	return r.addFolder(ctx, "", name, modifiedAt)
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &drivev1.AddFolderRequest{Name: name, ModifiedAt: timestamppb.New(modifiedAt)}
+	response, err := callAddFolder(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return "", refreshErr
+		}
+		response, err = callAddFolder(requestContext, client, token, request)
+	}
+	if err != nil {
+		return "", mapAddFolderError(err)
+	}
+	if response.GetFolder() == nil {
+		return "", errors.New("SyncNest Server 未返回同步文件夹")
+	}
+	return response.GetFolder().GetId(), nil
 }
 
 func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID string) error {
@@ -130,7 +152,7 @@ func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID strin
 	}
 }
 
-func (r *serverFolderRegistrar) addFolder(ctx context.Context, parentID, name string, modifiedAt time.Time) (string, error) {
+func (r *serverFolderRegistrar) addDirectory(ctx context.Context, folderID, parentID, name string, modifiedAt time.Time) (string, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
 		return "", err
@@ -138,44 +160,36 @@ func (r *serverFolderRegistrar) addFolder(ctx context.Context, parentID, name st
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &drivev1.AddFolderRequest{
+	request := &drivev1.AddDirectoryRequest{
+		FolderId:   folderID,
 		ParentId:   parentID,
 		Name:       name,
 		ModifiedAt: timestamppb.New(modifiedAt),
 	}
-	response, err := callAddFolder(requestContext, client, token, request)
+	response, err := callAddDirectory(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
 		if refreshErr != nil {
 			return "", refreshErr
 		}
-		response, err = callAddFolder(requestContext, client, token, request)
+		response, err = callAddDirectory(requestContext, client, token, request)
 	}
 	if err != nil {
-		switch connect.CodeOf(err) {
-		case connect.CodeAlreadyExists:
-			return "", errors.New("SyncNest Server 中已存在同名文件夹")
-		case connect.CodeUnauthenticated:
-			return "", errors.New("SyncNest Server 访问令牌无效或已过期")
-		case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
-			return "", errors.New("无法连接 SyncNest Server")
-		default:
-			return "", errors.New("SyncNest Server 添加文件夹失败")
-		}
+		return "", mapAddFolderError(err)
 	}
 	if response.GetEntry() == nil {
-		return "", errors.New("SyncNest Server 未返回已添加的文件夹")
+		return "", errors.New("SyncNest Server 未返回已添加的目录")
 	}
 	return response.GetEntry().GetId(), nil
 }
 
-func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, parentID, path string) (*UploadResult, error) {
+func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, path string) (*UploadResult, error) {
 	root, err := buildUploadNode(path)
 	if err != nil {
 		return nil, err
 	}
 	result := &UploadResult{}
-	if err := r.uploadNode(ctx, parentID, root, result); err != nil {
+	if err := r.uploadNode(ctx, folderID, "", root, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -218,21 +232,21 @@ func buildUploadNode(path string) (*uploadNode, error) {
 	return node, nil
 }
 
-func (r *serverFolderRegistrar) uploadNode(ctx context.Context, parentID string, node *uploadNode, result *UploadResult) error {
+func (r *serverFolderRegistrar) uploadNode(ctx context.Context, folderID, parentID string, node *uploadNode, result *UploadResult) error {
 	if node.directory {
-		folderID, err := r.addFolder(ctx, parentID, node.name, node.modifiedAt)
+		directoryID, err := r.addDirectory(ctx, folderID, parentID, node.name, node.modifiedAt)
 		if err != nil {
 			return fmt.Errorf("上传文件夹 %q: %w", node.name, err)
 		}
 		result.Folders++
 		for _, child := range node.children {
-			if err := r.uploadNode(ctx, folderID, child, result); err != nil {
+			if err := r.uploadNode(ctx, folderID, directoryID, child, result); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := r.uploadFile(ctx, parentID, node); err != nil {
+	if err := r.uploadFile(ctx, folderID, parentID, node); err != nil {
 		return fmt.Errorf("上传文件 %q: %w", node.name, err)
 	}
 	result.Files++
@@ -240,7 +254,7 @@ func (r *serverFolderRegistrar) uploadNode(ctx context.Context, parentID string,
 	return nil
 }
 
-func (r *serverFolderRegistrar) uploadFile(ctx context.Context, parentID string, node *uploadNode) error {
+func (r *serverFolderRegistrar) uploadFile(ctx context.Context, folderID, parentID string, node *uploadNode) error {
 	contentHash, mediaType, err := inspectUploadFile(node)
 	if err != nil {
 		return err
@@ -260,6 +274,7 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, parentID string,
 	}
 	if err := stream.Send(&drivev1.UploadFileRequest{
 		Payload: &drivev1.UploadFileRequest_Metadata{Metadata: &drivev1.UploadFileMetadata{
+			FolderId:    folderID,
 			ParentId:    parentID,
 			Name:        node.name,
 			Size:        uint64(node.size),
@@ -320,6 +335,25 @@ func callAddFolder(ctx context.Context, client drivev1.DesktopServiceClient, tok
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.AddFolder(requestContext, request)
+}
+
+func callAddDirectory(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.AddDirectoryRequest) (*drivev1.AddDirectoryResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.AddDirectory(requestContext, request)
+}
+
+func mapAddFolderError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeAlreadyExists:
+		return errors.New("SyncNest Server 中已存在同名文件夹")
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return errors.New("SyncNest Server 添加文件夹失败")
+	}
 }
 
 func callDeleteFolder(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.DeleteFolderRequest) (*drivev1.DeleteFolderResponse, error) {

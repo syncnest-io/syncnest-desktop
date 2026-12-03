@@ -21,7 +21,7 @@ type Folder struct {
 	Name     string `json:"name"`
 	Path     string `json:"path"`
 	AddedAt  string `json:"addedAt"`
-	RemoteID string `json:"-"`
+	RemoteFolderID string `json:"-"`
 }
 
 // DirectoryEntry describes one direct child of a registered folder.
@@ -202,8 +202,8 @@ func (s *FolderService) RemoveFolder(path string) error {
 	if err != nil {
 		return err
 	}
-	if s.remote != nil && folder.RemoteID != "" {
-		if err := s.remote.DeleteFolder(context.Background(), folder.RemoteID); err != nil {
+	if s.remote != nil && folder.RemoteFolderID != "" {
+		if err := s.remote.DeleteFolder(context.Background(), folder.RemoteFolderID); err != nil {
 			return err
 		}
 	}
@@ -365,11 +365,11 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 	if remote == nil {
 		return nil, errors.New("未配置 SyncNest Server")
 	}
-	if registeredFolder.RemoteID == "" {
+	if registeredFolder.RemoteFolderID == "" {
 		return nil, errors.New("该根目录缺少服务器目录标识，请移除后重新添加")
 	}
 
-	result, err := remote.UploadEntry(context.Background(), registeredFolder.RemoteID, resolvedPath)
+	result, err := remote.UploadEntry(context.Background(), registeredFolder.RemoteFolderID, resolvedPath)
 	if err != nil {
 		return nil, err
 	}
@@ -770,11 +770,11 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		AddedAt: time.Now().Format(time.RFC3339),
 	}
 	if s.remote != nil {
-		remoteID, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
+		remoteFolderID, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
 		if err != nil {
 			return nil, err
 		}
-		folder.RemoteID = remoteID
+		folder.RemoteFolderID = remoteFolderID
 	}
 	folderID, err := s.store.upsertFolder(folder)
 	if err != nil {

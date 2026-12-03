@@ -27,6 +27,9 @@ const (
 	DesktopServicePingProcedure = "/syncnest.desktop.v1.drive.DesktopService/Ping"
 	// DesktopServiceAddFolderProcedure is the procedure name of the DesktopService's AddFolder RPC.
 	DesktopServiceAddFolderProcedure = "/syncnest.desktop.v1.drive.DesktopService/AddFolder"
+	// DesktopServiceAddDirectoryProcedure is the procedure name of the DesktopService's AddDirectory
+	// RPC.
+	DesktopServiceAddDirectoryProcedure = "/syncnest.desktop.v1.drive.DesktopService/AddDirectory"
 	// DesktopServiceDeleteFolderProcedure is the procedure name of the DesktopService's DeleteFolder
 	// RPC.
 	DesktopServiceDeleteFolderProcedure = "/syncnest.desktop.v1.drive.DesktopService/DeleteFolder"
@@ -49,6 +52,13 @@ var (
 			Procedure:  DesktopServiceAddFolderProcedure,
 		}
 	})
+	desktopServiceAddDirectorySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_drive_service_proto.Services().ByName("DesktopService").Methods().ByName("AddDirectory"),
+			Procedure:  DesktopServiceAddDirectoryProcedure,
+		}
+	})
 	desktopServiceDeleteFolderSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -69,6 +79,7 @@ var (
 type DesktopServiceClient interface {
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	AddFolder(context.Context, *AddFolderRequest) (*AddFolderResponse, error)
+	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	UploadFile(context.Context) (DesktopServiceUploadFileClientStream, error)
 }
@@ -114,6 +125,7 @@ func (s DesktopServiceUploadFileClientStream) CloseAndReceive() (*UploadFileResp
 type DesktopServiceHandler interface {
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
 	AddFolder(context.Context, *AddFolderRequest) (*AddFolderResponse, error)
+	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	UploadFile(context.Context, DesktopServiceUploadFileServerStream) (*UploadFileResponse, error)
 }
@@ -125,6 +137,7 @@ func RegisterDesktopServiceHandler(server *connect.Server, svc DesktopServiceHan
 	server.Register(
 		connect.Method{Spec: desktopServicePingSpec(), Handler: adapter.ping},
 		connect.Method{Spec: desktopServiceAddFolderSpec(), Handler: adapter.addFolder},
+		connect.Method{Spec: desktopServiceAddDirectorySpec(), Handler: adapter.addDirectory},
 		connect.Method{Spec: desktopServiceDeleteFolderSpec(), Handler: adapter.deleteFolder},
 		connect.Method{Spec: desktopServiceUploadFileSpec(), Handler: adapter.uploadFile},
 	)
@@ -156,6 +169,10 @@ func (UnimplementedDesktopServiceHandler) AddFolder(context.Context, *AddFolderR
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.drive.DesktopService.AddFolder is not implemented")
 }
 
+func (UnimplementedDesktopServiceHandler) AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.drive.DesktopService.AddDirectory is not implemented")
+}
+
 func (UnimplementedDesktopServiceHandler) DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.drive.DesktopService.DeleteFolder is not implemented")
 }
@@ -179,6 +196,14 @@ func (c *desktopServiceClient) Ping(ctx context.Context, req *PingRequest) (*Pin
 func (c *desktopServiceClient) AddFolder(ctx context.Context, req *AddFolderRequest) (*AddFolderResponse, error) {
 	var res AddFolderResponse
 	if err := c.client.CallUnary(ctx, desktopServiceAddFolderSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) AddDirectory(ctx context.Context, req *AddDirectoryRequest) (*AddDirectoryResponse, error) {
+	var res AddDirectoryResponse
+	if err := c.client.CallUnary(ctx, desktopServiceAddDirectorySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -220,6 +245,18 @@ func (h desktopServiceHandler) addFolder(ctx context.Context, _ connect.Spec, st
 		return err
 	}
 	res, err := h.svc.AddFolder(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) addDirectory(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req AddDirectoryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AddDirectory(ctx, &req)
 	if err != nil {
 		return err
 	}
