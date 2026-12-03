@@ -14,6 +14,9 @@ do not present local-only behavior as completed cloud sync.
   the desktop window.
 - `internal/services/`: Go service APIs, SQLite persistence, filesystem
   operations, watching, and update logic.
+- `proto/`: project-owned protocol directory. `proto/syncnest/` is the
+  `syncnest-proto` Git submodule containing shared schemas. Change shared
+  schemas in that repository, then update the submodule commit.
 - `frontend/src/`: hand-written React/TypeScript UI.
 - `frontend/public/style.css`: application styling.
 - `frontend/bindings/`: generated Wails TypeScript bindings. Do not edit these
@@ -67,6 +70,9 @@ explicitly asks to delete that development data.
 ```bash
 wails3 task common:generate:bindings
 ```
+
+- Do not hand-edit `pkg/proto`. After updating the `proto/syncnest` submodule,
+  regenerate the Go and ConnectRPC bindings with `buf generate`.
 
 - `wails3 task common:update:build-assets` can overwrite generated platform
   assets. Run it only when `build/config.yml` product metadata or file

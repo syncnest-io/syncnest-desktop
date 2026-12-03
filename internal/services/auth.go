@@ -14,7 +14,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	syncnestv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/v1"
+	authv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/auth"
 	"github.com/zalando/go-keyring"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -81,7 +81,7 @@ func keyringAccount(serverURL string) string {
 	return fmt.Sprintf("refresh-token-%x", hash[:])
 }
 
-type desktopAuthClientFactory func(baseURL string) syncnestv1.DesktopAuthServiceClient
+type desktopAuthClientFactory func(baseURL string) authv1.DesktopAuthServiceClient
 
 // AuthService owns desktop authentication state and refresh-token persistence.
 type AuthService struct {
@@ -99,9 +99,9 @@ type AuthService struct {
 
 func NewAuthService() *AuthService {
 	httpClient := &http.Client{Timeout: serverRequestTimeout}
-	return newAuthService(systemRefreshTokenStore{}, func(baseURL string) syncnestv1.DesktopAuthServiceClient {
+	return newAuthService(systemRefreshTokenStore{}, func(baseURL string) authv1.DesktopAuthServiceClient {
 		transport := connecthttp.NewTransport(httpClient, baseURL)
-		return syncnestv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
+		return authv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
 	})
 }
 
@@ -122,7 +122,7 @@ func (s *AuthService) Login(serverURL, username, password string) (*AuthSession,
 
 	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
 	defer cancel()
-	response, err := s.newClient(normalizedURL).Login(ctx, &syncnestv1.DesktopAuthServiceLoginRequest{
+	response, err := s.newClient(normalizedURL).Login(ctx, &authv1.DesktopAuthServiceLoginRequest{
 		Username: username,
 		Password: password,
 	})
@@ -170,7 +170,7 @@ func (s *AuthService) RestoreSession(serverURL string) (*AuthSession, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
 	defer cancel()
 	client := s.newClient(normalizedURL)
-	response, err := client.RefreshToken(ctx, &syncnestv1.DesktopAuthServiceRefreshTokenRequest{RefreshToken: refreshToken})
+	response, err := client.RefreshToken(ctx, &authv1.DesktopAuthServiceRefreshTokenRequest{RefreshToken: refreshToken})
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeUnauthenticated {
 			_ = s.tokens.Delete(normalizedURL)
@@ -218,7 +218,7 @@ func (s *AuthService) Logout() error {
 	if refreshToken != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
 		defer cancel()
-		_, _ = s.newClient(serverURL).Logout(ctx, &syncnestv1.DesktopAuthServiceLogoutRequest{RefreshToken: refreshToken})
+		_, _ = s.newClient(serverURL).Logout(ctx, &authv1.DesktopAuthServiceLogoutRequest{RefreshToken: refreshToken})
 	}
 	return nil
 }
@@ -271,7 +271,7 @@ func (s *AuthService) ForceRefresh(ctx context.Context) (string, error) {
 func (s *AuthService) refreshLocked(ctx context.Context) error {
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	response, err := s.newClient(s.serverURL).RefreshToken(requestContext, &syncnestv1.DesktopAuthServiceRefreshTokenRequest{
+	response, err := s.newClient(s.serverURL).RefreshToken(requestContext, &authv1.DesktopAuthServiceRefreshTokenRequest{
 		RefreshToken: s.refreshToken,
 	})
 	if err != nil {
@@ -324,7 +324,7 @@ type tokenState struct {
 	refreshTokenExpiresAt time.Time
 }
 
-func tokenStateFromLogin(response *syncnestv1.DesktopAuthServiceLoginResponse) (tokenState, error) {
+func tokenStateFromLogin(response *authv1.DesktopAuthServiceLoginResponse) (tokenState, error) {
 	if response == nil {
 		return tokenState{}, errors.New("服务器未返回登录信息")
 	}
@@ -336,7 +336,7 @@ func tokenStateFromLogin(response *syncnestv1.DesktopAuthServiceLoginResponse) (
 	)
 }
 
-func tokenStateFromRefresh(response *syncnestv1.DesktopAuthServiceRefreshTokenResponse) (tokenState, error) {
+func tokenStateFromRefresh(response *authv1.DesktopAuthServiceRefreshTokenResponse) (tokenState, error) {
 	if response == nil {
 		return tokenState{}, errors.New("服务器未返回刷新后的登录信息")
 	}
@@ -366,10 +366,10 @@ func validatedTokenState(accessToken, refreshToken string, accessExpiresAt, refr
 	}, nil
 }
 
-func currentDesktopUser(ctx context.Context, client syncnestv1.DesktopAuthServiceClient, accessToken string) (*AuthUser, error) {
+func currentDesktopUser(ctx context.Context, client authv1.DesktopAuthServiceClient, accessToken string) (*AuthUser, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+accessToken)
-	response, err := client.GetCurrentUser(requestContext, &syncnestv1.DesktopAuthServiceGetCurrentUserRequest{})
+	response, err := client.GetCurrentUser(requestContext, &authv1.DesktopAuthServiceGetCurrentUserRequest{})
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +380,7 @@ func currentDesktopUser(ctx context.Context, client syncnestv1.DesktopAuthServic
 	return user, nil
 }
 
-func authUserFromProto(user *syncnestv1.DesktopUser) *AuthUser {
+func authUserFromProto(user *authv1.DesktopUser) *AuthUser {
 	if user == nil || user.GetUsername() == "" {
 		return nil
 	}

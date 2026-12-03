@@ -16,7 +16,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	syncnestv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/v1"
+	drivev1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/drive"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -45,7 +45,7 @@ type serverCredentials interface {
 	ForceRefresh(ctx context.Context) (string, error)
 }
 
-type desktopServiceClientFactory func(baseURL string) syncnestv1.DesktopServiceClient
+type desktopServiceClientFactory func(baseURL string) drivev1.DesktopServiceClient
 
 type serverFolderRegistrar struct {
 	credentials serverCredentials
@@ -56,17 +56,17 @@ func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serve
 	// RPC contexts bound each request. A client-wide timeout would terminate
 	// large streaming uploads after the short unary request deadline.
 	httpClient := &http.Client{}
-	return newServerFolderRegistrarWithClient(credentials, func(baseURL string) syncnestv1.DesktopServiceClient {
+	return newServerFolderRegistrarWithClient(credentials, func(baseURL string) drivev1.DesktopServiceClient {
 		transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
-		return syncnestv1.NewDesktopServiceClient(connect.NewClient(transport))
+		return drivev1.NewDesktopServiceClient(connect.NewClient(transport))
 	})
 }
 
 // newServerFolderRegistrar keeps in-process transport tests independent from HTTP.
 func newServerFolderRegistrar(transport connect.Transport, accessToken func() string) *serverFolderRegistrar {
 	credentials := &staticServerCredentials{accessToken: accessToken}
-	return newServerFolderRegistrarWithClient(credentials, func(string) syncnestv1.DesktopServiceClient {
-		return syncnestv1.NewDesktopServiceClient(connect.NewClient(transport))
+	return newServerFolderRegistrarWithClient(credentials, func(string) drivev1.DesktopServiceClient {
+		return drivev1.NewDesktopServiceClient(connect.NewClient(transport))
 	})
 }
 
@@ -107,7 +107,7 @@ func (r *serverFolderRegistrar) addFolder(ctx context.Context, parentID, name st
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &syncnestv1.AddFolderRequest{
+	request := &drivev1.AddFolderRequest{
 		ParentId:   parentID,
 		Name:       name,
 		ModifiedAt: timestamppb.New(modifiedAt),
@@ -227,8 +227,8 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, parentID string,
 	if err != nil {
 		return mapUploadError(err)
 	}
-	if err := stream.Send(&syncnestv1.UploadFileRequest{
-		Payload: &syncnestv1.UploadFileRequest_Metadata{Metadata: &syncnestv1.UploadFileMetadata{
+	if err := stream.Send(&drivev1.UploadFileRequest{
+		Payload: &drivev1.UploadFileRequest_Metadata{Metadata: &drivev1.UploadFileMetadata{
 			ParentId:    parentID,
 			Name:        node.name,
 			Size:        uint64(node.size),
@@ -250,8 +250,8 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, parentID string,
 		read, readErr := file.Read(buffer)
 		if read > 0 {
 			chunk := append([]byte(nil), buffer[:read]...)
-			if err := stream.Send(&syncnestv1.UploadFileRequest{
-				Payload: &syncnestv1.UploadFileRequest_Chunk{Chunk: chunk},
+			if err := stream.Send(&drivev1.UploadFileRequest{
+				Payload: &drivev1.UploadFileRequest_Chunk{Chunk: chunk},
 			}); err != nil {
 				return mapUploadError(err)
 			}
@@ -273,7 +273,7 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, parentID string,
 	return nil
 }
 
-func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (syncnestv1.DesktopServiceClient, string, error) {
+func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (drivev1.DesktopServiceClient, string, error) {
 	serverURL := r.credentials.ServerURL()
 	if serverURL == "" {
 		return nil, "", errNotAuthenticated
@@ -285,7 +285,7 @@ func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (syncne
 	return r.newClient(serverURL), token, nil
 }
 
-func callAddFolder(ctx context.Context, client syncnestv1.DesktopServiceClient, token string, request *syncnestv1.AddFolderRequest) (*syncnestv1.AddFolderResponse, error) {
+func callAddFolder(ctx context.Context, client drivev1.DesktopServiceClient, token string, request *drivev1.AddFolderRequest) (*drivev1.AddFolderResponse, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.AddFolder(requestContext, request)

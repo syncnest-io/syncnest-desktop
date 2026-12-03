@@ -17,11 +17,17 @@ SyncNest 是一个基于 Wails v3、Go 和 React 的桌面文件夹同步客户�
 需要 Go 1.26+、Node.js 20+ 和 Wails v3 CLI。
 
 ```bash
+git submodule update --init --recursive
 cd frontend
 npm install
 cd ..
 wails3 dev
 ```
+
+`proto/` 属于当前项目，公共 Protobuf 定义来自 `proto/syncnest/` 下的
+`syncnest-proto` submodule；桌面端协议位于
+`proto/syncnest/desktop/v1/<module>/`。更新 submodule 后运行 `buf generate`
+重新生成 `pkg/proto/` 中的 Go/ConnectRPC 代码。
 
 ## 验证
 

@@ -1,4 +1,5 @@
 version: v2
+clean: true
 plugins:
   - local: protoc-gen-go
     out: pkg/proto
@@ -9,4 +10,18 @@ plugins:
     opt:
       - paths=source_relative
       - package_suffix
+managed:
+  enabled: true
+  override:
+    - file_option: go_package
+      path: desktop/v1/auth
+      value: github.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/auth;authv1
+    - file_option: go_package
+      path: desktop/v1/drive
+      value: github.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/drive;drivev1
+inputs:
+  - proto_file: proto/syncnest/desktop/v1/auth/service.proto
+  - proto_file: proto/syncnest/desktop/v1/drive/directory.proto
+  - proto_file: proto/syncnest/desktop/v1/drive/model.proto
+  - proto_file: proto/syncnest/desktop/v1/drive/service.proto
 
