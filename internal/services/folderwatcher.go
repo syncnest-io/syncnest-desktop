@@ -13,8 +13,9 @@ import (
 const indexDebounceDelay = 250 * time.Millisecond
 
 type watchedRoot struct {
-	folderID int64
-	path     string
+	folderID       int64
+	registeredPath string
+	path           string
 }
 
 type folderWatcher struct {
@@ -57,7 +58,7 @@ func newFolderWatcher(service *FolderService) (*folderWatcher, error) {
 		if err != nil {
 			continue
 		}
-		_ = result.addRoot(folderID, resolvedPath)
+		_ = result.addRoot(folderID, folder.Path, resolvedPath)
 	}
 
 	result.wait.Add(1)
@@ -65,7 +66,7 @@ func newFolderWatcher(service *FolderService) (*folderWatcher, error) {
 	return result, nil
 }
 
-func (w *folderWatcher) addRoot(folderID int64, rootPath string) error {
+func (w *folderWatcher) addRoot(folderID int64, registeredPath, rootPath string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
@@ -74,7 +75,11 @@ func (w *folderWatcher) addRoot(folderID int64, rootPath string) error {
 	if err := w.addDirectoryTree(rootPath); err != nil {
 		return fmt.Errorf("监听文件夹: %w", err)
 	}
-	w.roots[folderID] = watchedRoot{folderID: folderID, path: rootPath}
+	w.roots[folderID] = watchedRoot{
+		folderID:       folderID,
+		registeredPath: registeredPath,
+		path:           rootPath,
+	}
 	return nil
 }
 
@@ -189,15 +194,21 @@ func (w *folderWatcher) rescan(root watchedRoot, generation uint64) {
 	w.mu.Unlock()
 
 	w.service.mu.Lock()
-	defer w.service.mu.Unlock()
 	if w.isClosed() {
+		w.service.mu.Unlock()
 		return
 	}
-	if info, err := os.Stat(root.path); err == nil && info.IsDir() {
+	info, statErr := os.Stat(root.path)
+	if statErr == nil && info.IsDir() {
 		_ = w.service.store.replaceFolderIndex(root.folderID, root.path)
-		return
+	} else {
+		_ = w.service.store.markFolderEntriesDeleted(root.folderID)
 	}
-	_ = w.service.store.markFolderEntriesDeleted(root.folderID)
+	w.service.mu.Unlock()
+
+	if w.service.folderChanged != nil {
+		w.service.folderChanged(root.registeredPath)
+	}
 }
 
 func (w *folderWatcher) isClosed() bool {

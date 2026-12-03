@@ -1568,6 +1568,10 @@ func TestFolderWatcherTracksFileChanges(t *testing.T) {
 	}
 
 	service := newTestFolderService(t, tempDir)
+	changes := make(chan string, 4)
+	service.folderChanged = func(rootPath string) {
+		changes <- rootPath
+	}
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
@@ -1590,6 +1594,14 @@ func TestFolderWatcherTracksFileChanges(t *testing.T) {
 		).Scan(&count)
 		return err == nil && count == 1
 	})
+	select {
+	case changedRoot := <-changes:
+		if changedRoot != rootPath {
+			t.Fatalf("changed root = %q, want %q", changedRoot, rootPath)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for folder change notification")
+	}
 
 	if _, err := service.store.db.Exec(
 		`UPDATE file_entries SET sync_status = 'synced' WHERE relative_path = 'watched.txt'`,

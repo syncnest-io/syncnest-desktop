@@ -82,10 +82,14 @@ type FolderService struct {
 	watcher         *folderWatcher
 	remote          folderRegistrar
 	openFileManager func(string, bool) error
+	folderChanged   func(string)
 	mu              sync.Mutex
 }
 
-const dataDirectoryEnv = "SYNCNEST_DATA_DIR"
+const (
+	dataDirectoryEnv           = "SYNCNEST_DATA_DIR"
+	folderContentsChangedEvent = "syncnest:folder-contents-changed"
+)
 
 func NewFolderService(app *application.App, credentials serverCredentials) (*FolderService, error) {
 	dataDir, err := appDataDirectory()
@@ -133,6 +137,9 @@ func newFolderService(app *application.App, databasePath, legacyConfigPath strin
 	service := &FolderService{app: app, store: store}
 	if app != nil {
 		service.openFileManager = app.Env.OpenFileManager
+		service.folderChanged = func(rootPath string) {
+			app.Event.Emit(folderContentsChangedEvent, map[string]string{"rootPath": rootPath})
+		}
 		watcher, err := newFolderWatcher(service)
 		if err != nil {
 			store.db.Close()
@@ -1008,7 +1015,7 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 			return nil, err
 		}
 		if s.watcher != nil {
-			_ = s.watcher.addRoot(folderID, resolvedPath)
+			_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
 		}
 		return &folder, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -1038,7 +1045,7 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		return nil, err
 	}
 	if s.watcher != nil {
-		_ = s.watcher.addRoot(folderID, resolvedPath)
+		_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
 	}
 	return &folder, nil
 }

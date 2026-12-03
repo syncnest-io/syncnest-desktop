@@ -47,6 +47,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
+import { Events } from '@wailsio/runtime'
 import { AuthService, FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
 import type {
   AuthSession,
@@ -91,6 +92,7 @@ const preferences = {
 } as const
 
 const defaultServerURL = 'http://127.0.0.1:8081'
+const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
 
 function storedBoolean(key: string, fallback: boolean) {
   const value = window.localStorage.getItem(key)
@@ -305,6 +307,7 @@ function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) 
 function App() {
   const detailsRequest = useRef(0)
   const selectionAnchorPath = useRef('')
+  const loadedDirectory = useRef('')
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
   const [appView, setAppView] = useState<AppView>('browser')
@@ -425,6 +428,16 @@ function App() {
   useEffect(() => () => marqueeCleanupRef.current?.(), [])
 
   useEffect(() => {
+    if (!selectedRoot) return
+    return Events.On(folderContentsChangedEvent, (event) => {
+      const change = event.data as { rootPath?: unknown } | null
+      if (change?.rootPath === selectedRoot) {
+        setReloadKey((key) => key + 1)
+      }
+    })
+  }, [selectedRoot])
+
+  useEffect(() => {
     if (!folderPendingRemoval && !folderPendingRename) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
@@ -482,6 +495,7 @@ function App() {
 
   useEffect(() => {
     if (!selectedRoot || !currentPath) {
+      loadedDirectory.current = ''
       setEntries([])
       setSelectedEntryPaths([])
       selectionAnchorPath.current = ''
@@ -489,13 +503,24 @@ function App() {
     }
 
     let cancelled = false
-    setBrowserLoading(true)
+    const directoryKey = `${selectedRoot}\0${currentPath}`
+    const directoryChanged = loadedDirectory.current !== directoryKey
+    loadedDirectory.current = directoryKey
+    if (directoryChanged) {
+      setBrowserLoading(true)
+      setSelectedEntryPaths([])
+      selectionAnchorPath.current = ''
+    }
     setBrowserError('')
-    setSelectedEntryPaths([])
-    selectionAnchorPath.current = ''
     void FolderService.ListDirectory(selectedRoot, currentPath)
       .then((listing) => {
-        if (!cancelled) setEntries(listing?.entries ?? [])
+        if (!cancelled) {
+          const nextEntries = listing?.entries ?? []
+          const nextPaths = new Set(nextEntries.map((entry) => entry.path))
+          setEntries(nextEntries)
+          setSelectedEntryPaths((paths) => paths.filter((path) => nextPaths.has(path)))
+          if (!nextPaths.has(selectionAnchorPath.current)) selectionAnchorPath.current = ''
+        }
       })
       .catch((reason) => {
         if (!cancelled) {
