@@ -94,8 +94,10 @@ export interface ServerStatus {
 
 export interface UpdateStatus {
     "currentVersion": string;
+    "latestVersion": string;
     "state": string;
     "automatic": boolean;
+    "updateAvailable": boolean;
 }
 
 /**

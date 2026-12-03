@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -21,9 +22,11 @@ const (
 var Version = "0.1.0"
 
 type UpdateStatus struct {
-	CurrentVersion string `json:"currentVersion"`
-	State          string `json:"state"`
-	Automatic      bool   `json:"automatic"`
+	CurrentVersion  string `json:"currentVersion"`
+	LatestVersion   string `json:"latestVersion"`
+	State           string `json:"state"`
+	Automatic       bool   `json:"automatic"`
+	UpdateAvailable bool   `json:"updateAvailable"`
 }
 
 type UpdateService struct {
@@ -67,10 +70,35 @@ func (s *UpdateService) GetStatus() UpdateStatus {
 	}
 }
 
-// CheckForUpdates opens Wails' built-in updater window. The framework owns
-// download progress, checksum verification, binary replacement, and restart.
-func (s *UpdateService) CheckForUpdates() error {
-	return s.app.Updater.CheckAndInstall(context.Background())
+// CheckForUpdates checks the configured providers without opening the updater
+// window. The caller can present the result in its existing UI.
+func (s *UpdateService) CheckForUpdates() (UpdateStatus, error) {
+	release, err := s.app.Updater.Check(context.Background())
+	status := s.GetStatus()
+	if err != nil {
+		return status, fmt.Errorf("检查更新失败: %w", err)
+	}
+	if release != nil {
+		status.LatestVersion = release.Version
+		status.UpdateAvailable = true
+	}
+	return status, nil
+}
+
+// InstallUpdate downloads, verifies, and stages the release found by the most
+// recent check. RestartToUpdate completes the replacement afterward.
+func (s *UpdateService) InstallUpdate() error {
+	if err := s.app.Updater.DownloadAndInstall(context.Background()); err != nil {
+		return fmt.Errorf("安装更新失败: %w", err)
+	}
+	return nil
+}
+
+func (s *UpdateService) RestartToUpdate() error {
+	if err := s.app.Updater.Restart(context.Background()); err != nil {
+		return fmt.Errorf("重启更新失败: %w", err)
+	}
+	return nil
 }
 
 // checksumRequiredProvider prevents a release from silently downgrading to

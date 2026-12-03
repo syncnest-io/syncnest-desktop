@@ -10,13 +10,25 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
- * CheckForUpdates opens Wails' built-in updater window. The framework owns
- * download progress, checksum verification, binary replacement, and restart.
+ * CheckForUpdates checks the configured providers without opening the updater
+ * window. The caller can present the result in its existing UI.
  */
-export function CheckForUpdates(): $CancellablePromise<void> {
+export function CheckForUpdates(): $CancellablePromise<$models.UpdateStatus> {
     return $Call.ByID(1016837009);
 }
 
 export function GetStatus(): $CancellablePromise<$models.UpdateStatus> {
     return $Call.ByID(1201468216);
+}
+
+/**
+ * InstallUpdate downloads, verifies, and stages the release found by the most
+ * recent check. RestartToUpdate completes the replacement afterward.
+ */
+export function InstallUpdate(): $CancellablePromise<void> {
+    return $Call.ByID(1822910104);
+}
+
+export function RestartToUpdate(): $CancellablePromise<void> {
+    return $Call.ByID(431205117);
 }

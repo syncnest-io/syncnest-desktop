@@ -20,7 +20,9 @@ import {
   CloudDownload,
   CloudUpload,
   Copy,
+  Download,
   Eye,
+  ExternalLink,
   File,
   FileArchive,
   FileCode2,
@@ -29,6 +31,7 @@ import {
   Folder,
   FolderOpen,
   Grid2X2,
+  Github,
   Info,
   List,
   ListChecks,
@@ -48,7 +51,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { Events } from '@wailsio/runtime'
+import { Browser, Events } from '@wailsio/runtime'
 import { AuthService, FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
 import type {
   AuthSession,
@@ -62,6 +65,7 @@ import type {
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
 type ServerConnectionState = 'checking' | 'online' | 'offline'
+type UpdateNotice = { tone: 'success' | 'available' | 'error'; message: string }
 type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
@@ -95,6 +99,8 @@ const preferences = {
 } as const
 
 const defaultServerURL = 'http://127.0.0.1:8081'
+const projectURL = 'https://github.com/syncnest-io/syncnest-desktop'
+const releasesURL = `${projectURL}/releases`
 const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
@@ -359,7 +365,9 @@ function App() {
   const [reloadKey, setReloadKey] = useState(0)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const [updateError, setUpdateError] = useState('')
+  const [installingUpdate, setInstallingUpdate] = useState(false)
+  const [updateReady, setUpdateReady] = useState(false)
+  const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null)
   const [entryContextMenu, setEntryContextMenu] = useState<EntryContextMenu | null>(null)
   const [browserContextMenu, setBrowserContextMenu] = useState<BrowserContextMenu | null>(null)
   const [detailsTarget, setDetailsTarget] = useState<DirectoryEntry | null>(null)
@@ -635,14 +643,60 @@ function App() {
 
   const checkForUpdates = async () => {
     setCheckingUpdate(true)
-    setUpdateError('')
+    setUpdateNotice(null)
     try {
-      await UpdateService.CheckForUpdates()
-      setUpdateStatus(await UpdateService.GetStatus())
+      const status = await UpdateService.CheckForUpdates()
+      setUpdateStatus(status)
+      setUpdateNotice(status.updateAvailable
+        ? { tone: 'available', message: `发现新版本 v${status.latestVersion}` }
+        : { tone: 'success', message: `当前已是最新版本 v${status.currentVersion}` })
     } catch (reason) {
-      setUpdateError(reason instanceof Error ? reason.message : '检查更新失败')
+      setUpdateNotice({
+        tone: 'error',
+        message: reason instanceof Error ? reason.message : '检查更新失败',
+      })
     } finally {
       setCheckingUpdate(false)
+    }
+  }
+
+  const installUpdate = async () => {
+    setInstallingUpdate(true)
+    setUpdateNotice({ tone: 'available', message: '正在下载并验证新版本…' })
+    try {
+      await UpdateService.InstallUpdate()
+      setUpdateReady(true)
+      setUpdateNotice({ tone: 'success', message: '新版本已准备好，重启应用即可完成更新' })
+    } catch (reason) {
+      setUpdateNotice({
+        tone: 'error',
+        message: reason instanceof Error ? reason.message : '安装更新失败',
+      })
+    } finally {
+      setInstallingUpdate(false)
+    }
+  }
+
+  const restartToUpdate = async () => {
+    setInstallingUpdate(true)
+    try {
+      await UpdateService.RestartToUpdate()
+    } catch (reason) {
+      setInstallingUpdate(false)
+      setUpdateNotice({
+        tone: 'error',
+        message: reason instanceof Error ? reason.message : '重启更新失败',
+      })
+    }
+  }
+
+  const runUpdateAction = () => {
+    if (updateReady) {
+      void restartToUpdate()
+    } else if (updateStatus?.updateAvailable) {
+      void installUpdate()
+    } else {
+      void checkForUpdates()
     }
   }
 
@@ -1509,27 +1563,58 @@ function App() {
                   </div>
 
                   <div className="update-panel">
-                    <div className="update-app-mark"><Cloud size={22} strokeWidth={2.3} /></div>
-                    <div className="update-details">
-                      <div className="update-title-line">
+                    <div className="update-panel-main">
+                      <div className="update-app-mark"><Cloud size={22} strokeWidth={2.3} /></div>
+                      <div className="update-details">
                         <strong>SyncNest</strong>
-                        <span className="version-badge">
-                          {updateStatus ? `v${updateStatus.currentVersion}` : '读取中'}
-                        </span>
+                        <span>版本 {updateStatus ? `v${updateStatus.currentVersion}` : '读取中'}</span>
                       </div>
-                      <span>
-                        {updateError || (updateStatus?.automatic ? '已开启自动检查更新' : '当前版本')}
-                      </span>
+                      <button
+                        className="update-primary-action"
+                        type="button"
+                        onClick={runUpdateAction}
+                        disabled={checkingUpdate || installingUpdate}
+                      >
+                        {checkingUpdate || installingUpdate
+                          ? <RefreshCw className="spin" size={16} />
+                          : updateStatus?.updateAvailable && !updateReady
+                            ? <Download size={16} />
+                            : <RefreshCw size={16} />}
+                        {checkingUpdate
+                          ? '正在检查'
+                          : installingUpdate
+                            ? updateReady ? '正在重启' : '正在更新'
+                            : updateReady
+                              ? '重启应用'
+                              : updateStatus?.updateAvailable
+                                ? `更新到 v${updateStatus.latestVersion}`
+                                : '检查更新'}
+                      </button>
                     </div>
-                    <button
-                      className="secondary-button update-action"
-                      type="button"
-                      onClick={() => void checkForUpdates()}
-                      disabled={checkingUpdate}
-                    >
-                      <RefreshCw className={checkingUpdate ? 'spin' : ''} size={15} />
-                      {checkingUpdate ? '正在检查' : '检查并更新'}
-                    </button>
+                    {updateNotice && (
+                      <div
+                        className={`update-notice ${updateNotice.tone}`}
+                        role={updateNotice.tone === 'error' ? 'alert' : 'status'}
+                        aria-live="polite"
+                      >
+                        {updateNotice.tone === 'error'
+                          ? <CircleAlert size={14} />
+                          : updateNotice.tone === 'available'
+                            ? <CloudDownload size={14} />
+                            : <CheckCircle2 size={14} />}
+                        <span>{updateNotice.message}</span>
+                      </div>
+                    )}
+                    <div className="update-links">
+                      <button type="button" onClick={() => void Browser.OpenURL(projectURL)}>
+                        <Github size={15} />
+                        GitHub
+                      </button>
+                      <button type="button" onClick={() => void Browser.OpenURL(releasesURL)}>
+                        <ExternalLink size={15} />
+                        更新日志
+                      </button>
+                    </div>
                   </div>
                 </section>
               </div>
