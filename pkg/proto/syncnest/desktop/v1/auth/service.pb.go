@@ -526,8 +526,8 @@ const file_desktop_v1_auth_service_proto_rawDesc = "" +
 	"\x05Login\x128.syncnest.desktop.v1.auth.DesktopAuthServiceLoginRequest\x1a9.syncnest.desktop.v1.auth.DesktopAuthServiceLoginResponse\x12\x91\x01\n" +
 	"\fRefreshToken\x12?.syncnest.desktop.v1.auth.DesktopAuthServiceRefreshTokenRequest\x1a@.syncnest.desktop.v1.auth.DesktopAuthServiceRefreshTokenResponse\x12\x97\x01\n" +
 	"\x0eGetCurrentUser\x12A.syncnest.desktop.v1.auth.DesktopAuthServiceGetCurrentUserRequest\x1aB.syncnest.desktop.v1.auth.DesktopAuthServiceGetCurrentUserResponse\x12\x7f\n" +
-	"\x06Logout\x129.syncnest.desktop.v1.auth.DesktopAuthServiceLogoutRequest\x1a:.syncnest.desktop.v1.auth.DesktopAuthServiceLogoutResponseB\xfa\x01\n" +
-	"\x1ccom.syncnest.desktop.v1.authB\fServiceProtoP\x01ZHgithub.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/auth;authv1\xa2\x02\x04SDVA\xaa\x02\x18Syncnest.Desktop.V1.Auth\xca\x02\x18Syncnest\\Desktop\\V1\\Auth\xe2\x02$Syncnest\\Desktop\\V1\\Auth\\GPBMetadata\xea\x02\x1bSyncnest::Desktop::V1::Authb\x06proto3"
+	"\x06Logout\x129.syncnest.desktop.v1.auth.DesktopAuthServiceLogoutRequest\x1a:.syncnest.desktop.v1.auth.DesktopAuthServiceLogoutResponseB\x83\x02\n" +
+	"\x1ccom.syncnest.desktop.v1.authB\fServiceProtoP\x01ZQgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/auth;authv1\xa2\x02\x04SDVA\xaa\x02\x18Syncnest.Desktop.V1.Auth\xca\x02\x18Syncnest\\Desktop\\V1\\Auth\xe2\x02$Syncnest\\Desktop\\V1\\Auth\\GPBMetadata\xea\x02\x1bSyncnest::Desktop::V1::Authb\x06proto3"
 
 var (
 	file_desktop_v1_auth_service_proto_rawDescOnce sync.Once

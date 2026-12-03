@@ -588,8 +588,8 @@ const file_desktop_v1_drive_service_proto_rawDesc = "" +
 	"\x04Ping\x12&.syncnest.desktop.v1.drive.PingRequest\x1a'.syncnest.desktop.v1.drive.PingResponse\x12f\n" +
 	"\tAddFolder\x12+.syncnest.desktop.v1.drive.AddFolderRequest\x1a,.syncnest.desktop.v1.drive.AddFolderResponse\x12k\n" +
 	"\n" +
-	"UploadFile\x12,.syncnest.desktop.v1.drive.UploadFileRequest\x1a-.syncnest.desktop.v1.drive.UploadFileResponse(\x01B\x81\x02\n" +
-	"\x1dcom.syncnest.desktop.v1.driveB\fServiceProtoP\x01ZJgithub.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/drive;drivev1\xa2\x02\x04SDVD\xaa\x02\x19Syncnest.Desktop.V1.Drive\xca\x02\x19Syncnest\\Desktop\\V1\\Drive\xe2\x02%Syncnest\\Desktop\\V1\\Drive\\GPBMetadata\xea\x02\x1cSyncnest::Desktop::V1::Driveb\x06proto3"
+	"UploadFile\x12,.syncnest.desktop.v1.drive.UploadFileRequest\x1a-.syncnest.desktop.v1.drive.UploadFileResponse(\x01B\x8a\x02\n" +
+	"\x1dcom.syncnest.desktop.v1.driveB\fServiceProtoP\x01ZSgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive;drivev1\xa2\x02\x04SDVD\xaa\x02\x19Syncnest.Desktop.V1.Drive\xca\x02\x19Syncnest\\Desktop\\V1\\Drive\xe2\x02%Syncnest\\Desktop\\V1\\Drive\\GPBMetadata\xea\x02\x1cSyncnest::Desktop::V1::Driveb\x06proto3"
 
 var (
 	file_desktop_v1_drive_service_proto_rawDescOnce sync.Once

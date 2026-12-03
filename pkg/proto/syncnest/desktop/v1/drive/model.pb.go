@@ -93,9 +93,9 @@ const file_desktop_v1_drive_model_proto_rawDesc = "" +
 	"\x06Folder\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
-	"\tparent_id\x18\x03 \x01(\tR\bparentIdB\xff\x01\n" +
+	"\tparent_id\x18\x03 \x01(\tR\bparentIdB\x88\x02\n" +
 	"\x1dcom.syncnest.desktop.v1.driveB\n" +
-	"ModelProtoP\x01ZJgithub.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/drive;drivev1\xa2\x02\x04SDVD\xaa\x02\x19Syncnest.Desktop.V1.Drive\xca\x02\x19Syncnest\\Desktop\\V1\\Drive\xe2\x02%Syncnest\\Desktop\\V1\\Drive\\GPBMetadata\xea\x02\x1cSyncnest::Desktop::V1::Driveb\x06proto3"
+	"ModelProtoP\x01ZSgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive;drivev1\xa2\x02\x04SDVD\xaa\x02\x19Syncnest.Desktop.V1.Drive\xca\x02\x19Syncnest\\Desktop\\V1\\Drive\xe2\x02%Syncnest\\Desktop\\V1\\Drive\\GPBMetadata\xea\x02\x1cSyncnest::Desktop::V1::Driveb\x06proto3"
 
 var (
 	file_desktop_v1_drive_model_proto_rawDescOnce sync.Once

@@ -16,7 +16,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	drivev1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/drive"
+	drivev1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

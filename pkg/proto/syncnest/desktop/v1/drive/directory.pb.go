@@ -164,8 +164,8 @@ const file_desktop_v1_drive_directory_proto_rawDesc = "" +
 	"totalCount\x12&\n" +
 	"\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken2\x80\x01\n" +
 	"\x10DirectoryService\x12l\n" +
-	"\vListFolders\x12-.syncnest.desktop.v1.drive.ListFoldersRequest\x1a..syncnest.desktop.v1.drive.ListFoldersResponseB\x83\x02\n" +
-	"\x1dcom.syncnest.desktop.v1.driveB\x0eDirectoryProtoP\x01ZJgithub.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/drive;drivev1\xa2\x02\x04SDVD\xaa\x02\x19Syncnest.Desktop.V1.Drive\xca\x02\x19Syncnest\\Desktop\\V1\\Drive\xe2\x02%Syncnest\\Desktop\\V1\\Drive\\GPBMetadata\xea\x02\x1cSyncnest::Desktop::V1::Driveb\x06proto3"
+	"\vListFolders\x12-.syncnest.desktop.v1.drive.ListFoldersRequest\x1a..syncnest.desktop.v1.drive.ListFoldersResponseB\x8c\x02\n" +
+	"\x1dcom.syncnest.desktop.v1.driveB\x0eDirectoryProtoP\x01ZSgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/drive;drivev1\xa2\x02\x04SDVD\xaa\x02\x19Syncnest.Desktop.V1.Drive\xca\x02\x19Syncnest\\Desktop\\V1\\Drive\xe2\x02%Syncnest\\Desktop\\V1\\Drive\\GPBMetadata\xea\x02\x1cSyncnest::Desktop::V1::Driveb\x06proto3"
 
 var (
 	file_desktop_v1_drive_directory_proto_rawDescOnce sync.Once

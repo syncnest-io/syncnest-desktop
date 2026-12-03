@@ -7,7 +7,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectinprocess"
-	authv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/desktop/v1/auth"
+	authv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1/auth"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
