@@ -219,12 +219,20 @@ type UploadFileMetadata struct {
 	Size     uint64 `protobuf:"varint,3,opt,name=size,proto3" json:"size,omitempty"`
 	// content_hash is the lowercase hexadecimal SHA-256 digest used by the
 	// desktop file index.
-	ContentHash   string                 `protobuf:"bytes,4,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
-	MediaType     string                 `protobuf:"bytes,5,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
-	ModifiedAt    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
-	FolderId      string                 `protobuf:"bytes,7,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ContentHash string                 `protobuf:"bytes,4,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	MediaType   string                 `protobuf:"bytes,5,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	ModifiedAt  *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	FolderId    string                 `protobuf:"bytes,7,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
+	// Zero creates a new entry. A non-zero value updates the existing entry
+	// only when its current revision still matches this value.
+	ExpectedRevision uint64 `protobuf:"varint,8,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	// Required with expected_revision so delete-and-recreate cannot be mistaken
+	// for an update of the original entry.
+	ExpectedEntryId string `protobuf:"bytes,9,opt,name=expected_entry_id,json=expectedEntryId,proto3" json:"expected_entry_id,omitempty"`
+	// SHA-256 recorded at the same synchronization baseline.
+	ExpectedContentHash string `protobuf:"bytes,10,opt,name=expected_content_hash,json=expectedContentHash,proto3" json:"expected_content_hash,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *UploadFileMetadata) Reset() {
@@ -306,6 +314,27 @@ func (x *UploadFileMetadata) GetFolderId() string {
 	return ""
 }
 
+func (x *UploadFileMetadata) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+func (x *UploadFileMetadata) GetExpectedEntryId() string {
+	if x != nil {
+		return x.ExpectedEntryId
+	}
+	return ""
+}
+
+func (x *UploadFileMetadata) GetExpectedContentHash() string {
+	if x != nil {
+		return x.ExpectedContentHash
+	}
+	return ""
+}
+
 type UploadFileResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Entry         *DriveEntry            `protobuf:"bytes,1,opt,name=entry,proto3" json:"entry,omitempty"`
@@ -351,15 +380,19 @@ func (x *UploadFileResponse) GetEntry() *DriveEntry {
 }
 
 type DriveEntry struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	ParentId      string                 `protobuf:"bytes,2,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
-	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Size          uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
-	MediaType     string                 `protobuf:"bytes,5,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
-	Revision      uint64                 `protobuf:"varint,6,opt,name=revision,proto3" json:"revision,omitempty"`
-	ModifiedAt    *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
-	FolderId      string                 `protobuf:"bytes,8,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Id         string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	ParentId   string                 `protobuf:"bytes,2,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
+	Name       string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Size       uint64                 `protobuf:"varint,4,opt,name=size,proto3" json:"size,omitempty"`
+	MediaType  string                 `protobuf:"bytes,5,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	Revision   uint64                 `protobuf:"varint,6,opt,name=revision,proto3" json:"revision,omitempty"`
+	ModifiedAt *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	FolderId   string                 `protobuf:"bytes,8,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
+	// Lowercase hexadecimal SHA-256 digest. Empty for directories.
+	ContentHash string `protobuf:"bytes,9,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	// "file" or "directory".
+	Kind          string `protobuf:"bytes,10,opt,name=kind,proto3" json:"kind,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -446,6 +479,20 @@ func (x *DriveEntry) GetModifiedAt() *timestamppb.Timestamp {
 func (x *DriveEntry) GetFolderId() string {
 	if x != nil {
 		return x.FolderId
+	}
+	return ""
+}
+
+func (x *DriveEntry) GetContentHash() string {
+	if x != nil {
+		return x.ContentHash
+	}
+	return ""
+}
+
+func (x *DriveEntry) GetKind() string {
+	if x != nil {
+		return x.Kind
 	}
 	return ""
 }
@@ -852,7 +899,7 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x11UploadFileRequest\x12E\n" +
 	"\bmetadata\x18\x01 \x01(\v2'.syncnest.desktop.v1.UploadFileMetadataH\x00R\bmetadata\x12\x16\n" +
 	"\x05chunk\x18\x02 \x01(\fH\x00R\x05chunkB\t\n" +
-	"\apayload\"\xf5\x01\n" +
+	"\apayload\"\x82\x03\n" +
 	"\x12UploadFileMetadata\x12\x1b\n" +
 	"\tparent_id\x18\x01 \x01(\tR\bparentId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -862,9 +909,13 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"media_type\x18\x05 \x01(\tR\tmediaType\x12;\n" +
 	"\vmodified_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"modifiedAt\x12\x1b\n" +
-	"\tfolder_id\x18\a \x01(\tR\bfolderId\"K\n" +
+	"\tfolder_id\x18\a \x01(\tR\bfolderId\x12+\n" +
+	"\x11expected_revision\x18\b \x01(\x04R\x10expectedRevision\x12*\n" +
+	"\x11expected_entry_id\x18\t \x01(\tR\x0fexpectedEntryId\x122\n" +
+	"\x15expected_content_hash\x18\n" +
+	" \x01(\tR\x13expectedContentHash\"K\n" +
 	"\x12UploadFileResponse\x125\n" +
-	"\x05entry\x18\x01 \x01(\v2\x1f.syncnest.desktop.v1.DriveEntryR\x05entry\"\xf6\x01\n" +
+	"\x05entry\x18\x01 \x01(\v2\x1f.syncnest.desktop.v1.DriveEntryR\x05entry\"\xad\x02\n" +
 	"\n" +
 	"DriveEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
@@ -876,7 +927,10 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\brevision\x18\x06 \x01(\x04R\brevision\x12;\n" +
 	"\vmodified_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"modifiedAt\x12\x1b\n" +
-	"\tfolder_id\x18\b \x01(\tR\bfolderId\"i\n" +
+	"\tfolder_id\x18\b \x01(\tR\bfolderId\x12!\n" +
+	"\fcontent_hash\x18\t \x01(\tR\vcontentHash\x12\x12\n" +
+	"\x04kind\x18\n" +
+	" \x01(\tR\x04kind\"i\n" +
 	"\x10AddFolderRequest\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12;\n" +
 	"\vmodified_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +

@@ -66,6 +66,9 @@ func TestOpenFolderStoreMigratesVersionOneDatabase(t *testing.T) {
 	if _, err := store.db.Exec(`SELECT deleted_at FROM file_entries LIMIT 1`); err != nil {
 		t.Fatalf("deleted_at column was not added: %v", err)
 	}
+	if _, err := store.db.Exec(`SELECT remote_entry_id, remote_revision, synced_content_hash, synced_size, synced_modified_at FROM file_entries LIMIT 1`); err != nil {
+		t.Fatalf("sync baseline columns were not added: %v", err)
+	}
 	var remoteFolderID string
 	if err := store.db.QueryRow(`SELECT remote_folder_id FROM folders LIMIT 1`).Scan(&remoteFolderID); err != sql.ErrNoRows {
 		t.Fatalf("remote_folder_id column was not added: %v", err)

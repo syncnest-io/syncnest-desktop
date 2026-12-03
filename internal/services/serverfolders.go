@@ -30,13 +30,22 @@ type folderRegistrar interface {
 	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (string, error)
 	DeleteFolder(ctx context.Context, folderID string) error
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
-	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string) (*UploadResult, error)
+	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
 }
 
 type remoteDirectoryEntry struct {
-	ID         string
-	Name       string
-	ModifiedAt time.Time
+	ID          string
+	Name        string
+	Size        int64
+	Revision    uint64
+	ContentHash string
+	IsDirectory bool
+	ModifiedAt  time.Time
+}
+
+type syncedUploadEntry struct {
+	relativePath string
+	remote       remoteDirectoryEntry
 }
 
 type uploadNode struct {
@@ -193,9 +202,13 @@ func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, rel
 			modifiedAt = entry.GetModifiedAt().AsTime()
 		}
 		entries = append(entries, remoteDirectoryEntry{
-			ID:         entry.GetId(),
-			Name:       entry.GetName(),
-			ModifiedAt: modifiedAt,
+			ID:          entry.GetId(),
+			Name:        entry.GetName(),
+			Size:        int64(entry.GetSize()),
+			Revision:    entry.GetRevision(),
+			ContentHash: entry.GetContentHash(),
+			IsDirectory: entry.GetKind() == "directory",
+			ModifiedAt:  modifiedAt,
 		})
 	}
 	return entries, nil
@@ -295,7 +308,7 @@ func (r *serverFolderRegistrar) resolveDirectoryID(ctx context.Context, folderID
 	return currentID, nil
 }
 
-func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relativeParentPath, path string) (*UploadResult, error) {
+func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error) {
 	root, err := buildUploadNode(path)
 	if err != nil {
 		return nil, err
@@ -305,7 +318,7 @@ func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relat
 		return nil, err
 	}
 	result := &UploadResult{}
-	if err := r.uploadNode(ctx, folderID, parentID, relativeParentPath, root, result); err != nil {
+	if err := r.uploadNode(ctx, folderID, parentID, relativeParentPath, root, baselines, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -348,7 +361,15 @@ func buildUploadNode(path string) (*uploadNode, error) {
 	return node, nil
 }
 
-func (r *serverFolderRegistrar) uploadNode(ctx context.Context, folderID, parentID, relativeParentPath string, node *uploadNode, result *UploadResult) error {
+func (r *serverFolderRegistrar) uploadNode(
+	ctx context.Context,
+	folderID string,
+	parentID string,
+	relativeParentPath string,
+	node *uploadNode,
+	baselines map[string]entrySyncBaseline,
+	result *UploadResult,
+) error {
 	if node.directory {
 		directoryID, err := r.addDirectory(ctx, folderID, parentID, node.name, node.modifiedAt)
 		existing := false
@@ -365,32 +386,37 @@ func (r *serverFolderRegistrar) uploadNode(ctx context.Context, folderID, parent
 		}
 		childParentPath := pathpkg.Join(relativeParentPath, node.name)
 		for _, child := range node.children {
-			if err := r.uploadNode(ctx, folderID, directoryID, childParentPath, child, result); err != nil {
+			if err := r.uploadNode(ctx, folderID, directoryID, childParentPath, child, baselines, result); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	existing, err := r.uploadFile(ctx, folderID, parentID, node)
+	relativePath := pathpkg.Join(relativeParentPath, node.name)
+	remoteEntry, err := r.uploadFile(ctx, folderID, parentID, node, baselines[relativePath])
 	if err != nil {
 		return fmt.Errorf("上传文件 %q: %w", node.name, err)
 	}
 	result.Files++
 	result.Bytes += node.size
-	if existing {
-		result.Existing++
-	}
+	result.synced = append(result.synced, syncedUploadEntry{relativePath: relativePath, remote: remoteEntry})
 	return nil
 }
 
-func (r *serverFolderRegistrar) uploadFile(ctx context.Context, folderID, parentID string, node *uploadNode) (bool, error) {
+func (r *serverFolderRegistrar) uploadFile(
+	ctx context.Context,
+	folderID string,
+	parentID string,
+	node *uploadNode,
+	baseline entrySyncBaseline,
+) (remoteDirectoryEntry, error) {
 	contentHash, mediaType, err := inspectUploadFile(node)
 	if err != nil {
-		return false, err
+		return remoteDirectoryEntry{}, err
 	}
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
-		return false, err
+		return remoteDirectoryEntry{}, err
 	}
 
 	requestContext, cancel := context.WithTimeout(ctx, uploadRequestTimeout)
@@ -399,25 +425,28 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, folderID, parent
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	stream, err := client.UploadFile(requestContext)
 	if err != nil {
-		return handleUploadError(err)
+		return remoteDirectoryEntry{}, mapUploadError(err)
 	}
 	if err := stream.Send(&desktopv1.UploadFileRequest{
 		Payload: &desktopv1.UploadFileRequest_Metadata{Metadata: &desktopv1.UploadFileMetadata{
-			FolderId:    folderID,
-			ParentId:    parentID,
-			Name:        node.name,
-			Size:        uint64(node.size),
-			ContentHash: contentHash,
-			MediaType:   mediaType,
-			ModifiedAt:  timestamppb.New(node.modifiedAt),
+			FolderId:            folderID,
+			ParentId:            parentID,
+			Name:                node.name,
+			Size:                uint64(node.size),
+			ContentHash:         contentHash,
+			MediaType:           mediaType,
+			ModifiedAt:          timestamppb.New(node.modifiedAt),
+			ExpectedEntryId:     baseline.remoteEntryID,
+			ExpectedRevision:    baseline.remoteRevision,
+			ExpectedContentHash: baseline.contentHash,
 		}},
 	}); err != nil {
-		return receiveUploadResponse(stream)
+		return receiveUploadResponse(stream, contentHash)
 	}
 
 	file, err := os.Open(node.path)
 	if err != nil {
-		return false, fmt.Errorf("打开文件: %w", err)
+		return remoteDirectoryEntry{}, fmt.Errorf("打开文件: %w", err)
 	}
 	defer file.Close()
 	buffer := make([]byte, uploadChunkSize)
@@ -428,28 +457,44 @@ func (r *serverFolderRegistrar) uploadFile(ctx context.Context, folderID, parent
 			if err := stream.Send(&desktopv1.UploadFileRequest{
 				Payload: &desktopv1.UploadFileRequest_Chunk{Chunk: chunk},
 			}); err != nil {
-				return receiveUploadResponse(stream)
+				return receiveUploadResponse(stream, contentHash)
 			}
 		}
 		if errors.Is(readErr, io.EOF) {
 			break
 		}
 		if readErr != nil {
-			return false, fmt.Errorf("读取文件: %w", readErr)
+			return remoteDirectoryEntry{}, fmt.Errorf("读取文件: %w", readErr)
 		}
 	}
-	return receiveUploadResponse(stream)
+	return receiveUploadResponse(stream, contentHash)
 }
 
-func receiveUploadResponse(stream desktopv1.DesktopServiceUploadFileClientStream) (bool, error) {
+func receiveUploadResponse(stream desktopv1.DesktopServiceUploadFileClientStream, expectedHash string) (remoteDirectoryEntry, error) {
 	response, err := stream.CloseAndReceive()
 	if err != nil {
-		return handleUploadError(err)
+		return remoteDirectoryEntry{}, mapUploadError(err)
 	}
 	if response.GetEntry() == nil {
-		return false, errors.New("SyncNest Server 未返回已上传的文件")
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回已上传的文件")
 	}
-	return false, nil
+	entry := response.GetEntry()
+	if entry.GetId() == "" || entry.GetRevision() == 0 || entry.GetKind() != "file" || entry.GetContentHash() != expectedHash {
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 返回的文件版本或校验和无效")
+	}
+	modifiedAt := time.Time{}
+	if entry.GetModifiedAt() != nil && entry.GetModifiedAt().CheckValid() == nil {
+		modifiedAt = entry.GetModifiedAt().AsTime()
+	}
+	return remoteDirectoryEntry{
+		ID:          entry.GetId(),
+		Name:        entry.GetName(),
+		Size:        int64(entry.GetSize()),
+		Revision:    entry.GetRevision(),
+		ContentHash: entry.GetContentHash(),
+		IsDirectory: entry.GetKind() == "directory",
+		ModifiedAt:  modifiedAt,
+	}, nil
 }
 
 func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (desktopv1.DesktopServiceClient, string, error) {
@@ -563,14 +608,9 @@ func mapUploadError(err error) error {
 		return errors.New("无法连接 SyncNest Server")
 	case connect.CodeInvalidArgument:
 		return errors.New("SyncNest Server 拒绝了文件内容或元数据")
+	case connect.CodeAborted:
+		return errors.New("服务器文件已被其他客户端修改，请刷新后处理冲突")
 	default:
 		return errors.New("SyncNest Server 上传文件失败")
 	}
-}
-
-func handleUploadError(err error) (bool, error) {
-	if connect.CodeOf(err) == connect.CodeAlreadyExists {
-		return true, nil
-	}
-	return false, mapUploadError(err)
 }

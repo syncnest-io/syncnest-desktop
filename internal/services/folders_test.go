@@ -56,37 +56,65 @@ func (r *recordingFolderRegistrar) ListDirectory(_ context.Context, folderID, re
 	return r.directoryEntries, nil
 }
 
-func TestApplySyncStatusesComparesMillisecondTimestamps(t *testing.T) {
-	baseTime := time.Date(2026, 12, 3, 9, 30, 0, 123456789, time.UTC)
-	entries := []DirectoryEntry{
-		{Name: "same.txt", ModifiedAt: baseTime.Format(time.RFC3339Nano)},
-		{Name: "local-newer.txt", ModifiedAt: baseTime.Add(time.Second).Format(time.RFC3339Nano)},
-		{Name: "remote-newer.txt", ModifiedAt: baseTime.Add(-time.Second).Format(time.RFC3339Nano)},
-		{Name: "local-only.txt", ModifiedAt: baseTime.Format(time.RFC3339Nano)},
+func TestSyncStatusesUseHashAndRevisionInsteadOfTimestamps(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	remoteEntries := []remoteDirectoryEntry{
-		{Name: "same.txt", ModifiedAt: baseTime.Truncate(time.Millisecond)},
-		{Name: "local-newer.txt", ModifiedAt: baseTime},
-		{Name: "remote-newer.txt", ModifiedAt: baseTime},
+	filePath := filepath.Join(rootPath, "notes.txt")
+	localContent := []byte("same content")
+	if err := os.WriteFile(filePath, localContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localHash := sha256.Sum256(localContent)
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntries: []remoteDirectoryEntry{{
+			ID:          "entry-1",
+			Name:        "notes.txt",
+			Revision:    1,
+			ContentHash: fmt.Sprintf("%x", localHash),
+			ModifiedAt:  time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC),
+		}},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
 	}
 
-	applySyncStatuses(entries, remoteEntries)
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+	if listing.Entries[0].SyncStatus != "synced" {
+		t.Fatalf("initial status = %q, want synced", listing.Entries[0].SyncStatus)
+	}
 
-	if entries[0].SyncStatus != "synced" {
-		t.Fatalf("same timestamp status = %q, want synced", entries[0].SyncStatus)
+	remote.directoryEntries[0].Revision = 2
+	remote.directoryEntries[0].ContentHash = fmt.Sprintf("%x", sha256.Sum256([]byte("remote change")))
+	listing, err = service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("detect remote change: %v", err)
 	}
-	if entries[1].SyncStatus != "upload" {
-		t.Fatalf("local newer status = %q, want upload", entries[1].SyncStatus)
+	if listing.Entries[0].SyncStatus != "download" {
+		t.Fatalf("remote change status = %q, want download", listing.Entries[0].SyncStatus)
 	}
-	if entries[2].SyncStatus != "download" {
-		t.Fatalf("remote newer status = %q, want download", entries[2].SyncStatus)
+
+	if err := os.WriteFile(filePath, []byte("local change"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if entries[3].SyncStatus != "upload" {
-		t.Fatalf("local-only status = %q, want upload", entries[3].SyncStatus)
+	listing, err = service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("detect conflict: %v", err)
+	}
+	if listing.Entries[0].SyncStatus != "conflict" {
+		t.Fatalf("two-sided change status = %q, want conflict", listing.Entries[0].SyncStatus)
 	}
 }
 
-func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string) (*UploadResult, error) {
+func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ map[string]entrySyncBaseline) (*UploadResult, error) {
 	r.uploads = append(r.uploads, path)
 	r.uploadParents = append(r.uploadParents, parentID)
 	r.uploadPaths = append(r.uploadPaths, relativeParentPath)
@@ -470,7 +498,17 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	remote := &recordingFolderRegistrar{uploadResult: &UploadResult{Files: 1, Bytes: 5}}
+	notesHash := sha256.Sum256([]byte("notes"))
+	remote := &recordingFolderRegistrar{uploadResult: &UploadResult{
+		Files: 1,
+		Bytes: 5,
+		synced: []syncedUploadEntry{{
+			relativePath: "Documents/notes.txt",
+			remote: remoteDirectoryEntry{
+				ID: "remote-file", Revision: 2, ContentHash: fmt.Sprintf("%x", notesHash),
+			},
+		}},
+	}}
 	service.remote = remote
 	if _, err := service.store.db.Exec(`UPDATE folders SET remote_folder_id = 'remote-workspace' WHERE path = ?`, rootPath); err != nil {
 		t.Fatal(err)
@@ -495,6 +533,17 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	}
 	if result.Files != 1 || result.Bytes != 5 {
 		t.Fatalf("upload result = %#v", result)
+	}
+	_, folderID, err := service.store.findFolder(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, found, err := service.store.entrySyncBaseline(folderID, "Documents/notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || baseline.remoteEntryID != "remote-file" || baseline.remoteRevision != 2 || baseline.contentHash != fmt.Sprintf("%x", notesHash) {
+		t.Fatalf("saved baseline = %#v, found = %v", baseline, found)
 	}
 }
 

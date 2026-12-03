@@ -68,6 +68,7 @@ type UploadResult struct {
 	Folders  int   `json:"folders"`
 	Existing int   `json:"existing"`
 	Bytes    int64 `json:"bytes"`
+	synced   []syncedUploadEntry
 }
 
 type entryTransfer struct {
@@ -322,7 +323,9 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		if err != nil {
 			return nil, err
 		}
-		applySyncStatuses(entries, remoteEntries)
+		if err := s.applySyncStatuses(folderID, resolvedRoot, entries, remoteEntries); err != nil {
+			return nil, err
+		}
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].IsDirectory != entries[j].IsDirectory {
@@ -334,33 +337,160 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	return &DirectoryListing{Path: resolvedPath, Entries: entries}, nil
 }
 
-func applySyncStatuses(entries []DirectoryEntry, remoteEntries []remoteDirectoryEntry) {
+func (s *FolderService) applySyncStatuses(folderID int64, resolvedRoot string, entries []DirectoryEntry, remoteEntries []remoteDirectoryEntry) error {
 	remoteByName := make(map[string]remoteDirectoryEntry, len(remoteEntries))
 	for _, entry := range remoteEntries {
 		remoteByName[entry.Name] = entry
 	}
 	for index := range entries {
+		relativePath, err := filepath.Rel(resolvedRoot, entries[index].Path)
+		if err != nil {
+			return fmt.Errorf("解析同步条目相对路径: %w", err)
+		}
+		relativePath = filepath.ToSlash(relativePath)
+		baseline, hasBaseline, err := s.store.entrySyncBaseline(folderID, relativePath)
+		if err != nil {
+			return err
+		}
 		remoteEntry, exists := remoteByName[entries[index].Name]
 		if !exists {
-			entries[index].SyncStatus = "upload"
+			status := "upload"
+			if hasBaseline {
+				if entries[index].IsDirectory {
+					status = "conflict"
+				} else {
+					contentHash, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, true)
+					if err != nil {
+						return err
+					}
+					if contentHash == baseline.contentHash {
+						status = "download"
+					} else {
+						status = "conflict"
+					}
+				}
+			}
+			entries[index].SyncStatus = status
+			if err := s.store.setEntrySyncStatus(folderID, relativePath, status); err != nil {
+				return err
+			}
 			continue
 		}
-		localModifiedAt, err := time.Parse(time.RFC3339, entries[index].ModifiedAt)
-		if err != nil || remoteEntry.ModifiedAt.IsZero() {
-			entries[index].SyncStatus = "upload"
+		if remoteEntry.IsDirectory != entries[index].IsDirectory {
+			entries[index].SyncStatus = "conflict"
+			if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return err
+			}
 			continue
 		}
-		localModifiedAt = localModifiedAt.Truncate(time.Millisecond)
-		remoteModifiedAt := remoteEntry.ModifiedAt.Truncate(time.Millisecond)
-		switch {
-		case localModifiedAt.Before(remoteModifiedAt):
-			entries[index].SyncStatus = "download"
-		case localModifiedAt.After(remoteModifiedAt):
-			entries[index].SyncStatus = "upload"
-		default:
+		if entries[index].IsDirectory {
+			if hasBaseline && (baseline.remoteEntryID != remoteEntry.ID || baseline.remoteRevision != remoteEntry.Revision) {
+				entries[index].SyncStatus = "conflict"
+				if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := s.store.saveEntrySyncBaseline(
+				folderID,
+				relativePath,
+				remoteEntry.ID,
+				remoteEntry.Revision,
+				"",
+				entries[index].Size,
+				entries[index].ModifiedAt,
+			); err != nil {
+				return err
+			}
 			entries[index].SyncStatus = "synced"
+			continue
+		}
+
+		contentHash, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, hasBaseline)
+		if err != nil {
+			return err
+		}
+		if remoteEntry.ContentHash == "" {
+			entries[index].SyncStatus = "conflict"
+			if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return err
+			}
+			continue
+		}
+		if !hasBaseline {
+			if contentHash != remoteEntry.ContentHash {
+				entries[index].SyncStatus = "conflict"
+				if err := s.store.setEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := s.store.saveEntrySyncBaseline(
+				folderID,
+				relativePath,
+				remoteEntry.ID,
+				remoteEntry.Revision,
+				contentHash,
+				entries[index].Size,
+				entries[index].ModifiedAt,
+			); err != nil {
+				return err
+			}
+			entries[index].SyncStatus = "synced"
+			continue
+		}
+
+		localChanged := contentHash != baseline.contentHash
+		remoteChanged := remoteEntry.ID != baseline.remoteEntryID ||
+			remoteEntry.Revision != baseline.remoteRevision ||
+			remoteEntry.ContentHash != baseline.contentHash
+		switch {
+		case localChanged && remoteChanged:
+			entries[index].SyncStatus = "conflict"
+		case localChanged:
+			entries[index].SyncStatus = "upload"
+		case remoteChanged:
+			entries[index].SyncStatus = "download"
+		default:
+			if err := s.store.saveEntrySyncBaseline(
+				folderID,
+				relativePath,
+				remoteEntry.ID,
+				remoteEntry.Revision,
+				contentHash,
+				entries[index].Size,
+				entries[index].ModifiedAt,
+			); err != nil {
+				return err
+			}
+			entries[index].SyncStatus = "synced"
+			continue
+		}
+		if err := s.store.setEntrySyncStatus(folderID, relativePath, entries[index].SyncStatus); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func (s *FolderService) localEntryHash(
+	folderID int64,
+	relativePath string,
+	entry DirectoryEntry,
+	baseline entrySyncBaseline,
+	hasBaseline bool,
+) (string, error) {
+	if hasBaseline && entry.Size == baseline.syncedSize && entry.ModifiedAt == baseline.syncedModifiedAt {
+		return baseline.contentHash, nil
+	}
+	contentHash, err := hashFile(entry.Path)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.updateEntryHash(folderID, relativePath, contentHash); err != nil {
+		return "", err
+	}
+	return contentHash, nil
 }
 
 // GetFileDetails returns current filesystem metadata and indexed sync state.
@@ -429,11 +559,19 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 // UploadEntry uploads one file or directory tree below its registered server root.
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
 	s.mu.Lock()
-	registeredFolder, _, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, path)
+	registeredFolder, folderID, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, path)
 	remote := s.remote
+	var baselines map[string]entrySyncBaseline
+	var baselineErr error
+	if err == nil {
+		baselines, baselineErr = s.store.uploadBaselines(folderID)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
+	}
+	if baselineErr != nil {
+		return nil, baselineErr
 	}
 	if remote == nil {
 		return nil, errors.New("未配置 SyncNest Server")
@@ -453,9 +591,38 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		}
 	}
 
-	result, err := remote.UploadEntry(context.Background(), registeredFolder.RemoteFolderID, relativeParentPath, resolvedPath)
+	result, err := remote.UploadEntry(
+		context.Background(),
+		registeredFolder.RemoteFolderID,
+		relativeParentPath,
+		resolvedPath,
+		baselines,
+	)
 	if err != nil {
 		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, synced := range result.synced {
+		localPath := filepath.Join(resolvedRoot, filepath.FromSlash(synced.relativePath))
+		info, err := os.Stat(localPath)
+		if err != nil {
+			return nil, fmt.Errorf("读取已上传文件: %w", err)
+		}
+		if err := s.store.updateEntryHash(folderID, synced.relativePath, synced.remote.ContentHash); err != nil {
+			return nil, err
+		}
+		if err := s.store.saveEntrySyncBaseline(
+			folderID,
+			synced.relativePath,
+			synced.remote.ID,
+			synced.remote.Revision,
+			synced.remote.ContentHash,
+			info.Size(),
+			info.ModTime().Format(time.RFC3339Nano),
+		); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

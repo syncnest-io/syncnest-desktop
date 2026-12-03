@@ -227,6 +227,7 @@ button { border: 0; }
 .sync-status.upload { color: #2479bd; }
 .sync-status.download { color: #2d8258; }
 .sync-status.synced { color: #34815a; }
+.sync-status.conflict { color: #b3483f; }
 .sync-status > svg { flex: 0 0 auto; }
 .entry-name { display: flex; align-items: center; gap: 9px; min-width: 0; color: #4f5b68; }
 .entry-name.directory { color: #56a0e5; }
@@ -243,6 +244,7 @@ button { border: 0; }
 .tile-sync-status { position: absolute; right: -2px; bottom: -1px; display: grid; place-items: center; width: 20px; height: 20px; color: white; background: #2479bd; border: 2px solid white; border-radius: 50%; box-shadow: 0 1px 3px rgba(32, 43, 54, 0.22); }
 .tile-sync-status.download { background: #2d8258; }
 .tile-sync-status.synced { background: #34815a; }
+.tile-sync-status.conflict { background: #b3483f; }
 .tile-sync-status > svg { flex: 0 0 auto; }
 .tile-name { display: block; width: 100%; overflow: hidden; margin-top: 3px; color: #34393f; font-size: 11px; font-weight: 550; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 .tile-kind { display: block; width: 100%; overflow: hidden; margin-top: 3px; color: #969ba2; font-size: 9px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
@@ -320,6 +322,7 @@ button { border: 0; }
 .sync-badge.synced { color: #317146; background: #e9f7ed; }
 .sync-badge.error { color: #963b35; background: #fff0ee; }
 .sync-badge.syncing { color: #1766a9; background: #eaf4fd; }
+.sync-badge.conflict { color: #963b35; background: #fff0ee; }
 
 .spin { animation: spin 900ms linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -137,6 +137,9 @@ function syncStatusLabel(status: string) {
     syncing: '同步中',
     deleted: '已删除',
     error: '同步失败',
+    upload: '需要上传',
+    download: '需要下载',
+    conflict: '同步冲突',
   }
   return labels[status] ?? status
 }
@@ -257,6 +260,9 @@ function SyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }) {
   if (status === 'synced') {
     return <span className="sync-status synced" title="已同步" aria-label="已同步"><CheckCircle2 size={16} /></span>
   }
+  if (status === 'conflict') {
+    return <span className="sync-status conflict" title="同步冲突" aria-label="同步冲突"><CircleAlert size={16} /></span>
+  }
   return <span className="sync-status" aria-hidden="true" />
 }
 
@@ -269,6 +275,9 @@ function TileSyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }
   }
   if (status === 'synced') {
     return <span className="tile-sync-status synced" title="已同步" aria-label="已同步"><Check size={13} strokeWidth={2.8} /></span>
+  }
+  if (status === 'conflict') {
+    return <span className="tile-sync-status conflict" title="同步冲突" aria-label="同步冲突"><CircleAlert size={13} strokeWidth={2.6} /></span>
   }
   return null
 }

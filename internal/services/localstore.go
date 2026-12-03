@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 4
+const schemaVersion = 5
 
 var scanSequence atomic.Uint64
 
@@ -35,6 +35,14 @@ type indexedEntryDetails struct {
 	contentHash string
 	syncStatus  string
 	indexedAt   string
+}
+
+type entrySyncBaseline struct {
+	remoteEntryID    string
+	remoteRevision   uint64
+	contentHash      string
+	syncedSize       int64
+	syncedModifiedAt string
 }
 
 func openFolderStore(databasePath string) (*folderStore, error) {
@@ -92,6 +100,11 @@ func (s *folderStore) initialize() error {
 			modified_at TEXT NOT NULL,
 			content_hash TEXT,
 			sync_status TEXT NOT NULL DEFAULT 'pending',
+			remote_entry_id TEXT NOT NULL DEFAULT '',
+			remote_revision INTEGER NOT NULL DEFAULT 0,
+			synced_content_hash TEXT NOT NULL DEFAULT '',
+			synced_size INTEGER,
+			synced_modified_at TEXT,
 			last_seen_at TEXT NOT NULL,
 			deleted_at TEXT,
 			UNIQUE(folder_id, relative_path)
@@ -129,6 +142,27 @@ func (s *folderStore) migrateSchema() error {
 	if !hasDeletedAt {
 		if _, err := tx.Exec(`ALTER TABLE file_entries ADD COLUMN deleted_at TEXT`); err != nil {
 			return fmt.Errorf("迁移文件删除状态: %w", err)
+		}
+	}
+	baselineColumns := []struct {
+		name       string
+		definition string
+	}{
+		{name: "remote_entry_id", definition: "TEXT NOT NULL DEFAULT ''"},
+		{name: "remote_revision", definition: "INTEGER NOT NULL DEFAULT 0"},
+		{name: "synced_content_hash", definition: "TEXT NOT NULL DEFAULT ''"},
+		{name: "synced_size", definition: "INTEGER"},
+		{name: "synced_modified_at", definition: "TEXT"},
+	}
+	for _, column := range baselineColumns {
+		exists, err := tableHasColumn(tx, "file_entries", column.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.Exec(fmt.Sprintf(`ALTER TABLE file_entries ADD COLUMN %s %s`, column.name, column.definition)); err != nil {
+				return fmt.Errorf("迁移同步基线字段 %s: %w", column.name, err)
+			}
 		}
 	}
 	hasLegacyRemoteID, err := tableHasColumn(tx, "folders", "remote_id")
@@ -314,6 +348,133 @@ func (s *folderStore) updateEntryHash(folderID int64, relativePath, contentHash 
 		return fmt.Errorf("保存文件哈希: %w", err)
 	}
 	return nil
+}
+
+func (s *folderStore) entrySyncBaseline(folderID int64, relativePath string) (entrySyncBaseline, bool, error) {
+	var baseline entrySyncBaseline
+	var syncedSize sql.NullInt64
+	var syncedModifiedAt sql.NullString
+	err := s.db.QueryRow(
+		`SELECT remote_entry_id, remote_revision, synced_content_hash, synced_size, synced_modified_at
+		 FROM file_entries
+		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
+		folderID,
+		relativePath,
+	).Scan(
+		&baseline.remoteEntryID,
+		&baseline.remoteRevision,
+		&baseline.contentHash,
+		&syncedSize,
+		&syncedModifiedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return entrySyncBaseline{}, false, nil
+	}
+	if err != nil {
+		return entrySyncBaseline{}, false, fmt.Errorf("读取同步基线: %w", err)
+	}
+	if baseline.remoteEntryID == "" || baseline.remoteRevision == 0 {
+		return entrySyncBaseline{}, false, nil
+	}
+	if syncedSize.Valid {
+		baseline.syncedSize = syncedSize.Int64
+	}
+	if syncedModifiedAt.Valid {
+		baseline.syncedModifiedAt = syncedModifiedAt.String
+	}
+	return baseline, true, nil
+}
+
+func (s *folderStore) saveEntrySyncBaseline(
+	folderID int64,
+	relativePath string,
+	remoteEntryID string,
+	remoteRevision uint64,
+	contentHash string,
+	size int64,
+	modifiedAt string,
+) error {
+	result, err := s.db.Exec(
+		`UPDATE file_entries
+		 SET remote_entry_id = ?, remote_revision = ?, synced_content_hash = ?,
+		     synced_size = ?, synced_modified_at = ?, sync_status = 'synced'
+		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
+		remoteEntryID,
+		remoteRevision,
+		contentHash,
+		size,
+		modifiedAt,
+		folderID,
+		relativePath,
+	)
+	if err != nil {
+		return fmt.Errorf("保存同步基线: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("确认同步基线: %w", err)
+	}
+	if updated == 0 {
+		return os.ErrNotExist
+	}
+	return nil
+}
+
+func (s *folderStore) setEntrySyncStatus(folderID int64, relativePath, status string) error {
+	if _, err := s.db.Exec(
+		`UPDATE file_entries SET sync_status = ?
+		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
+		status,
+		folderID,
+		relativePath,
+	); err != nil {
+		return fmt.Errorf("更新同步状态: %w", err)
+	}
+	return nil
+}
+
+func (s *folderStore) uploadBaselines(folderID int64) (map[string]entrySyncBaseline, error) {
+	rows, err := s.db.Query(
+		`SELECT relative_path, remote_entry_id, remote_revision, synced_content_hash,
+		        synced_size, synced_modified_at
+		 FROM file_entries
+		 WHERE folder_id = ? AND deleted_at IS NULL
+		   AND remote_entry_id <> '' AND remote_revision > 0`,
+		folderID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("读取上传同步基线: %w", err)
+	}
+	defer rows.Close()
+
+	baselines := make(map[string]entrySyncBaseline)
+	for rows.Next() {
+		var relativePath string
+		var baseline entrySyncBaseline
+		var syncedSize sql.NullInt64
+		var syncedModifiedAt sql.NullString
+		if err := rows.Scan(
+			&relativePath,
+			&baseline.remoteEntryID,
+			&baseline.remoteRevision,
+			&baseline.contentHash,
+			&syncedSize,
+			&syncedModifiedAt,
+		); err != nil {
+			return nil, fmt.Errorf("读取上传同步基线: %w", err)
+		}
+		if syncedSize.Valid {
+			baseline.syncedSize = syncedSize.Int64
+		}
+		if syncedModifiedAt.Valid {
+			baseline.syncedModifiedAt = syncedModifiedAt.String
+		}
+		baselines[relativePath] = baseline
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("读取上传同步基线: %w", err)
+	}
+	return baselines, nil
 }
 
 func (s *folderStore) markFolderEntriesDeleted(folderID int64) error {
