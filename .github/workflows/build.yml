@@ -88,6 +88,7 @@ jobs:
   release:
     name: Upload GitHub release assets
     needs:
+      - metadata
       - build-macos
     runs-on: ubuntu-24.04
     permissions:
@@ -109,5 +110,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
         run: |
+          if [[ -z "${RELEASE_TAG}" ]]; then
+            echo "Release tag is empty" >&2
+            exit 1
+          fi
           gh release view "${RELEASE_TAG}" >/dev/null
           gh release upload "${RELEASE_TAG}" dist/* --clobber

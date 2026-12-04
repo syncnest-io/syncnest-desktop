@@ -1,3 +1,4 @@
 [submodule "proto/syncnest-proto"]
 	path = proto/syncnest
 	url = git@github.com:syncnest-io/syncnest-proto.git
+	branch = main
