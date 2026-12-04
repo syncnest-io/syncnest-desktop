@@ -23,8 +23,6 @@ type indexedEntryDetails = model.IndexedEntryDetails
 type EntrySyncBaseline = model.EntrySyncBaseline
 type folderMountChange = model.FolderMountChange
 
-const schemaVersion = 7
-
 var scanSequence atomic.Uint64
 
 type localStore struct {
@@ -65,7 +63,7 @@ func (s *localStore) Close() error {
 	return s.db.Close()
 }
 
-// DB exposes the module-owned connection for integration tests and migrations.
+// DB exposes the module-owned connection for integration tests.
 func (s *localStore) DB() *sql.DB {
 	db, err := s.db.SQLDB()
 	if err != nil {
@@ -123,242 +121,15 @@ func (s *localStore) initialize() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS file_entries_parent_idx
 			ON file_entries(folder_id, parent_path)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS folders_remote_id_idx
+			ON folders(remote_folder_id) WHERE remote_folder_id <> ''`,
 	}
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("初始化本地数据库: %w", err)
 		}
 	}
-	return s.migrateSchema()
-}
-
-func (s *localStore) migrateSchema() error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("开始数据库迁移: %w", err)
-	}
-	defer tx.Rollback()
-
-	var version int
-	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
-		return fmt.Errorf("读取数据库版本: %w", err)
-	}
-	if version > schemaVersion {
-		return fmt.Errorf("数据库版本 %d 高于当前支持的版本 %d", version, schemaVersion)
-	}
-
-	hasDeletedAt, err := tableHasColumn(tx, "file_entries", "deleted_at")
-	if err != nil {
-		return err
-	}
-	if !hasDeletedAt {
-		if _, err := tx.Exec(`ALTER TABLE file_entries ADD COLUMN deleted_at TEXT`); err != nil {
-			return fmt.Errorf("迁移文件删除状态: %w", err)
-		}
-	}
-	baselineColumns := []struct {
-		name       string
-		definition string
-	}{
-		{name: "remote_entry_id", definition: "TEXT NOT NULL DEFAULT ''"},
-		{name: "remote_revision", definition: "INTEGER NOT NULL DEFAULT 0"},
-		{name: "synced_content_hash", definition: "TEXT NOT NULL DEFAULT ''"},
-		{name: "synced_size", definition: "INTEGER"},
-		{name: "synced_modified_at", definition: "TEXT"},
-	}
-	for _, column := range baselineColumns {
-		exists, err := tableHasColumn(tx, "file_entries", column.name)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			if _, err := tx.Exec(fmt.Sprintf(`ALTER TABLE file_entries ADD COLUMN %s %s`, column.name, column.definition)); err != nil {
-				return fmt.Errorf("迁移同步基线字段 %s: %w", column.name, err)
-			}
-		}
-	}
-	hasLegacyRemoteID, err := tableHasColumn(tx, "folders", "remote_id")
-	if err != nil {
-		return err
-	}
-	hasRemoteFolderID, err := tableHasColumn(tx, "folders", "remote_folder_id")
-	if err != nil {
-		return err
-	}
-	if !hasRemoteFolderID {
-		if _, err := tx.Exec(`ALTER TABLE folders ADD COLUMN remote_folder_id TEXT NOT NULL DEFAULT ''`); err != nil {
-			return fmt.Errorf("迁移服务器目录标识: %w", err)
-		}
-	}
-	if hasLegacyRemoteID {
-		// The matching server migration promotes each root Entry ID to the Folder
-		// primary key, so the stored value keeps identifying the same root.
-		if _, err := tx.Exec(`UPDATE folders SET remote_folder_id = remote_id WHERE remote_folder_id = ''`); err != nil {
-			return fmt.Errorf("转换服务器目录标识: %w", err)
-		}
-		if _, err := tx.Exec(`ALTER TABLE folders DROP COLUMN remote_id`); err != nil {
-			return fmt.Errorf("移除旧服务器目录标识: %w", err)
-		}
-	}
-	if version < 6 {
-		if err := rebuildSchemaV6(tx); err != nil {
-			return err
-		}
-	}
-	if version < 7 {
-		if err := rebuildSchemaV7(tx); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
-		return fmt.Errorf("更新数据库版本: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("提交数据库迁移: %w", err)
-	}
 	return nil
-}
-
-func rebuildSchemaV6(tx *gormTransaction) error {
-	statements := []string{
-		`CREATE TABLE folders_v6 (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			name TEXT NOT NULL,
-			path TEXT NOT NULL UNIQUE,
-			added_at TEXT NOT NULL,
-			indexed_at TEXT,
-			remote_folder_id TEXT NOT NULL DEFAULT ''
-		)`,
-		`INSERT INTO folders_v6(id, name, path, added_at, indexed_at, remote_folder_id)
-		 SELECT id, name, path, added_at, indexed_at, remote_folder_id FROM folders`,
-		`CREATE TABLE file_entries_v6 (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			folder_id INTEGER NOT NULL REFERENCES folders_v6(id) ON DELETE CASCADE,
-			relative_path TEXT NOT NULL,
-			parent_path TEXT NOT NULL,
-			name TEXT NOT NULL,
-			entry_type TEXT NOT NULL CHECK (entry_type IN ('file', 'directory', 'symlink')),
-			size INTEGER NOT NULL,
-			modified_at TEXT NOT NULL,
-			content_hash TEXT,
-			last_seen_at TEXT NOT NULL,
-			deleted_at TEXT,
-			sync_status TEXT NOT NULL DEFAULT 'pending',
-			remote_entry_id TEXT NOT NULL DEFAULT '',
-			remote_revision INTEGER NOT NULL DEFAULT 0,
-			synced_content_hash TEXT NOT NULL DEFAULT '',
-			synced_size INTEGER,
-			synced_modified_at TEXT,
-			UNIQUE(folder_id, relative_path)
-		)`,
-		`INSERT INTO file_entries_v6(
-			id, folder_id, relative_path, parent_path, name, entry_type,
-			size, modified_at, content_hash, last_seen_at, deleted_at,
-			sync_status, remote_entry_id, remote_revision, synced_content_hash,
-			synced_size, synced_modified_at
-		)
-		SELECT id, folder_id, relative_path, parent_path, name, entry_type,
-		       size, modified_at, content_hash, last_seen_at, deleted_at,
-		       sync_status, remote_entry_id, remote_revision, synced_content_hash,
-		       synced_size, synced_modified_at
-		FROM file_entries`,
-		`DROP TABLE file_entries`,
-		`DROP TABLE folders`,
-		`ALTER TABLE folders_v6 RENAME TO folders`,
-		`ALTER TABLE file_entries_v6 RENAME TO file_entries`,
-		`CREATE INDEX file_entries_parent_idx ON file_entries(folder_id, parent_path)`,
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(statement); err != nil {
-			return fmt.Errorf("统一数据库字段顺序: %w", err)
-		}
-	}
-	return nil
-}
-
-func rebuildSchemaV7(tx *gormTransaction) error {
-	statements := []string{
-		`CREATE TABLE folders_v7 (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			name TEXT NOT NULL,
-			path TEXT UNIQUE,
-			added_at TEXT NOT NULL,
-			indexed_at TEXT,
-			remote_folder_id TEXT NOT NULL DEFAULT '',
-			remote_revision INTEGER NOT NULL DEFAULT 0,
-			remote_modified_at TEXT
-		)`,
-		`INSERT INTO folders_v7(id, name, path, added_at, indexed_at, remote_folder_id)
-		 SELECT id, name, path, added_at, indexed_at, remote_folder_id FROM folders`,
-		`CREATE TABLE file_entries_v7 (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			folder_id INTEGER NOT NULL REFERENCES folders_v7(id) ON DELETE CASCADE,
-			relative_path TEXT NOT NULL,
-			parent_path TEXT NOT NULL,
-			name TEXT NOT NULL,
-			entry_type TEXT NOT NULL CHECK (entry_type IN ('file', 'directory', 'symlink')),
-			size INTEGER NOT NULL,
-			modified_at TEXT NOT NULL,
-			content_hash TEXT,
-			last_seen_at TEXT NOT NULL,
-			deleted_at TEXT,
-			sync_status TEXT NOT NULL DEFAULT 'pending',
-			remote_entry_id TEXT NOT NULL DEFAULT '',
-			remote_revision INTEGER NOT NULL DEFAULT 0,
-			synced_content_hash TEXT NOT NULL DEFAULT '',
-			synced_size INTEGER,
-			synced_modified_at TEXT,
-			UNIQUE(folder_id, relative_path)
-		)`,
-		`INSERT INTO file_entries_v7(
-			id, folder_id, relative_path, parent_path, name, entry_type,
-			size, modified_at, content_hash, last_seen_at, deleted_at,
-			sync_status, remote_entry_id, remote_revision, synced_content_hash,
-			synced_size, synced_modified_at
-		)
-		SELECT id, folder_id, relative_path, parent_path, name, entry_type,
-		       size, modified_at, content_hash, last_seen_at, deleted_at,
-		       sync_status, remote_entry_id, remote_revision, synced_content_hash,
-		       synced_size, synced_modified_at
-		FROM file_entries`,
-		`DROP TABLE file_entries`,
-		`DROP TABLE folders`,
-		`ALTER TABLE folders_v7 RENAME TO folders`,
-		`ALTER TABLE file_entries_v7 RENAME TO file_entries`,
-		`CREATE INDEX file_entries_parent_idx ON file_entries(folder_id, parent_path)`,
-		`CREATE UNIQUE INDEX folders_remote_id_idx
-		 ON folders(remote_folder_id) WHERE remote_folder_id <> ''`,
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(statement); err != nil {
-			return fmt.Errorf("迁移远程文件夹挂载: %w", err)
-		}
-	}
-	return nil
-}
-
-func tableHasColumn(tx *gormTransaction, table, column string) (bool, error) {
-	rows, err := tx.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
-	if err != nil {
-		return false, fmt.Errorf("读取数据表结构: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var id, notNull, primaryKey int
-		var name, columnType string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&id, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return false, fmt.Errorf("读取数据表结构: %w", err)
-		}
-		if name == column {
-			return true, nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("读取数据表结构: %w", err)
-	}
-	return false, nil
 }
 
 func (d *FolderDao) ListFolders() ([]Folder, error) {
