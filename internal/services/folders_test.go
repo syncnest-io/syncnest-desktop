@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"testing"
 	"time"
@@ -33,6 +35,32 @@ type recordingFolderRegistrar struct {
 	directoryEntriesByPath map[string][]remoteDirectoryEntry
 	directoryFolderID      string
 	directoryPath          string
+	downloadContents       map[string][]byte
+	downloads              []string
+}
+
+func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer) (remoteDirectoryEntry, error) {
+	r.downloads = append(r.downloads, relativePath)
+	if r.err != nil {
+		return remoteDirectoryEntry{}, r.err
+	}
+	content, ok := r.downloadContents[relativePath]
+	if !ok {
+		return remoteDirectoryEntry{}, errors.New("missing test download")
+	}
+	if _, err := destination.Write(content); err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	parentPath := pathpkg.Dir(relativePath)
+	if parentPath == "." {
+		parentPath = ""
+	}
+	for _, entry := range r.directoryEntriesByPath[parentPath] {
+		if entry.Name == pathpkg.Base(relativePath) {
+			return entry, nil
+		}
+	}
+	return remoteDirectoryEntry{}, errors.New("missing test metadata")
 }
 
 func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string, expectedRevision uint64) error {

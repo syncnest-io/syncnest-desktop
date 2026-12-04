@@ -38,6 +38,9 @@ const (
 	DesktopServiceDeleteFolderProcedure = "/syncnest.desktop.v1.DesktopService/DeleteFolder"
 	// DesktopServiceUploadFileProcedure is the procedure name of the DesktopService's UploadFile RPC.
 	DesktopServiceUploadFileProcedure = "/syncnest.desktop.v1.DesktopService/UploadFile"
+	// DesktopServiceDownloadFileProcedure is the procedure name of the DesktopService's DownloadFile
+	// RPC.
+	DesktopServiceDownloadFileProcedure = "/syncnest.desktop.v1.DesktopService/DownloadFile"
 )
 
 var (
@@ -83,6 +86,13 @@ var (
 			Procedure:  DesktopServiceUploadFileProcedure,
 		}
 	})
+	desktopServiceDownloadFileSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeServer,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("DownloadFile"),
+			Procedure:  DesktopServiceDownloadFileProcedure,
+		}
+	})
 )
 
 // DesktopServiceClient is a client for the syncnest.desktop.v1.DesktopService service.
@@ -93,6 +103,7 @@ type DesktopServiceClient interface {
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	UploadFile(context.Context) (DesktopServiceUploadFileClientStream, error)
+	DownloadFile(context.Context, *DownloadFileRequest) (DesktopServiceDownloadFileClientStream, error)
 }
 
 // NewDesktopServiceClient constructs a client for the syncnest.desktop.v1.DesktopService service.
@@ -131,6 +142,27 @@ func (s DesktopServiceUploadFileClientStream) CloseAndReceive() (*UploadFileResp
 	return &res, nil
 }
 
+// DesktopServiceDownloadFileClientStream is the client stream for the DesktopService's DownloadFile
+// RPC.
+type DesktopServiceDownloadFileClientStream struct {
+	stream connect.ClientStream
+}
+
+// Receive returns the next response message from the server.
+func (s DesktopServiceDownloadFileClientStream) Receive() (*DownloadFileResponse, error) {
+	var res DownloadFileResponse
+	if err := s.stream.Receive(&res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// Close releases the stream's resources. It is idempotent and is typically deferred to clean up a
+// stream abandoned before io.EOF.
+func (s DesktopServiceDownloadFileClientStream) Close() error {
+	return s.stream.Close()
+}
+
 // DesktopServiceHandler is an implementation of the syncnest.desktop.v1.DesktopService service.
 type DesktopServiceHandler interface {
 	Ping(context.Context, *PingRequest) (*PingResponse, error)
@@ -139,6 +171,7 @@ type DesktopServiceHandler interface {
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	UploadFile(context.Context, DesktopServiceUploadFileServerStream) (*UploadFileResponse, error)
+	DownloadFile(context.Context, *DownloadFileRequest, DesktopServiceDownloadFileServerStream) error
 }
 
 // RegisterDesktopServiceHandler registers svc as the syncnest.desktop.v1.DesktopService
@@ -152,6 +185,7 @@ func RegisterDesktopServiceHandler(server *connect.Server, svc DesktopServiceHan
 		connect.Method{Spec: desktopServiceListDirectorySpec(), Handler: adapter.listDirectory},
 		connect.Method{Spec: desktopServiceDeleteFolderSpec(), Handler: adapter.deleteFolder},
 		connect.Method{Spec: desktopServiceUploadFileSpec(), Handler: adapter.uploadFile},
+		connect.Method{Spec: desktopServiceDownloadFileSpec(), Handler: adapter.downloadFile},
 	)
 }
 
@@ -168,6 +202,22 @@ func (s DesktopServiceUploadFileServerStream) Receive() (*UploadFileRequest, err
 		return nil, err
 	}
 	return &req, nil
+}
+
+// DesktopServiceDownloadFileServerStream is the server stream for the DesktopService's DownloadFile
+// RPC.
+type DesktopServiceDownloadFileServerStream struct {
+	stream connect.ServerStream
+}
+
+// SendHeaders flushes the response headers without a message. The first Send does this implicitly.
+func (s DesktopServiceDownloadFileServerStream) SendHeaders() error {
+	return s.stream.SendHeaders()
+}
+
+// Send sends a response message to the client.
+func (s DesktopServiceDownloadFileServerStream) Send(res *DownloadFileResponse) error {
+	return s.stream.Send(res)
 }
 
 // UnimplementedDesktopServiceHandler returns CodeUnimplemented from all methods.
@@ -195,6 +245,10 @@ func (UnimplementedDesktopServiceHandler) DeleteFolder(context.Context, *DeleteF
 
 func (UnimplementedDesktopServiceHandler) UploadFile(context.Context, DesktopServiceUploadFileServerStream) (*UploadFileResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.UploadFile is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) DownloadFile(context.Context, *DownloadFileRequest, DesktopServiceDownloadFileServerStream) error {
+	return connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.DownloadFile is not implemented")
 }
 
 type desktopServiceClient struct {
@@ -247,6 +301,14 @@ func (c *desktopServiceClient) UploadFile(ctx context.Context) (DesktopServiceUp
 		return DesktopServiceUploadFileClientStream{}, err
 	}
 	return DesktopServiceUploadFileClientStream{stream: stream}, nil
+}
+
+func (c *desktopServiceClient) DownloadFile(ctx context.Context, req *DownloadFileRequest) (DesktopServiceDownloadFileClientStream, error) {
+	stream, err := c.client.CallServerStream(ctx, desktopServiceDownloadFileSpec(), req)
+	if err != nil {
+		return DesktopServiceDownloadFileClientStream{}, err
+	}
+	return DesktopServiceDownloadFileClientStream{stream: stream}, nil
 }
 
 type desktopServiceHandler struct{ svc DesktopServiceHandler }
@@ -317,4 +379,12 @@ func (h desktopServiceHandler) uploadFile(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) downloadFile(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req DownloadFileRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	return h.svc.DownloadFile(ctx, &req, DesktopServiceDownloadFileServerStream{stream: stream})
 }

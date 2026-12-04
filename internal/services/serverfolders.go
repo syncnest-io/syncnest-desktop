@@ -33,6 +33,7 @@ type folderRegistrar interface {
 	DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
+	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error)
 }
 
 type remoteFolder struct {
@@ -313,6 +314,98 @@ func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, rel
 		})
 	}
 	return entries, nil
+}
+
+func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, uploadRequestTimeout)
+	defer cancel()
+	request := &desktopv1.DownloadFileRequest{FolderId: folderID, RelativePath: relativePath}
+	entry, received, err := downloadFileWithToken(requestContext, client, token, request, destination)
+	if !received && connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteDirectoryEntry{}, refreshErr
+		}
+		entry, _, err = downloadFileWithToken(requestContext, client, token, request, destination)
+	}
+	if err != nil {
+		return remoteDirectoryEntry{}, mapDownloadError(err)
+	}
+	return entry, nil
+}
+
+func downloadFileWithToken(
+	ctx context.Context,
+	client desktopv1.DesktopServiceClient,
+	token string,
+	request *desktopv1.DownloadFileRequest,
+	destination io.Writer,
+) (remoteDirectoryEntry, bool, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	stream, err := client.DownloadFile(requestContext, request)
+	if err != nil {
+		return remoteDirectoryEntry{}, false, err
+	}
+	first, err := stream.Receive()
+	if err != nil {
+		return remoteDirectoryEntry{}, false, err
+	}
+	metadata := first.GetMetadata()
+	if metadata == nil || metadata.GetId() == "" || metadata.GetRevision() == 0 || metadata.GetKind() != "file" || metadata.GetContentHash() == "" {
+		return remoteDirectoryEntry{}, true, errors.New("SyncNest Server 返回的下载文件信息无效")
+	}
+	modifiedAt := time.Time{}
+	if metadata.GetModifiedAt() != nil && metadata.GetModifiedAt().CheckValid() == nil {
+		modifiedAt = metadata.GetModifiedAt().AsTime()
+	}
+	entry := remoteDirectoryEntry{
+		ID:          metadata.GetId(),
+		Name:        metadata.GetName(),
+		Size:        int64(metadata.GetSize()),
+		Revision:    metadata.GetRevision(),
+		ContentHash: metadata.GetContentHash(),
+		ModifiedAt:  modifiedAt,
+	}
+	hasher := sha256.New()
+	written, err := io.Copy(io.MultiWriter(destination, hasher), &downloadStreamReader{stream: stream})
+	if err != nil {
+		return remoteDirectoryEntry{}, true, err
+	}
+	if written != entry.Size || hex.EncodeToString(hasher.Sum(nil)) != entry.ContentHash {
+		return remoteDirectoryEntry{}, true, errors.New("下载文件大小或校验和不匹配")
+	}
+	return entry, true, nil
+}
+
+type downloadStreamReader struct {
+	stream  desktopv1.DesktopServiceDownloadFileClientStream
+	pending []byte
+}
+
+func (r *downloadStreamReader) Read(destination []byte) (int, error) {
+	for len(r.pending) == 0 {
+		response, err := r.stream.Receive()
+		if err != nil {
+			return 0, err
+		}
+		switch payload := response.GetPayload().(type) {
+		case *desktopv1.DownloadFileResponse_Chunk:
+			r.pending = payload.Chunk
+		case *desktopv1.DownloadFileResponse_Metadata:
+			return 0, errors.New("SyncNest Server 重复返回了下载文件信息")
+		default:
+			return 0, errors.New("SyncNest Server 返回了空的下载数据")
+		}
+	}
+	read := copy(destination, r.pending)
+	r.pending = r.pending[read:]
+	return read, nil
 }
 
 func (r *serverFolderRegistrar) addDirectory(ctx context.Context, folderID, parentID, name string, modifiedAt time.Time) (string, error) {
@@ -673,6 +766,19 @@ func mapListDirectoryError(err error) error {
 		return errors.New("无法连接 SyncNest Server")
 	default:
 		return errors.New("SyncNest Server 读取目录失败")
+	}
+}
+
+func mapDownloadError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeNotFound:
+		return errors.New("服务器上的文件已不存在")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return fmt.Errorf("下载文件失败: %w", err)
 	}
 }
 

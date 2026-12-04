@@ -21,67 +21,6 @@ export interface AuthUser {
 }
 
 /**
- * DirectoryEntry describes one direct child of a registered folder.
- */
-export interface DirectoryEntry {
-    "name": string;
-    "path": string;
-    "isDirectory": boolean;
-    "local": boolean;
-    "size": number;
-    "modifiedAt": string;
-    "syncStatus": string;
-}
-
-/**
- * DirectoryListing is the result of browsing one local directory.
- */
-export interface DirectoryListing {
-    "path": string;
-    "local": boolean;
-    "entries": DirectoryEntry[] | null;
-}
-
-/**
- * FileDetails describes filesystem and sync metadata for an indexed entry.
- */
-export interface FileDetails {
-    "name": string;
-    "path": string;
-    "entryType": string;
-    "size": number;
-    "contentHash": string;
-    "syncStatus": string;
-    "createdAt": string;
-    "modifiedAt": string;
-    "indexedAt": string;
-    "permissions": string;
-}
-
-/**
- * Folder is a local folder registered with SyncNest.
- */
-export interface Folder {
-    "name": string;
-    "path": string;
-    "addedAt": string;
-    "remoteFolderId": string;
-    "remoteRevision": number;
-    "remoteModifiedAt": string;
-    "mounted": boolean;
-}
-
-/**
- * MoveEntryResult reports whether a file operation completed or was blocked by a name conflict.
- */
-export interface MoveEntryResult {
-    "moved": boolean;
-    "conflict": boolean;
-    "existingName": string;
-    "existingNames": string[] | null;
-}
-
-/**
  * ServerStatus reports whether the configured SyncNest desktop RPC service is reachable.
  */
 export interface ServerStatus {
@@ -98,14 +37,4 @@ export interface UpdateStatus {
     "state": string;
     "automatic": boolean;
     "updateAvailable": boolean;
-}
-
-/**
- * UploadResult summarizes one completed upload operation.
- */
-export interface UploadResult {
-    "files": number;
-    "folders": number;
-    "existing": number;
-    "bytes": number;
 }

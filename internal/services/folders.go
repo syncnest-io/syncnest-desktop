@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -76,9 +77,22 @@ type UploadResult struct {
 	synced   []syncedUploadEntry
 }
 
+// DownloadResult summarizes one completed download operation.
+type DownloadResult struct {
+	Files   int   `json:"files"`
+	Folders int   `json:"folders"`
+	Bytes   int64 `json:"bytes"`
+}
+
 type entryTransfer struct {
 	source string
 	target string
+}
+
+type downloadNode struct {
+	relativePath string
+	remote       remoteDirectoryEntry
+	children     []*downloadNode
 }
 
 type FolderService struct {
@@ -785,6 +799,286 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		}
 	}
 	return result, nil
+}
+
+// DownloadEntry downloads one server-only file or directory tree into its mounted root.
+func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	registeredFolder, folderID, err := s.store.findFolder(filepath.Clean(rootPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.remote == nil {
+		return nil, errors.New("未配置 SyncNest Server")
+	}
+	if registeredFolder.RemoteFolderID == "" {
+		return nil, errors.New("该根目录缺少服务器目录标识，请移除后重新添加")
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(registeredFolder.Path)
+	if err != nil {
+		return nil, fmt.Errorf("读取根文件夹: %w", err)
+	}
+	targetPath, relativePath, err := resolveDownloadTarget(registeredFolder.Path, resolvedRoot, path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(targetPath); err == nil {
+		return nil, errors.New("本地已存在同名项目")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("检查下载目标: %w", err)
+	}
+
+	root, err := buildDownloadNode(context.Background(), s.remote, registeredFolder.RemoteFolderID, relativePath)
+	if err != nil {
+		return nil, err
+	}
+	createdParents, err := ensureDownloadParents(resolvedRoot, filepath.Dir(targetPath))
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		for index := len(createdParents) - 1; index >= 0; index-- {
+			_ = os.Remove(createdParents[index])
+		}
+	}()
+
+	stagingDirectory, err := os.MkdirTemp(filepath.Dir(targetPath), ".syncnest-download-*")
+	if err != nil {
+		return nil, fmt.Errorf("创建下载临时目录: %w", err)
+	}
+	defer os.RemoveAll(stagingDirectory)
+	stagedPath := filepath.Join(stagingDirectory, root.remote.Name)
+	result := &DownloadResult{}
+	if err := s.writeDownloadNode(context.Background(), registeredFolder.RemoteFolderID, root, stagedPath, result); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(targetPath); err == nil {
+		return nil, errors.New("下载期间本地出现了同名项目")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("检查下载目标: %w", err)
+	}
+	if err := os.Rename(stagedPath, targetPath); err != nil {
+		return nil, fmt.Errorf("保存下载项目: %w", err)
+	}
+	committed = true
+
+	if err := s.store.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+		return nil, err
+	}
+	if err := s.saveDownloadBaselines(folderID, resolvedRoot, root); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func resolveDownloadTarget(registeredRoot, resolvedRoot, requestedPath string) (string, string, error) {
+	registeredAbs, err := filepath.Abs(registeredRoot)
+	if err != nil {
+		return "", "", fmt.Errorf("解析根目录: %w", err)
+	}
+	requestedAbs, err := filepath.Abs(requestedPath)
+	if err != nil {
+		return "", "", fmt.Errorf("解析下载路径: %w", err)
+	}
+	requestedAbs = filepath.Clean(requestedAbs)
+	var relativePath string
+	switch {
+	case pathWithinRoot(registeredAbs, requestedAbs):
+		relativePath, err = filepath.Rel(registeredAbs, requestedAbs)
+	case pathWithinRoot(resolvedRoot, requestedAbs):
+		relativePath, err = filepath.Rel(resolvedRoot, requestedAbs)
+	default:
+		return "", "", errors.New("不能下载到已添加文件夹之外")
+	}
+	if err != nil || relativePath == "." || relativePath == "" || filepath.IsAbs(relativePath) {
+		return "", "", errors.New("下载路径无效")
+	}
+	targetPath := filepath.Join(resolvedRoot, relativePath)
+	if !pathWithinRoot(resolvedRoot, targetPath) {
+		return "", "", errors.New("不能下载到已添加文件夹之外")
+	}
+
+	ancestor := filepath.Dir(targetPath)
+	for {
+		resolvedAncestor, resolveErr := filepath.EvalSymlinks(ancestor)
+		if resolveErr == nil {
+			if !pathWithinRoot(resolvedRoot, resolvedAncestor) {
+				return "", "", errors.New("不能下载到已添加文件夹之外")
+			}
+			break
+		}
+		if !errors.Is(resolveErr, os.ErrNotExist) {
+			return "", "", fmt.Errorf("检查下载目录: %w", resolveErr)
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", "", errors.New("下载目录无效")
+		}
+		ancestor = parent
+	}
+	return targetPath, filepath.ToSlash(relativePath), nil
+}
+
+func buildDownloadNode(ctx context.Context, remote folderRegistrar, folderID, relativePath string) (*downloadNode, error) {
+	parentPath := pathpkg.Dir(relativePath)
+	if parentPath == "." {
+		parentPath = ""
+	}
+	name := pathpkg.Base(relativePath)
+	entries, err := remote.ListDirectory(ctx, folderID, parentPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Name == name {
+			return buildDownloadNodeFromEntry(ctx, remote, folderID, relativePath, entry)
+		}
+	}
+	return nil, errors.New("服务器上的项目已不存在")
+}
+
+func buildDownloadNodeFromEntry(ctx context.Context, remote folderRegistrar, folderID, relativePath string, entry remoteDirectoryEntry) (*downloadNode, error) {
+	if entry.Name == "" || entry.Name == "." || entry.Name == ".." || filepath.Base(entry.Name) != entry.Name {
+		return nil, errors.New("SyncNest Server 返回了无效的目录条目")
+	}
+	node := &downloadNode{relativePath: relativePath, remote: entry}
+	if !entry.IsDirectory {
+		if entry.ContentHash == "" || entry.Size < 0 {
+			return nil, errors.New("SyncNest Server 返回了无效的文件信息")
+		}
+		return node, nil
+	}
+	children, err := remote.ListDirectory(ctx, folderID, relativePath)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(children))
+	for _, child := range children {
+		if _, exists := seen[child.Name]; exists {
+			return nil, errors.New("SyncNest Server 返回了重复的目录条目")
+		}
+		seen[child.Name] = struct{}{}
+		childPath := pathpkg.Join(relativePath, child.Name)
+		childNode, err := buildDownloadNodeFromEntry(ctx, remote, folderID, childPath, child)
+		if err != nil {
+			return nil, err
+		}
+		node.children = append(node.children, childNode)
+	}
+	return node, nil
+}
+
+func ensureDownloadParents(rootPath, parentPath string) ([]string, error) {
+	relativePath, err := filepath.Rel(rootPath, parentPath)
+	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
+		return nil, errors.New("下载目录无效")
+	}
+	created := make([]string, 0)
+	current := rootPath
+	if relativePath == "." {
+		return created, nil
+	}
+	for _, name := range strings.Split(relativePath, string(filepath.Separator)) {
+		current = filepath.Join(current, name)
+		info, statErr := os.Lstat(current)
+		if statErr == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return created, errors.New("下载路径的父项目不是本地文件夹")
+			}
+			continue
+		}
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return created, fmt.Errorf("检查下载目录: %w", statErr)
+		}
+		if err := os.Mkdir(current, 0o755); err != nil {
+			return created, fmt.Errorf("创建下载目录: %w", err)
+		}
+		created = append(created, current)
+	}
+	return created, nil
+}
+
+func (s *FolderService) writeDownloadNode(ctx context.Context, folderID string, node *downloadNode, destination string, result *DownloadResult) error {
+	if node.remote.IsDirectory {
+		if err := os.Mkdir(destination, 0o755); err != nil {
+			return fmt.Errorf("创建下载文件夹 %q: %w", node.remote.Name, err)
+		}
+		result.Folders++
+		for _, child := range node.children {
+			if err := s.writeDownloadNode(ctx, folderID, child, filepath.Join(destination, child.remote.Name), result); err != nil {
+				return err
+			}
+		}
+		if !node.remote.ModifiedAt.IsZero() {
+			if err := os.Chtimes(destination, node.remote.ModifiedAt, node.remote.ModifiedAt); err != nil {
+				return fmt.Errorf("设置下载文件夹时间: %w", err)
+			}
+		}
+		return nil
+	}
+
+	file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("创建下载文件 %q: %w", node.remote.Name, err)
+	}
+	downloaded, downloadErr := s.remote.DownloadFile(ctx, folderID, node.relativePath, file)
+	closeErr := file.Close()
+	if downloadErr != nil {
+		return downloadErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("保存下载文件 %q: %w", node.remote.Name, closeErr)
+	}
+	if downloaded.ID != node.remote.ID || downloaded.Revision != node.remote.Revision || downloaded.Name != node.remote.Name || downloaded.Size != node.remote.Size || downloaded.ContentHash != node.remote.ContentHash {
+		return errors.New("下载期间服务器文件已发生变化，请刷新后重试")
+	}
+	if !downloaded.ModifiedAt.IsZero() {
+		if err := os.Chtimes(destination, downloaded.ModifiedAt, downloaded.ModifiedAt); err != nil {
+			return fmt.Errorf("设置下载文件时间: %w", err)
+		}
+	}
+	result.Files++
+	result.Bytes += downloaded.Size
+	return nil
+}
+
+func (s *FolderService) saveDownloadBaselines(folderID int64, resolvedRoot string, node *downloadNode) error {
+	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(node.relativePath))
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return fmt.Errorf("读取已下载项目: %w", err)
+	}
+	if !node.remote.IsDirectory {
+		if err := s.store.updateEntryHash(folderID, node.relativePath, node.remote.ContentHash); err != nil {
+			return err
+		}
+	}
+	if err := s.store.saveEntrySyncBaseline(
+		folderID,
+		node.relativePath,
+		node.remote.ID,
+		node.remote.Revision,
+		node.remote.ContentHash,
+		info.Size(),
+		info.ModTime().Format(time.RFC3339Nano),
+	); err != nil {
+		return err
+	}
+	for _, child := range node.children {
+		if err := s.saveDownloadBaselines(folderID, resolvedRoot, child); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteEntry permanently deletes a file or child directory inside a registered folder.
