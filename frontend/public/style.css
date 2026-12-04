@@ -95,7 +95,11 @@ button { border: 0; }
 .icon-button.subtle:hover:not(:disabled) { background: rgba(255, 255, 255, 0.65); }
 
 .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid rgba(35, 39, 47, 0.09); }
-.connection-status { display: flex; align-items: flex-start; gap: 9px; padding: 8px 9px 4px; }
+.connection-status { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 8px 9px 4px; color: inherit; background: transparent; border-radius: 6px; text-align: left; }
+.connection-status.offline { cursor: pointer; }
+.connection-status.offline:hover { background: rgba(255, 255, 255, 0.54); }
+.connection-status.offline:focus-visible { outline: 2px solid rgba(28, 119, 218, 0.42); outline-offset: -2px; }
+.connection-status-copy { min-width: 0; }
 .connection-dot { flex: 0 0 8px; width: 8px; height: 8px; margin-top: 4px; background: #a8adb5; border-radius: 50%; box-shadow: 0 0 0 3px rgba(168, 173, 181, 0.16); }
 .connection-status.online .connection-dot { background: #2f9a61; box-shadow: 0 0 0 3px rgba(47, 154, 97, 0.14); }
 .connection-status.offline .connection-dot { background: #c84c4c; box-shadow: 0 0 0 3px rgba(200, 76, 76, 0.14); }
@@ -103,6 +107,7 @@ button { border: 0; }
 .connection-status strong, .connection-status span { display: block; }
 .connection-status strong { margin-bottom: 3px; color: #454a52; font-size: 11px; font-weight: 650; }
 .connection-status span { color: #8a8f97; font-size: 10px; line-height: 1.3; }
+.connection-wake-icon { flex: 0 0 auto; margin: 3px 0 0 auto; color: #a24a4a; }
 @keyframes connection-pulse { 50% { opacity: 0.42; } }
 @media (prefers-reduced-motion: reduce) { .connection-status.checking .connection-dot { animation: none; } }
 .settings-menu-item { display: grid; grid-template-columns: 19px minmax(0, 1fr) 14px; align-items: center; gap: 7px; width: 100%; height: 36px; padding: 0 9px; color: #51565e; background: transparent; border-radius: 6px; text-align: left; cursor: pointer; }

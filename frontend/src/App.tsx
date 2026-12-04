@@ -104,6 +104,7 @@ const releasesURL = `${projectURL}/releases`
 const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
+const serverCheckMaxAttempts = 2
 
 function storedBoolean(key: string, fallback: boolean) {
   const value = window.localStorage.getItem(key)
@@ -328,6 +329,7 @@ function App() {
   const [signingOut, setSigningOut] = useState(false)
   const [serverConnection, setServerConnection] = useState<ServerConnectionState>('checking')
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
+  const [serverWakeRequest, setServerWakeRequest] = useState(0)
   const serverCheckFailures = useRef(0)
   const [folders, setFolders] = useState<SyncedFolder[]>([])
   const [selectedRoot, setSelectedRoot] = useState('')
@@ -451,7 +453,7 @@ function App() {
 
     const recordFailure = (status?: ServerStatus) => {
       serverCheckFailures.current += 1
-      if (serverCheckFailures.current >= 2) {
+      if (serverCheckFailures.current >= serverCheckMaxAttempts) {
         if (status) setServerStatus(status)
         setServerConnection('offline')
         return
@@ -510,7 +512,7 @@ function App() {
       document.removeEventListener('visibilitychange', checkWhenVisible)
       window.removeEventListener('focus', checkWhenFocused)
     }
-  }, [authSession])
+  }, [authSession, serverWakeRequest])
 
   useEffect(() => {
     window.localStorage.setItem(preferences.viewMode, viewMode)
@@ -1354,6 +1356,24 @@ function App() {
   const serverConnectionTitle = serverConnection === 'online' && serverStatus
     ? [serverConnectionLabel, serverStatus.serverVersion ? `v${serverStatus.serverVersion}` : '', `${serverStatus.latencyMs} ms`].filter(Boolean).join(' · ')
     : serverStatus?.message || serverConnectionLabel
+  const wakeServer = () => {
+    if (serverConnection !== 'offline') return
+    setServerConnection('checking')
+    setServerStatus(null)
+    setServerWakeRequest((request) => request + 1)
+  }
+  const serverConnectionContent = (
+    <>
+      <div className="connection-dot" />
+      <div className="connection-status-copy">
+        <strong>{serverConnectionLabel}</strong>
+        <span title={serverConnection === 'offline' ? undefined : authSession.serverUrl}>
+          {serverConnection === 'offline' ? '点击唤醒' : authSession.serverUrl.replace(/^https?:\/\//, '')}
+        </span>
+      </div>
+      {serverConnection === 'offline' && <RefreshCw className="connection-wake-icon" size={13} />}
+    </>
+  )
 
   return (
     <div className="app-shell">
@@ -1401,13 +1421,21 @@ function App() {
         </nav>
 
         <div className="sidebar-footer">
-          <div className={`connection-status ${serverConnection}`} title={serverConnectionTitle}>
-            <div className="connection-dot" />
-            <div>
-              <strong>{serverConnectionLabel}</strong>
-              <span title={authSession.serverUrl}>{authSession.serverUrl.replace(/^https?:\/\//, '')}</span>
+          {serverConnection === 'offline' ? (
+            <button
+              className="connection-status offline"
+              type="button"
+              onClick={wakeServer}
+              title={`${serverConnectionTitle}，点击唤醒`}
+              aria-label="服务器离线，点击唤醒"
+            >
+              {serverConnectionContent}
+            </button>
+          ) : (
+            <div className={`connection-status ${serverConnection}`} title={serverConnectionTitle}>
+              {serverConnectionContent}
             </div>
-          </div>
+          )}
           <button
             className={`settings-menu-item${appView === 'settings' ? ' active' : ''}`}
             type="button"
