@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 
 const (
 	uploadRequestTimeout = 30 * time.Minute
-	uploadChunkSize      = 256 * 1024
+	uploadReadBufferSize = 256 * 1024
 )
 
 type folderRegistrar interface {
@@ -80,13 +81,14 @@ type serverFolderRegistrar struct {
 	credentials        serverCredentials
 	newClient          desktopServiceClientFactory
 	newDirectoryClient directoryServiceClientFactory
+	httpClient         *http.Client
 }
 
 func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serverFolderRegistrar {
 	// RPC contexts bound each request. A client-wide timeout would terminate
-	// large streaming uploads after the short unary request deadline.
+	// large file transfers after the short unary request deadline.
 	httpClient := &http.Client{}
-	return newServerFolderRegistrarWithClients(
+	registrar := newServerFolderRegistrarWithClients(
 		credentials,
 		func(baseURL string) desktopv1.DesktopServiceClient {
 			transport := connecthttp.NewTransport(httpClient, strings.TrimRight(baseURL, "/"))
@@ -97,6 +99,8 @@ func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serve
 			return desktopv1.NewDirectoryServiceClient(connect.NewClient(transport))
 		},
 	)
+	registrar.httpClient = httpClient
+	return registrar
 }
 
 // newServerFolderRegistrar keeps in-process transport tests independent from HTTP.
@@ -126,6 +130,7 @@ func newServerFolderRegistrarWithClients(
 		credentials:        credentials,
 		newClient:          newClient,
 		newDirectoryClient: newDirectoryClient,
+		httpClient:         http.DefaultClient,
 	}
 }
 
@@ -133,7 +138,7 @@ type staticServerCredentials struct {
 	accessToken func() string
 }
 
-func (*staticServerCredentials) ServerURL() string { return "in-process" }
+func (*staticServerCredentials) ServerURL() string { return "http://in-process" }
 
 func (c *staticServerCredentials) AccessToken(context.Context) (string, error) {
 	token := strings.TrimSpace(c.accessToken())
@@ -324,41 +329,24 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 
 	requestContext, cancel := context.WithTimeout(ctx, uploadRequestTimeout)
 	defer cancel()
-	request := &desktopv1.DownloadFileRequest{FolderId: folderID, RelativePath: relativePath}
-	entry, received, err := downloadFileWithToken(requestContext, client, token, request, destination)
-	if !received && connect.CodeOf(err) == connect.CodeUnauthenticated {
+	request := &desktopv1.PrepareDownloadRequest{FolderId: folderID, RelativePath: relativePath}
+	response, err := callPrepareDownload(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		entry, _, err = downloadFileWithToken(requestContext, client, token, request, destination)
+		response, err = callPrepareDownload(requestContext, client, token, request)
 	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapDownloadError(err)
 	}
-	return entry, nil
-}
-
-func downloadFileWithToken(
-	ctx context.Context,
-	client desktopv1.DesktopServiceClient,
-	token string,
-	request *desktopv1.DownloadFileRequest,
-	destination io.Writer,
-) (remoteDirectoryEntry, bool, error) {
-	requestContext, callInfo := connect.NewClientContext(ctx)
-	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
-	stream, err := client.DownloadFile(requestContext, request)
-	if err != nil {
-		return remoteDirectoryEntry{}, false, err
-	}
-	first, err := stream.Receive()
-	if err != nil {
-		return remoteDirectoryEntry{}, false, err
-	}
-	metadata := first.GetMetadata()
+	metadata := response.GetEntry()
 	if metadata == nil || metadata.GetId() == "" || metadata.GetRevision() == 0 || metadata.GetKind() != "file" || metadata.GetContentHash() == "" {
-		return remoteDirectoryEntry{}, true, errors.New("SyncNest Server 返回的下载文件信息无效")
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 返回的下载文件信息无效")
+	}
+	if response.GetDownloadUrl() == "" {
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回下载地址")
 	}
 	modifiedAt := time.Time{}
 	if metadata.GetModifiedAt() != nil && metadata.GetModifiedAt().CheckValid() == nil {
@@ -372,40 +360,48 @@ func downloadFileWithToken(
 		ContentHash: metadata.GetContentHash(),
 		ModifiedAt:  modifiedAt,
 	}
-	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(destination, hasher), &downloadStreamReader{stream: stream})
+	written, checksum, status, err := r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination)
+	if status == http.StatusUnauthorized {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteDirectoryEntry{}, refreshErr
+		}
+		written, checksum, status, err = r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination)
+	}
 	if err != nil {
-		return remoteDirectoryEntry{}, true, err
+		return remoteDirectoryEntry{}, mapFileHTTPError("下载文件", status, err)
 	}
-	if written != entry.Size || hex.EncodeToString(hasher.Sum(nil)) != entry.ContentHash {
-		return remoteDirectoryEntry{}, true, errors.New("下载文件大小或校验和不匹配")
+	if written != entry.Size || checksum != entry.ContentHash {
+		return remoteDirectoryEntry{}, errors.New("下载文件大小或校验和不匹配")
 	}
-	return entry, true, nil
+	return entry, nil
 }
 
-type downloadStreamReader struct {
-	stream  desktopv1.DesktopServiceDownloadFileClientStream
-	pending []byte
-}
-
-func (r *downloadStreamReader) Read(destination []byte) (int, error) {
-	for len(r.pending) == 0 {
-		response, err := r.stream.Receive()
-		if err != nil {
-			return 0, err
-		}
-		switch payload := response.GetPayload().(type) {
-		case *desktopv1.DownloadFileResponse_Chunk:
-			r.pending = payload.Chunk
-		case *desktopv1.DownloadFileResponse_Metadata:
-			return 0, errors.New("SyncNest Server 重复返回了下载文件信息")
-		default:
-			return 0, errors.New("SyncNest Server 返回了空的下载数据")
-		}
+func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token string, destination io.Writer) (int64, string, int, error) {
+	fileURL, err := r.resolveFileURL(rawURL)
+	if err != nil {
+		return 0, "", 0, err
 	}
-	read := copy(destination, r.pending)
-	r.pending = r.pending[read:]
-	return read, nil
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("创建下载请求: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := r.httpClient.Do(request)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("下载文件: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
+		return 0, "", response.StatusCode, fmt.Errorf("下载文件: SyncNest Server 返回 HTTP %d", response.StatusCode)
+	}
+	hasher := sha256.New()
+	written, err := io.Copy(io.MultiWriter(destination, hasher), response.Body)
+	if err != nil {
+		return written, "", response.StatusCode, fmt.Errorf("接收下载内容: %w", err)
+	}
+	return written, hex.EncodeToString(hasher.Sum(nil)), response.StatusCode, nil
 }
 
 func (r *serverFolderRegistrar) addDirectory(ctx context.Context, folderID, parentID, name string, modifiedAt time.Time) (string, error) {
@@ -615,67 +611,111 @@ func (r *serverFolderRegistrar) uploadFile(
 
 	requestContext, cancel := context.WithTimeout(ctx, uploadRequestTimeout)
 	defer cancel()
-	requestContext, callInfo := connect.NewClientContext(requestContext)
-	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
-	stream, err := client.UploadFile(requestContext)
+	prepareRequest := &desktopv1.PrepareUploadRequest{
+		FolderId:            folderID,
+		ParentId:            parentID,
+		Name:                node.name,
+		Size:                uint64(node.size),
+		ContentHash:         contentHash,
+		MediaType:           mediaType,
+		ModifiedAt:          timestamppb.New(node.modifiedAt),
+		ExpectedEntryId:     baseline.remoteEntryID,
+		ExpectedRevision:    baseline.remoteRevision,
+		ExpectedContentHash: baseline.contentHash,
+	}
+	prepared, err := callPrepareUpload(requestContext, client, token, prepareRequest)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, err = r.credentials.ForceRefresh(requestContext)
+		if err == nil {
+			prepared, err = callPrepareUpload(requestContext, client, token, prepareRequest)
+		}
+	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapUploadError(err)
 	}
-	if err := stream.Send(&desktopv1.UploadFileRequest{
-		Payload: &desktopv1.UploadFileRequest_Metadata{Metadata: &desktopv1.UploadFileMetadata{
-			FolderId:            folderID,
-			ParentId:            parentID,
-			Name:                node.name,
-			Size:                uint64(node.size),
-			ContentHash:         contentHash,
-			MediaType:           mediaType,
-			ModifiedAt:          timestamppb.New(node.modifiedAt),
-			ExpectedEntryId:     baseline.remoteEntryID,
-			ExpectedRevision:    baseline.remoteRevision,
-			ExpectedContentHash: baseline.contentHash,
-		}},
-	}); err != nil {
-		return receiveUploadResponse(stream, contentHash)
+	if prepared.GetUploadId() == "" || prepared.GetUploadUrl() == "" {
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回有效的上传会话")
 	}
 
-	file, err := os.Open(node.path)
+	status, err := r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.path, node.size, mediaType)
+	if status == http.StatusUnauthorized {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteDirectoryEntry{}, refreshErr
+		}
+		status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.path, node.size, mediaType)
+	}
 	if err != nil {
-		return remoteDirectoryEntry{}, fmt.Errorf("打开文件: %w", err)
+		_ = callAbortUpload(requestContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
+		return remoteDirectoryEntry{}, mapFileHTTPError("上传文件", status, err)
 	}
-	defer file.Close()
-	buffer := make([]byte, uploadChunkSize)
-	for {
-		read, readErr := file.Read(buffer)
-		if read > 0 {
-			chunk := append([]byte(nil), buffer[:read]...)
-			if err := stream.Send(&desktopv1.UploadFileRequest{
-				Payload: &desktopv1.UploadFileRequest_Chunk{Chunk: chunk},
-			}); err != nil {
-				return receiveUploadResponse(stream, contentHash)
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return remoteDirectoryEntry{}, fmt.Errorf("读取文件: %w", readErr)
-		}
-	}
-	return receiveUploadResponse(stream, contentHash)
-}
 
-func receiveUploadResponse(stream desktopv1.DesktopServiceUploadFileClientStream, expectedHash string) (remoteDirectoryEntry, error) {
-	response, err := stream.CloseAndReceive()
+	completed, err := callCompleteUpload(requestContext, client, token, &desktopv1.CompleteUploadRequest{UploadId: prepared.GetUploadId()})
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteDirectoryEntry{}, refreshErr
+		}
+		completed, err = callCompleteUpload(requestContext, client, token, &desktopv1.CompleteUploadRequest{UploadId: prepared.GetUploadId()})
+	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapUploadError(err)
 	}
-	if response.GetEntry() == nil {
-		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回已上传的文件")
-	}
-	entry := response.GetEntry()
-	if entry.GetId() == "" || entry.GetRevision() == 0 || entry.GetKind() != "file" || entry.GetContentHash() != expectedHash {
+	entry := completed.GetEntry()
+	if entry == nil || entry.GetId() == "" || entry.GetRevision() == 0 || entry.GetKind() != "file" || entry.GetContentHash() != contentHash {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 返回的文件版本或校验和无效")
 	}
+	return remoteEntryFromProto(entry), nil
+}
+
+func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, filePath string, size int64, mediaType string) (int, error) {
+	fileURL, err := r.resolveFileURL(rawURL)
+	if err != nil {
+		return 0, err
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		return 0, fmt.Errorf("打开文件: %w", err)
+	}
+	defer file.Close()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, file)
+	if err != nil {
+		return 0, fmt.Errorf("创建上传请求: %w", err)
+	}
+	request.ContentLength = size
+	request.Header.Set("Authorization", "Bearer "+token)
+	if mediaType != "" {
+		request.Header.Set("Content-Type", mediaType)
+	}
+	response, err := r.httpClient.Do(request)
+	if err != nil {
+		return 0, fmt.Errorf("上传文件: %w", err)
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
+	if response.StatusCode != http.StatusNoContent {
+		return response.StatusCode, fmt.Errorf("SyncNest Server 返回 HTTP %d", response.StatusCode)
+	}
+	return response.StatusCode, nil
+}
+
+func (r *serverFolderRegistrar) resolveFileURL(rawURL string) (string, error) {
+	base, err := url.Parse(strings.TrimRight(r.credentials.ServerURL(), "/") + "/")
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return "", errors.New("SyncNest Server 地址无效")
+	}
+	reference, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("解析文件地址: %w", err)
+	}
+	resolved := base.ResolveReference(reference)
+	if resolved.Scheme != base.Scheme || resolved.Host != base.Host {
+		return "", errors.New("SyncNest Server 返回了跨站文件地址")
+	}
+	return resolved.String(), nil
+}
+
+func remoteEntryFromProto(entry *desktopv1.DriveEntry) remoteDirectoryEntry {
 	modifiedAt := time.Time{}
 	if entry.GetModifiedAt() != nil && entry.GetModifiedAt().CheckValid() == nil {
 		modifiedAt = entry.GetModifiedAt().AsTime()
@@ -688,7 +728,7 @@ func receiveUploadResponse(stream desktopv1.DesktopServiceUploadFileClientStream
 		ContentHash: entry.GetContentHash(),
 		IsDirectory: entry.GetKind() == "directory",
 		ModifiedAt:  modifiedAt,
-	}, nil
+	}
 }
 
 func (r *serverFolderRegistrar) authenticatedClient(ctx context.Context) (desktopv1.DesktopServiceClient, string, error) {
@@ -744,6 +784,31 @@ func callListDirectory(ctx context.Context, client desktopv1.DesktopServiceClien
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.ListDirectory(requestContext, request)
+}
+
+func callPrepareUpload(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.PrepareUploadRequest) (*desktopv1.PrepareUploadResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.PrepareUpload(requestContext, request)
+}
+
+func callCompleteUpload(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.CompleteUploadRequest) (*desktopv1.CompleteUploadResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.CompleteUpload(requestContext, request)
+}
+
+func callAbortUpload(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.AbortUploadRequest) error {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	_, err := client.AbortUpload(requestContext, request)
+	return err
+}
+
+func callPrepareDownload(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.PrepareDownloadRequest) (*desktopv1.PrepareDownloadResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.PrepareDownload(requestContext, request)
 }
 
 func callListFolders(ctx context.Context, client desktopv1.DirectoryServiceClient, token string, request *desktopv1.ListFoldersRequest) (*desktopv1.ListFoldersResponse, error) {
@@ -828,7 +893,7 @@ func inspectUploadFile(node *uploadNode) (string, string, error) {
 	hasher := sha256.New()
 	header := make([]byte, 512)
 	headerSize := 0
-	buffer := make([]byte, uploadChunkSize)
+	buffer := make([]byte, uploadReadBufferSize)
 	var total int64
 	for {
 		read, readErr := file.Read(buffer)
@@ -873,5 +938,20 @@ func mapUploadError(err error) error {
 		return errors.New("服务器文件已被其他客户端修改，请刷新后处理冲突")
 	default:
 		return errors.New("SyncNest Server 上传文件失败")
+	}
+}
+
+func mapFileHTTPError(operation string, status int, err error) error {
+	switch status {
+	case http.StatusUnauthorized:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case http.StatusNotFound, http.StatusGone:
+		return fmt.Errorf("%s失败: 文件会话已失效", operation)
+	case http.StatusConflict:
+		return fmt.Errorf("%s失败: 文件会话状态冲突", operation)
+	case http.StatusUnprocessableEntity:
+		return fmt.Errorf("%s失败: 文件大小或校验和不匹配", operation)
+	default:
+		return fmt.Errorf("%s失败: %w", operation, err)
 	}
 }

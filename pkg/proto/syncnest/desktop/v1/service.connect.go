@@ -36,11 +36,17 @@ const (
 	// DesktopServiceDeleteFolderProcedure is the procedure name of the DesktopService's DeleteFolder
 	// RPC.
 	DesktopServiceDeleteFolderProcedure = "/syncnest.desktop.v1.DesktopService/DeleteFolder"
-	// DesktopServiceUploadFileProcedure is the procedure name of the DesktopService's UploadFile RPC.
-	DesktopServiceUploadFileProcedure = "/syncnest.desktop.v1.DesktopService/UploadFile"
-	// DesktopServiceDownloadFileProcedure is the procedure name of the DesktopService's DownloadFile
+	// DesktopServicePrepareUploadProcedure is the procedure name of the DesktopService's PrepareUpload
 	// RPC.
-	DesktopServiceDownloadFileProcedure = "/syncnest.desktop.v1.DesktopService/DownloadFile"
+	DesktopServicePrepareUploadProcedure = "/syncnest.desktop.v1.DesktopService/PrepareUpload"
+	// DesktopServiceCompleteUploadProcedure is the procedure name of the DesktopService's
+	// CompleteUpload RPC.
+	DesktopServiceCompleteUploadProcedure = "/syncnest.desktop.v1.DesktopService/CompleteUpload"
+	// DesktopServiceAbortUploadProcedure is the procedure name of the DesktopService's AbortUpload RPC.
+	DesktopServiceAbortUploadProcedure = "/syncnest.desktop.v1.DesktopService/AbortUpload"
+	// DesktopServicePrepareDownloadProcedure is the procedure name of the DesktopService's
+	// PrepareDownload RPC.
+	DesktopServicePrepareDownloadProcedure = "/syncnest.desktop.v1.DesktopService/PrepareDownload"
 )
 
 var (
@@ -79,18 +85,32 @@ var (
 			Procedure:  DesktopServiceDeleteFolderProcedure,
 		}
 	})
-	desktopServiceUploadFileSpec = sync.OnceValue(func() connect.Spec {
+	desktopServicePrepareUploadSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeClient,
-			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("UploadFile"),
-			Procedure:  DesktopServiceUploadFileProcedure,
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("PrepareUpload"),
+			Procedure:  DesktopServicePrepareUploadProcedure,
 		}
 	})
-	desktopServiceDownloadFileSpec = sync.OnceValue(func() connect.Spec {
+	desktopServiceCompleteUploadSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
-			StreamType: connect.StreamTypeServer,
-			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("DownloadFile"),
-			Procedure:  DesktopServiceDownloadFileProcedure,
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("CompleteUpload"),
+			Procedure:  DesktopServiceCompleteUploadProcedure,
+		}
+	})
+	desktopServiceAbortUploadSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("AbortUpload"),
+			Procedure:  DesktopServiceAbortUploadProcedure,
+		}
+	})
+	desktopServicePrepareDownloadSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("PrepareDownload"),
+			Procedure:  DesktopServicePrepareDownloadProcedure,
 		}
 	})
 )
@@ -102,65 +122,16 @@ type DesktopServiceClient interface {
 	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
-	UploadFile(context.Context) (DesktopServiceUploadFileClientStream, error)
-	DownloadFile(context.Context, *DownloadFileRequest) (DesktopServiceDownloadFileClientStream, error)
+	PrepareUpload(context.Context, *PrepareUploadRequest) (*PrepareUploadResponse, error)
+	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
+	AbortUpload(context.Context, *AbortUploadRequest) (*AbortUploadResponse, error)
+	PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error)
 }
 
 // NewDesktopServiceClient constructs a client for the syncnest.desktop.v1.DesktopService service.
 // Multiple service clients may share a single connect.Client.
 func NewDesktopServiceClient(client *connect.Client) DesktopServiceClient {
 	return &desktopServiceClient{client: client}
-}
-
-// DesktopServiceUploadFileClientStream is the client stream for the DesktopService's UploadFile
-// RPC.
-type DesktopServiceUploadFileClientStream struct {
-	stream connect.ClientStream
-}
-
-// SendHeaders opens the stream and flushes the request headers without a message. The first Send or
-// Receive does this implicitly.
-func (s DesktopServiceUploadFileClientStream) SendHeaders() error {
-	return s.stream.SendHeaders()
-}
-
-// Send sends a request message to the server.
-func (s DesktopServiceUploadFileClientStream) Send(req *UploadFileRequest) error {
-	return s.stream.Send(req)
-}
-
-// CloseAndReceive closes the request side of the stream and returns the single response message. It
-// reads the stream to completion to release its resources.
-func (s DesktopServiceUploadFileClientStream) CloseAndReceive() (*UploadFileResponse, error) {
-	if err := s.stream.CloseSend(); err != nil {
-		return nil, err
-	}
-	var res UploadFileResponse
-	if err := s.stream.Receive(&res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-// DesktopServiceDownloadFileClientStream is the client stream for the DesktopService's DownloadFile
-// RPC.
-type DesktopServiceDownloadFileClientStream struct {
-	stream connect.ClientStream
-}
-
-// Receive returns the next response message from the server.
-func (s DesktopServiceDownloadFileClientStream) Receive() (*DownloadFileResponse, error) {
-	var res DownloadFileResponse
-	if err := s.stream.Receive(&res); err != nil {
-		return nil, err
-	}
-	return &res, nil
-}
-
-// Close releases the stream's resources. It is idempotent and is typically deferred to clean up a
-// stream abandoned before io.EOF.
-func (s DesktopServiceDownloadFileClientStream) Close() error {
-	return s.stream.Close()
 }
 
 // DesktopServiceHandler is an implementation of the syncnest.desktop.v1.DesktopService service.
@@ -170,8 +141,10 @@ type DesktopServiceHandler interface {
 	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
-	UploadFile(context.Context, DesktopServiceUploadFileServerStream) (*UploadFileResponse, error)
-	DownloadFile(context.Context, *DownloadFileRequest, DesktopServiceDownloadFileServerStream) error
+	PrepareUpload(context.Context, *PrepareUploadRequest) (*PrepareUploadResponse, error)
+	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
+	AbortUpload(context.Context, *AbortUploadRequest) (*AbortUploadResponse, error)
+	PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error)
 }
 
 // RegisterDesktopServiceHandler registers svc as the syncnest.desktop.v1.DesktopService
@@ -184,40 +157,11 @@ func RegisterDesktopServiceHandler(server *connect.Server, svc DesktopServiceHan
 		connect.Method{Spec: desktopServiceAddDirectorySpec(), Handler: adapter.addDirectory},
 		connect.Method{Spec: desktopServiceListDirectorySpec(), Handler: adapter.listDirectory},
 		connect.Method{Spec: desktopServiceDeleteFolderSpec(), Handler: adapter.deleteFolder},
-		connect.Method{Spec: desktopServiceUploadFileSpec(), Handler: adapter.uploadFile},
-		connect.Method{Spec: desktopServiceDownloadFileSpec(), Handler: adapter.downloadFile},
+		connect.Method{Spec: desktopServicePrepareUploadSpec(), Handler: adapter.prepareUpload},
+		connect.Method{Spec: desktopServiceCompleteUploadSpec(), Handler: adapter.completeUpload},
+		connect.Method{Spec: desktopServiceAbortUploadSpec(), Handler: adapter.abortUpload},
+		connect.Method{Spec: desktopServicePrepareDownloadSpec(), Handler: adapter.prepareDownload},
 	)
-}
-
-// DesktopServiceUploadFileServerStream is the server stream for the DesktopService's UploadFile
-// RPC.
-type DesktopServiceUploadFileServerStream struct {
-	stream connect.ServerStream
-}
-
-// Receive returns the next request message from the client.
-func (s DesktopServiceUploadFileServerStream) Receive() (*UploadFileRequest, error) {
-	var req UploadFileRequest
-	if err := s.stream.Receive(&req); err != nil {
-		return nil, err
-	}
-	return &req, nil
-}
-
-// DesktopServiceDownloadFileServerStream is the server stream for the DesktopService's DownloadFile
-// RPC.
-type DesktopServiceDownloadFileServerStream struct {
-	stream connect.ServerStream
-}
-
-// SendHeaders flushes the response headers without a message. The first Send does this implicitly.
-func (s DesktopServiceDownloadFileServerStream) SendHeaders() error {
-	return s.stream.SendHeaders()
-}
-
-// Send sends a response message to the client.
-func (s DesktopServiceDownloadFileServerStream) Send(res *DownloadFileResponse) error {
-	return s.stream.Send(res)
 }
 
 // UnimplementedDesktopServiceHandler returns CodeUnimplemented from all methods.
@@ -243,12 +187,20 @@ func (UnimplementedDesktopServiceHandler) DeleteFolder(context.Context, *DeleteF
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.DeleteFolder is not implemented")
 }
 
-func (UnimplementedDesktopServiceHandler) UploadFile(context.Context, DesktopServiceUploadFileServerStream) (*UploadFileResponse, error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.UploadFile is not implemented")
+func (UnimplementedDesktopServiceHandler) PrepareUpload(context.Context, *PrepareUploadRequest) (*PrepareUploadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.PrepareUpload is not implemented")
 }
 
-func (UnimplementedDesktopServiceHandler) DownloadFile(context.Context, *DownloadFileRequest, DesktopServiceDownloadFileServerStream) error {
-	return connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.DownloadFile is not implemented")
+func (UnimplementedDesktopServiceHandler) CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.CompleteUpload is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) AbortUpload(context.Context, *AbortUploadRequest) (*AbortUploadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.AbortUpload is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.PrepareDownload is not implemented")
 }
 
 type desktopServiceClient struct {
@@ -295,20 +247,36 @@ func (c *desktopServiceClient) DeleteFolder(ctx context.Context, req *DeleteFold
 	return &res, nil
 }
 
-func (c *desktopServiceClient) UploadFile(ctx context.Context) (DesktopServiceUploadFileClientStream, error) {
-	stream, err := c.client.CallClientStream(ctx, desktopServiceUploadFileSpec())
-	if err != nil {
-		return DesktopServiceUploadFileClientStream{}, err
+func (c *desktopServiceClient) PrepareUpload(ctx context.Context, req *PrepareUploadRequest) (*PrepareUploadResponse, error) {
+	var res PrepareUploadResponse
+	if err := c.client.CallUnary(ctx, desktopServicePrepareUploadSpec(), req, &res); err != nil {
+		return nil, err
 	}
-	return DesktopServiceUploadFileClientStream{stream: stream}, nil
+	return &res, nil
 }
 
-func (c *desktopServiceClient) DownloadFile(ctx context.Context, req *DownloadFileRequest) (DesktopServiceDownloadFileClientStream, error) {
-	stream, err := c.client.CallServerStream(ctx, desktopServiceDownloadFileSpec(), req)
-	if err != nil {
-		return DesktopServiceDownloadFileClientStream{}, err
+func (c *desktopServiceClient) CompleteUpload(ctx context.Context, req *CompleteUploadRequest) (*CompleteUploadResponse, error) {
+	var res CompleteUploadResponse
+	if err := c.client.CallUnary(ctx, desktopServiceCompleteUploadSpec(), req, &res); err != nil {
+		return nil, err
 	}
-	return DesktopServiceDownloadFileClientStream{stream: stream}, nil
+	return &res, nil
+}
+
+func (c *desktopServiceClient) AbortUpload(ctx context.Context, req *AbortUploadRequest) (*AbortUploadResponse, error) {
+	var res AbortUploadResponse
+	if err := c.client.CallUnary(ctx, desktopServiceAbortUploadSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) PrepareDownload(ctx context.Context, req *PrepareDownloadRequest) (*PrepareDownloadResponse, error) {
+	var res PrepareDownloadResponse
+	if err := c.client.CallUnary(ctx, desktopServicePrepareDownloadSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 type desktopServiceHandler struct{ svc DesktopServiceHandler }
@@ -373,18 +341,50 @@ func (h desktopServiceHandler) deleteFolder(ctx context.Context, _ connect.Spec,
 	return stream.Send(res)
 }
 
-func (h desktopServiceHandler) uploadFile(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	res, err := h.svc.UploadFile(ctx, DesktopServiceUploadFileServerStream{stream: stream})
+func (h desktopServiceHandler) prepareUpload(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req PrepareUploadRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PrepareUpload(ctx, &req)
 	if err != nil {
 		return err
 	}
 	return stream.Send(res)
 }
 
-func (h desktopServiceHandler) downloadFile(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
-	var req DownloadFileRequest
+func (h desktopServiceHandler) completeUpload(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req CompleteUploadRequest
 	if err := stream.Receive(&req); err != nil {
 		return err
 	}
-	return h.svc.DownloadFile(ctx, &req, DesktopServiceDownloadFileServerStream{stream: stream})
+	res, err := h.svc.CompleteUpload(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) abortUpload(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req AbortUploadRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AbortUpload(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) prepareDownload(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req PrepareDownloadRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PrepareDownload(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -118,6 +119,9 @@ type uploadTestDesktopService struct {
 	existingFiles map[string]string
 	folders       []uploadedFolder
 	files         []uploadedFile
+	uploads       map[string]*uploadedFile
+	completeErr   error
+	abortCalls    int
 }
 
 func (s *uploadTestDesktopService) AddDirectory(ctx context.Context, request *desktopv1.AddDirectoryRequest) (*desktopv1.AddDirectoryResponse, error) {
@@ -163,17 +167,9 @@ func (s *uploadTestDesktopService) ListDirectory(ctx context.Context, request *d
 	return nil, connect.NewError(connect.CodeNotFound, "directory not found")
 }
 
-func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream desktopv1.DesktopServiceUploadFileServerStream) (*desktopv1.UploadFileResponse, error) {
+func (s *uploadTestDesktopService) PrepareUpload(ctx context.Context, metadata *desktopv1.PrepareUploadRequest) (*desktopv1.PrepareUploadResponse, error) {
 	if err := requireTestBearer(ctx, s.wantToken); err != nil {
 		return nil, err
-	}
-	first, err := stream.Receive()
-	if err != nil {
-		return nil, err
-	}
-	metadata := first.GetMetadata()
-	if metadata == nil {
-		return nil, connect.NewError(connect.CodeInvalidArgument, "metadata required")
 	}
 	if s.existingNames[metadata.GetName()] && metadata.GetExpectedRevision() == 0 {
 		return nil, connect.NewError(connect.CodeAlreadyExists, "file already exists")
@@ -189,30 +185,46 @@ func (s *uploadTestDesktopService) UploadFile(ctx context.Context, stream deskto
 		expectedRevision:    metadata.GetExpectedRevision(),
 		expectedContentHash: metadata.GetExpectedContentHash(),
 	}
-	for {
-		request, err := stream.Receive()
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, err
-		}
-		if request.GetMetadata() != nil {
-			return nil, connect.NewError(connect.CodeInvalidArgument, "duplicate metadata")
-		}
-		file.content = append(file.content, request.GetChunk()...)
+	if s.uploads == nil {
+		s.uploads = make(map[string]*uploadedFile)
 	}
-	s.files = append(s.files, file)
+	uploadID := fmt.Sprintf("upload-%d", len(s.uploads)+1)
+	s.uploads[uploadID] = &file
+	return &desktopv1.PrepareUploadResponse{UploadId: uploadID, UploadUrl: "/files/uploads/" + uploadID}, nil
+}
+
+func (s *uploadTestDesktopService) CompleteUpload(ctx context.Context, request *desktopv1.CompleteUploadRequest) (*desktopv1.CompleteUploadResponse, error) {
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	file := s.uploads[request.GetUploadId()]
+	if file == nil {
+		return nil, connect.NewError(connect.CodeNotFound, "upload not found")
+	}
+	s.files = append(s.files, *file)
+	delete(s.uploads, request.GetUploadId())
+	if s.completeErr != nil {
+		return nil, s.completeErr
+	}
 	entryID := fmt.Sprintf("file-%d", len(s.files))
 	revision := uint64(1)
-	if metadata.GetExpectedRevision() > 0 {
-		entryID = metadata.GetExpectedEntryId()
-		revision = metadata.GetExpectedRevision() + 1
+	if file.expectedRevision > 0 {
+		entryID = file.expectedEntryID
+		revision = file.expectedRevision + 1
 	}
-	return &desktopv1.UploadFileResponse{Entry: &desktopv1.DriveEntry{
+	return &desktopv1.CompleteUploadResponse{Entry: &desktopv1.DriveEntry{
 		Id: entryID, ParentId: file.parentID, Name: file.name, Size: file.size,
 		Revision: revision, ContentHash: file.contentHash, Kind: "file",
 	}}, nil
+}
+
+func (s *uploadTestDesktopService) AbortUpload(ctx context.Context, request *desktopv1.AbortUploadRequest) (*desktopv1.AbortUploadResponse, error) {
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	s.abortCalls++
+	delete(s.uploads, request.GetUploadId())
+	return &desktopv1.AbortUploadResponse{}, nil
 }
 
 func requireTestBearer(ctx context.Context, token string) error {
@@ -453,7 +465,7 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 	}
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
-	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar := newUploadTestRegistrar(t, service)
 	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil)
 	if err != nil {
 		t.Fatalf("upload directory: %v", err)
@@ -493,7 +505,7 @@ func TestServerFolderRegistrarRejectsExistingFileWithoutBaseline(t *testing.T) {
 		wantToken:     "access-token",
 		existingNames: map[string]bool{"existing.txt": true},
 	}
-	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar := newUploadTestRegistrar(t, service)
 	_, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil)
 	if err == nil || err.Error() != "上传文件 \"existing.txt\": SyncNest Server 中已存在同名项目" {
 		t.Fatalf("upload existing file error = %v", err)
@@ -513,7 +525,7 @@ func TestServerFolderRegistrarUpdatesUsingStoredBaseline(t *testing.T) {
 		wantToken:     "access-token",
 		existingNames: map[string]bool{"existing.txt": true},
 	}
-	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar := newUploadTestRegistrar(t, service)
 	baselines := map[string]entrySyncBaseline{
 		"existing.txt": {remoteEntryID: "file-9", remoteRevision: 4, contentHash: fmt.Sprintf("%x", sha256.Sum256([]byte("previous content")))},
 	}
@@ -526,6 +538,24 @@ func TestServerFolderRegistrarUpdatesUsingStoredBaseline(t *testing.T) {
 	}
 	if len(service.files) != 1 || service.files[0].expectedEntryID != "file-9" || service.files[0].expectedRevision != 4 || service.files[0].expectedContentHash == "" {
 		t.Fatalf("uploaded file = %#v", service.files)
+	}
+}
+
+func TestServerFolderRegistrarDoesNotAbortAfterCompletionError(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "commit-lost.txt")
+	if err := os.WriteFile(filePath, []byte("committed content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := &uploadTestDesktopService{
+		wantToken:   "access-token",
+		completeErr: connect.NewError(connect.CodeInternal, "completion response lost"),
+	}
+	registrar := newUploadTestRegistrar(t, service)
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil); err == nil {
+		t.Fatal("expected completion error")
+	}
+	if service.abortCalls != 0 {
+		t.Fatalf("AbortUpload calls = %d, want 0 after an ambiguous completion", service.abortCalls)
 	}
 }
 
@@ -543,7 +573,7 @@ func TestServerFolderRegistrarReusesExistingDirectory(t *testing.T) {
 		wantToken:    "access-token",
 		existingDirs: map[string]string{"Package": "existing-folder"},
 	}
-	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar := newUploadTestRegistrar(t, service)
 	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil)
 	if err != nil {
 		t.Fatalf("upload existing directory: %v", err)
@@ -570,7 +600,7 @@ func TestServerFolderRegistrarUploadsIntoResolvedParentDirectory(t *testing.T) {
 		wantToken:    "access-token",
 		existingDirs: map[string]string{"Documents": "documents-folder"},
 	}
-	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar := newUploadTestRegistrar(t, service)
 	if _, err := registrar.UploadEntry(context.Background(), "root-42", "Documents", filePath, nil); err != nil {
 		t.Fatalf("upload nested file: %v", err)
 	}
@@ -589,7 +619,7 @@ func TestServerFolderRegistrarRejectsExistingFileAsDirectory(t *testing.T) {
 		wantToken:     "access-token",
 		existingFiles: map[string]string{"document.txt": "existing-file"},
 	}
-	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar := newUploadTestRegistrar(t, service)
 	_, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil)
 	if err == nil || !strings.Contains(err.Error(), "同名项目不是文件夹") {
 		t.Fatalf("upload directory over file error = %v", err)
@@ -610,7 +640,7 @@ func TestServerFolderRegistrarRejectsSymlinkBeforeRemoteMutation(t *testing.T) {
 	}
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
-	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar := newUploadTestRegistrar(t, service)
 	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil); err == nil {
 		t.Fatal("expected symlink upload to fail")
 	}
@@ -631,6 +661,34 @@ func assertUploadedFile(t *testing.T, file uploadedFile, wantFolderID, wantParen
 	if file.mediaType == "" {
 		t.Fatal("media type was empty")
 	}
+}
+
+func newUploadTestRegistrar(t *testing.T, service *uploadTestDesktopService) *serverFolderRegistrar {
+	t.Helper()
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.Method != http.MethodPut || request.Header.Get("Authorization") != "Bearer "+service.wantToken {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
+		}
+		uploadID := strings.TrimPrefix(request.URL.Path, "/files/uploads/")
+		file := service.uploads[uploadID]
+		if file == nil {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
+		}
+		content, err := io.ReadAll(request.Body)
+		if err != nil {
+			return nil, err
+		}
+		file.content = append(file.content[:0], content...)
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
+	})}
+	return registrar
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return fn(request)
 }
 
 func newTestDesktopTransport(t *testing.T, service desktopv1.DesktopServiceHandler) connect.Transport {
