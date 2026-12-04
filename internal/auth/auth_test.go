@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connectinprocess"
+	"github.com/syncnest-io/syncnest-desktop/internal/config"
 	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -102,7 +103,6 @@ func testAuthUser() *desktopv1.DesktopUser {
 }
 
 func TestAuthServiceLoginStoresRefreshTokenAndKeepsAccessTokenInMemory(t *testing.T) {
-	t.Setenv(accessTokenEnv, "")
 	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	remote := &testDesktopAuthService{t: t, now: now}
 	tokens := newMemoryRefreshTokenStore()
@@ -126,23 +126,22 @@ func TestAuthServiceLoginStoresRefreshTokenAndKeepsAccessTokenInMemory(t *testin
 }
 
 func TestAuthServiceRestoresAndRotatesSavedSession(t *testing.T) {
-	t.Setenv(accessTokenEnv, "")
 	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	remote := &testDesktopAuthService{t: t, now: now}
 	tokens := newMemoryRefreshTokenStore()
-	tokens.tokens[defaultServerURL] = "refresh-1"
+	tokens.tokens[config.DefaultServerURL] = "refresh-1"
 	service := newTestAuthService(tokens, remote)
 	service.now = func() time.Time { return now }
 
-	session, err := service.RestoreSession(defaultServerURL)
+	session, err := service.RestoreSession(config.DefaultServerURL)
 	if err != nil {
 		t.Fatalf("RestoreSession() error = %v", err)
 	}
 	if session == nil || session.User.DisplayName != "Alice" {
 		t.Fatalf("RestoreSession() session = %#v", session)
 	}
-	if tokens.tokens[defaultServerURL] != "refresh-2" || remote.refreshCalls != 1 {
-		t.Fatalf("rotated token = %q, calls = %d", tokens.tokens[defaultServerURL], remote.refreshCalls)
+	if tokens.tokens[config.DefaultServerURL] != "refresh-2" || remote.refreshCalls != 1 {
+		t.Fatalf("rotated token = %q, calls = %d", tokens.tokens[config.DefaultServerURL], remote.refreshCalls)
 	}
 	if remote.currentToken != "Bearer access-2" {
 		t.Fatalf("current user authorization = %q", remote.currentToken)
@@ -150,20 +149,38 @@ func TestAuthServiceRestoresAndRotatesSavedSession(t *testing.T) {
 }
 
 func TestAuthServiceReturnsNilWhenNoSessionIsSaved(t *testing.T) {
-	t.Setenv(accessTokenEnv, "")
 	remote := &testDesktopAuthService{t: t, now: time.Now()}
 	service := newTestAuthService(newMemoryRefreshTokenStore(), remote)
-	session, err := service.RestoreSession(defaultServerURL)
+	session, err := service.RestoreSession(config.DefaultServerURL)
 	if err != nil || session != nil {
 		t.Fatalf("RestoreSession() = %#v, %v", session, err)
 	}
 }
 
+func TestAuthServiceUsesConfiguredEnvironmentCredentials(t *testing.T) {
+	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
+	service.serverConfig = config.ServerConfig{
+		URL:         "https://sync.example.com/",
+		AccessToken: "environment-token",
+	}
+
+	session, err := service.RestoreSession(config.DefaultServerURL)
+	if err != nil {
+		t.Fatalf("RestoreSession() error = %v", err)
+	}
+	if session == nil || session.ServerURL != "https://sync.example.com" || !session.ManagedByEnvironment {
+		t.Fatalf("RestoreSession() session = %#v", session)
+	}
+	token, err := service.AccessToken(context.Background())
+	if err != nil || token != "environment-token" {
+		t.Fatalf("AccessToken() = %q, %v", token, err)
+	}
+}
+
 func TestAuthServiceMapsInvalidCredentials(t *testing.T) {
-	t.Setenv(accessTokenEnv, "")
 	remote := &testDesktopAuthService{t: t, now: time.Now(), invalidLogin: true}
 	service := newTestAuthService(newMemoryRefreshTokenStore(), remote)
-	_, err := service.Login(defaultServerURL, "alice", "wrong")
+	_, err := service.Login(config.DefaultServerURL, "alice", "wrong")
 	if err == nil || err.Error() != "用户名或密码错误，或者登录已过期" {
 		t.Fatalf("Login() error = %v", err)
 	}
@@ -180,7 +197,7 @@ func TestNormalizeServerURLRejectsUnsupportedScheme(t *testing.T) {
 
 func TestAuthServiceCheckServerStatusReportsOnline(t *testing.T) {
 	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
-	service.serverURL = defaultServerURL
+	service.serverURL = config.DefaultServerURL
 	setTestPingClient(service, &testDesktopPingService{response: &desktopv1.PingResponse{
 		ServiceName:   "syncnest-desktop",
 		ServerVersion: "1.2.3",
@@ -197,7 +214,7 @@ func TestAuthServiceCheckServerStatusReportsOnline(t *testing.T) {
 
 func TestAuthServiceCheckServerStatusDoesNotClearSessionOnFailure(t *testing.T) {
 	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
-	service.serverURL = defaultServerURL
+	service.serverURL = config.DefaultServerURL
 	service.accessToken = "access-token"
 	service.refreshToken = "refresh-token"
 	service.user = &AuthUser{Username: "alice"}
@@ -207,7 +224,7 @@ func TestAuthServiceCheckServerStatusDoesNotClearSessionOnFailure(t *testing.T) 
 	if status.State != "offline" || status.Message != "无法连接 SyncNest Server" {
 		t.Fatalf("CheckServerStatus() = %#v", status)
 	}
-	if service.serverURL != defaultServerURL || service.accessToken != "access-token" || service.refreshToken != "refresh-token" || service.user == nil {
+	if service.serverURL != config.DefaultServerURL || service.accessToken != "access-token" || service.refreshToken != "refresh-token" || service.user == nil {
 		t.Fatalf("CheckServerStatus() changed session state: %#v", service)
 	}
 }

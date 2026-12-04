@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/samber/do/v2"
+	"github.com/syncnest-io/syncnest-desktop/internal/config"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive"
 	drivedao "github.com/syncnest-io/syncnest-desktop/internal/drive/dao"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
@@ -68,10 +69,7 @@ type FolderService struct {
 
 var _ drive.Service = (*FolderService)(nil)
 
-const (
-	dataDirectoryEnv           = "SYNCNEST_DATA_DIR"
-	folderContentsChangedEvent = "syncnest:folder-contents-changed"
-)
+const folderContentsChangedEvent = "syncnest:folder-contents-changed"
 
 func New(i do.Injector) (*FolderService, error) {
 	app, err := do.Invoke[*application.App](i)
@@ -90,7 +88,7 @@ func New(i do.Injector) (*FolderService, error) {
 	if err != nil {
 		return nil, err
 	}
-	config, err := do.Invoke[drive.StoreConfig](i)
+	storeConfig, err := do.Invoke[config.StoreConfig](i)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +100,7 @@ func New(i do.Injector) (*FolderService, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := service.migrateFoldersJSON(config.LegacyConfigPath, metadata); err != nil {
+	if err := service.migrateFoldersJSON(storeConfig.LegacyConfigPath, metadata); err != nil {
 		service.close()
 		return nil, err
 	}
@@ -114,37 +112,12 @@ func New(i do.Injector) (*FolderService, error) {
 	return service, nil
 }
 
-func Init(i do.Injector) error {
-	dataDir, err := appDataDirectory()
-	if err != nil {
-		return err
-	}
-	do.ProvideValue(i, drive.StoreConfig{
-		DatabasePath:     filepath.Join(dataDir, "syncnest.db"),
-		LegacyConfigPath: filepath.Join(dataDir, "folders.json"),
-	})
+func Init(i do.Injector) {
 	drivedao.Init(i)
 	do.Provide(i, New)
 	do.Provide(i, func(i do.Injector) (drive.Service, error) {
 		return do.Invoke[*FolderService](i)
 	})
-	return nil
-}
-
-func appDataDirectory() (string, error) {
-	if override := strings.TrimSpace(os.Getenv(dataDirectoryEnv)); override != "" {
-		absolutePath, err := filepath.Abs(override)
-		if err != nil {
-			return "", fmt.Errorf("解析数据目录: %w", err)
-		}
-		return filepath.Clean(absolutePath), nil
-	}
-
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("读取用户配置目录: %w", err)
-	}
-	return filepath.Join(configDir, "SyncNest"), nil
 }
 
 func newFolderService(app *application.App, databasePath, legacyConfigPath string) (*FolderService, error) {

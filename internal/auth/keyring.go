@@ -8,24 +8,24 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-const keyringService = "io.syncnest.desktop"
+type keyringRefreshTokenStore struct {
+	service string
+}
 
-type keyringRefreshTokenStore struct{}
-
-func (keyringRefreshTokenStore) Get(serverURL string) (string, error) {
-	token, err := keyring.Get(keyringService, keyringAccount(serverURL))
+func (s keyringRefreshTokenStore) Get(serverURL string) (string, error) {
+	token, err := keyring.Get(s.service, keyringAccount(serverURL))
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", errSecretNotFound
 	}
 	return token, err
 }
 
-func (keyringRefreshTokenStore) Set(serverURL, refreshToken string) error {
-	return keyring.Set(keyringService, keyringAccount(serverURL), refreshToken)
+func (s keyringRefreshTokenStore) Set(serverURL, refreshToken string) error {
+	return keyring.Set(s.service, keyringAccount(serverURL), refreshToken)
 }
 
-func (keyringRefreshTokenStore) Delete(serverURL string) error {
-	err := keyring.Delete(keyringService, keyringAccount(serverURL))
+func (s keyringRefreshTokenStore) Delete(serverURL string) error {
+	err := keyring.Delete(s.service, keyringAccount(serverURL))
 	if errors.Is(err, keyring.ErrNotFound) {
 		return nil
 	}

@@ -275,19 +275,6 @@ func newTestFolderService(t *testing.T, tempDir string) *FolderService {
 	return service
 }
 
-func TestAppDataDirectoryUsesOverride(t *testing.T) {
-	expected := filepath.Join(t.TempDir(), "dev-data")
-	t.Setenv(dataDirectoryEnv, expected)
-
-	actual, err := appDataDirectory()
-	if err != nil {
-		t.Fatalf("resolve app data directory: %v", err)
-	}
-	if actual != expected {
-		t.Fatalf("data directory = %q, want %q", actual, expected)
-	}
-}
-
 func TestOpenInFileManagerOpensRegisteredFolder(t *testing.T) {
 	tempDir := t.TempDir()
 	folderPath := filepath.Join(tempDir, "Documents")
@@ -413,22 +400,6 @@ func TestOpenInFileManagerRejectsSymlinkOutsideRegisteredFolder(t *testing.T) {
 	}
 	if called {
 		t.Fatal("file manager was opened for a symlink outside the registered folder")
-	}
-}
-
-func TestAppDataDirectoryNormalizesRelativeOverride(t *testing.T) {
-	t.Setenv(dataDirectoryEnv, filepath.Join("testdata", "dev", "..", "dev"))
-	expected, err := filepath.Abs(filepath.Join("testdata", "dev"))
-	if err != nil {
-		t.Fatalf("resolve expected path: %v", err)
-	}
-
-	actual, err := appDataDirectory()
-	if err != nil {
-		t.Fatalf("resolve app data directory: %v", err)
-	}
-	if actual != expected {
-		t.Fatalf("data directory = %q, want %q", actual, expected)
 	}
 }
 

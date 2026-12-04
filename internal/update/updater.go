@@ -5,18 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"time"
 
 	"github.com/samber/do/v2"
+	"github.com/syncnest-io/syncnest-desktop/internal/config"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 	"github.com/wailsapp/wails/v3/pkg/updater/providers/github"
-)
-
-const (
-	updateRepository = "syncnest-io/syncnest-desktop"
-	updateInterval   = 6 * time.Hour
 )
 
 // Version is overridden at build time for release builds.
@@ -39,10 +33,18 @@ func New(i do.Injector) (*UpdateService, error) {
 	if err != nil {
 		return nil, err
 	}
+	updateConfig, err := do.Invoke[config.UpdateConfig](i)
+	if err != nil {
+		return nil, err
+	}
+	appConfig, err := do.Invoke[config.AppConfig](i)
+	if err != nil {
+		return nil, err
+	}
 	provider, err := github.New(github.Config{
-		Repository:    updateRepository,
-		Token:         os.Getenv("GITHUB_TOKEN"),
-		ChecksumAsset: "SHA256SUMS",
+		Repository:    updateConfig.Repository,
+		Token:         updateConfig.Token,
+		ChecksumAsset: updateConfig.ChecksumAsset,
 	})
 	if err != nil {
 		return nil, err
@@ -50,9 +52,9 @@ func New(i do.Injector) (*UpdateService, error) {
 	if err := app.Updater.Init(updater.Config{
 		CurrentVersion: Version,
 		Providers:      []updater.Provider{checksumRequiredProvider{Provider: provider}},
-		CheckInterval:  updateInterval,
+		CheckInterval:  updateConfig.CheckInterval,
 		Window: &updater.BuiltinWindow{Options: updater.WindowOptions{
-			Title:       "SyncNest 软件更新",
+			Title:       fmt.Sprintf("%s 软件更新", appConfig.Name),
 			AlwaysOnTop: true,
 		}},
 	}); err != nil {

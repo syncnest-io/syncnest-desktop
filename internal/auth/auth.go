@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -13,14 +12,12 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/samber/do/v2"
+	"github.com/syncnest-io/syncnest-desktop/internal/config"
 	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
-	serverURLEnv         = "SYNCNEST_SERVER_URL"
-	accessTokenEnv       = "SYNCNEST_ACCESS_TOKEN"
-	defaultServerURL     = "http://127.0.0.1:8081"
 	serverRequestTimeout = 15 * time.Second
 	serverPingTimeout    = 4 * time.Second
 	tokenRefreshLeadTime = 30 * time.Second
@@ -39,6 +36,7 @@ type AuthService struct {
 	tokens                refreshTokenStore
 	newClient             desktopAuthClientFactory
 	newPingClient         desktopPingClientFactory
+	serverConfig          config.ServerConfig
 	now                   func() time.Time
 	serverURL             string
 	accessToken           string
@@ -48,10 +46,18 @@ type AuthService struct {
 	user                  *AuthUser
 }
 
-func New(_ do.Injector) (*AuthService, error) {
+func New(i do.Injector) (*AuthService, error) {
+	serverConfig, err := do.Invoke[config.ServerConfig](i)
+	if err != nil {
+		return nil, err
+	}
+	appConfig, err := do.Invoke[config.AppConfig](i)
+	if err != nil {
+		return nil, err
+	}
 	httpClient := &http.Client{Timeout: serverRequestTimeout}
-	return newAuthService(
-		keyringRefreshTokenStore{},
+	service := newAuthService(
+		keyringRefreshTokenStore{service: appConfig.ProductIdentifier},
 		func(baseURL string) desktopv1.DesktopAuthServiceClient {
 			transport := connecthttp.NewTransport(httpClient, baseURL)
 			return desktopv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
@@ -60,7 +66,9 @@ func New(_ do.Injector) (*AuthService, error) {
 			transport := connecthttp.NewTransport(httpClient, baseURL)
 			return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
 		},
-	), nil
+	)
+	service.serverConfig = serverConfig
+	return service, nil
 }
 
 func Init(i do.Injector) {
@@ -209,7 +217,7 @@ func (s *AuthService) Logout() error {
 	s.clearLocked()
 	s.mu.Unlock()
 
-	if strings.TrimSpace(os.Getenv(accessTokenEnv)) != "" {
+	if s.serverConfig.AccessToken != "" {
 		return nil
 	}
 	if serverURL == "" {
@@ -227,8 +235,8 @@ func (s *AuthService) Logout() error {
 }
 
 func (s *AuthService) ServerURL() string {
-	if strings.TrimSpace(os.Getenv(accessTokenEnv)) != "" {
-		serverURL, err := normalizeServerURL(os.Getenv(serverURLEnv))
+	if s.serverConfig.AccessToken != "" {
+		serverURL, err := normalizeServerURL(s.serverConfig.URL)
 		if err == nil {
 			return serverURL
 		}
@@ -239,8 +247,8 @@ func (s *AuthService) ServerURL() string {
 }
 
 func (s *AuthService) AccessToken(ctx context.Context) (string, error) {
-	if token := strings.TrimSpace(os.Getenv(accessTokenEnv)); token != "" {
-		return token, nil
+	if s.serverConfig.AccessToken != "" {
+		return s.serverConfig.AccessToken, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -257,8 +265,8 @@ func (s *AuthService) AccessToken(ctx context.Context) (string, error) {
 }
 
 func (s *AuthService) ForceRefresh(ctx context.Context) (string, error) {
-	if token := strings.TrimSpace(os.Getenv(accessTokenEnv)); token != "" {
-		return token, nil
+	if s.serverConfig.AccessToken != "" {
+		return s.serverConfig.AccessToken, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -297,11 +305,11 @@ func (s *AuthService) refreshLocked(ctx context.Context) error {
 }
 
 func (s *AuthService) environmentSession(serverURL string) (*AuthSession, error) {
-	token := strings.TrimSpace(os.Getenv(accessTokenEnv))
+	token := s.serverConfig.AccessToken
 	if token == "" {
 		return nil, nil
 	}
-	configuredURL := strings.TrimSpace(os.Getenv(serverURLEnv))
+	configuredURL := s.serverConfig.URL
 	if configuredURL == "" {
 		configuredURL = serverURL
 	}
@@ -422,7 +430,7 @@ func (s *AuthService) clearLocked() {
 func normalizeServerURL(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		value = defaultServerURL
+		value = config.DefaultServerURL
 	}
 	parsed, err := url.ParseRequestURI(value)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {

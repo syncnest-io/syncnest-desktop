@@ -6,6 +6,7 @@ import (
 
 	"github.com/samber/do/v2"
 	"github.com/syncnest-io/syncnest-desktop/internal/auth"
+	"github.com/syncnest-io/syncnest-desktop/internal/config"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive"
 	driveservice "github.com/syncnest-io/syncnest-desktop/internal/drive/service"
 	"github.com/syncnest-io/syncnest-desktop/internal/transport"
@@ -17,9 +18,17 @@ import (
 var assets embed.FS
 
 func main() {
+	injector := do.New()
+	if err := config.Init(injector); err != nil {
+		log.Fatalf("configure application: %v", err)
+	}
+	appConfig, err := do.Invoke[config.AppConfig](injector)
+	if err != nil {
+		log.Fatalf("configure application: %v", err)
+	}
 	app := application.New(application.Options{
-		Name:        "SyncNest",
-		Description: "A simple desktop folder sync client",
+		Name:        appConfig.Name,
+		Description: appConfig.Description,
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
@@ -27,15 +36,12 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
-	injector := do.New()
 	do.ProvideValue(injector, app)
 	auth.Init(injector)
 	do.Provide(injector, func(i do.Injector) (drive.Credentials, error) {
 		return do.Invoke[*auth.AuthService](i)
 	})
-	if err := driveservice.Init(injector); err != nil {
-		log.Fatalf("configure drive services: %v", err)
-	}
+	driveservice.Init(injector)
 	transport.Init(injector)
 	update.Init(injector)
 
@@ -56,7 +62,7 @@ func main() {
 	app.RegisterService(application.NewService(updateService))
 
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "SyncNest",
+		Title:     appConfig.Name,
 		Width:     1080,
 		Height:    700,
 		MinWidth:  760,
