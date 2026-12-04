@@ -1,8 +1,6 @@
 package dao
 
 import (
-	"context"
-
 	"github.com/samber/do/v2"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
@@ -28,19 +26,4 @@ func newAppMetadataDao(dbConn *gorm.DB) *AppMetadataDao {
 	return &AppMetadataDao{
 		BaseDAO: db.NewBaseDAO[model.AppMetadata, model.AppMetadataFilter](dbConn),
 	}
-}
-
-func (d *AppMetadataDao) Value(key string) (string, bool, error) {
-	record, err := d.FindOne(context.Background(), &model.AppMetadataFilter{Key: db.Eq(key)})
-	if db.IsRecordNotFound(err) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return record.Value, true, nil
-}
-
-func (d *AppMetadataDao) Set(key, value string) error {
-	return d.Save(context.Background(), &model.AppMetadata{Key: key, Value: value})
 }

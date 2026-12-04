@@ -34,8 +34,3 @@ type RemoteFolder struct {
 	Revision   uint64
 	ModifiedAt time.Time
 }
-
-type FolderMountChange struct {
-	ID   int64
-	Path string
-}

@@ -29,7 +29,7 @@ func newStore(i do.Injector) (*localStore, error) {
 	return newLocalStore(dbConn)
 }
 
-func Open(databasePath, legacyConfigPath string) (drive.FolderDAO, drive.FileEntryDAO, drive.AppMetadataDAO, error) {
+func Open(databasePath string) (drive.FolderDAO, drive.FileEntryDAO, drive.AppMetadataDAO, error) {
 	store, err := openLocalStore(databasePath)
 	if err != nil {
 		return nil, nil, nil, err
@@ -37,9 +37,5 @@ func Open(databasePath, legacyConfigPath string) (drive.FolderDAO, drive.FileEnt
 	folders := newFolderDao(store)
 	entries := newFileEntryDao(store)
 	metadata := newAppMetadataDao(store.db.db)
-	if err := MigrateFoldersJSON(legacyConfigPath, folders, entries, metadata); err != nil {
-		_ = store.Close()
-		return nil, nil, nil, err
-	}
 	return folders, entries, metadata, nil
 }

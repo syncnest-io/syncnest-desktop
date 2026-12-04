@@ -46,12 +46,6 @@ type RemoteDirectoryEntry struct {
 	ModifiedAt  time.Time
 }
 
-type IndexedEntryDetails struct {
-	ContentHash string
-	SyncStatus  string
-	IndexedAt   string
-}
-
 type FileEntry struct {
 	ID                int64          `gorm:"column:id;primaryKey;autoIncrement"`
 	FolderID          int64          `gorm:"column:folder_id"`

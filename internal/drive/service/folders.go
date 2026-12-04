@@ -9,6 +9,7 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,8 +57,8 @@ type downloadNode struct {
 
 type FolderService struct {
 	app             *application.App
-	folders         drive.FolderDAO
-	entries         drive.FileEntryDAO
+	folders         *folderStore
+	entries         *fileEntryStore
 	watcher         *folderWatcher
 	remote          folderRegistrar
 	openFileManager func(string, bool) error
@@ -93,15 +94,20 @@ func New(i do.Injector) (*FolderService, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := drivedao.MigrateFoldersJSON(config.LegacyConfigPath, folders, entries, metadata); err != nil {
-		return nil, err
-	}
 	credentials, err := do.Invoke[drive.Credentials](i)
 	if err != nil {
 		return nil, err
 	}
 	service, err := newFolderServiceWithDAOs(app, folders, entries)
 	if err != nil {
+		return nil, err
+	}
+	if err := service.migrateFoldersJSON(config.LegacyConfigPath, metadata); err != nil {
+		service.close()
+		return nil, err
+	}
+	if err := service.start(); err != nil {
+		service.close()
 		return nil, err
 	}
 	service.remote = newAuthenticatedServerFolderRegistrar(credentials)
@@ -142,29 +148,46 @@ func appDataDirectory() (string, error) {
 }
 
 func newFolderService(app *application.App, databasePath, legacyConfigPath string) (*FolderService, error) {
-	folders, entries, _, err := drivedao.Open(databasePath, legacyConfigPath)
+	folders, entries, metadata, err := drivedao.Open(databasePath)
 	if err != nil {
 		return nil, err
 	}
-	return newFolderServiceWithDAOs(app, folders, entries)
+	service, err := newFolderServiceWithDAOs(app, folders, entries)
+	if err != nil {
+		return nil, err
+	}
+	if err := service.migrateFoldersJSON(legacyConfigPath, metadata); err != nil {
+		service.close()
+		return nil, err
+	}
+	if err := service.start(); err != nil {
+		service.close()
+		return nil, err
+	}
+	return service, nil
 }
 
 func newFolderServiceWithDAOs(app *application.App, folders drive.FolderDAO, entries drive.FileEntryDAO) (*FolderService, error) {
-	service := &FolderService{app: app, folders: folders, entries: entries}
-	if app != nil {
-		service.openFileManager = app.Env.OpenFileManager
-		service.folderChanged = func(rootPath string) {
-			app.Event.Emit(folderContentsChangedEvent, map[string]string{"rootPath": rootPath})
-		}
-		watcher, err := newFolderWatcher(service)
-		if err != nil {
-			folders.Close()
-			return nil, err
-		}
-		service.watcher = watcher
-		app.OnShutdown(service.close)
+	return &FolderService{
+		app: app, folders: newFolderStore(folders), entries: newFileEntryStore(entries),
+	}, nil
+}
+
+func (s *FolderService) start() error {
+	if s.app == nil {
+		return nil
 	}
-	return service, nil
+	s.openFileManager = s.app.Env.OpenFileManager
+	s.folderChanged = func(rootPath string) {
+		s.app.Event.Emit(folderContentsChangedEvent, map[string]string{"rootPath": rootPath})
+	}
+	watcher, err := newFolderWatcher(s)
+	if err != nil {
+		return err
+	}
+	s.watcher = watcher
+	s.app.OnShutdown(s.close)
+	return nil
 }
 
 func (s *FolderService) close() {
@@ -258,7 +281,7 @@ func (s *FolderService) RefreshFolders() ([]Folder, error) {
 	}
 	if s.watcher != nil {
 		for _, folder := range removed {
-			s.watcher.removeRoot(folder.ID)
+			s.watcher.removeRoot(folder.id)
 		}
 	}
 	return s.folders.ListFolders()
@@ -354,7 +377,7 @@ func (s *FolderService) DeleteFolder(remoteFolderID string, expectedRevision uin
 		return err
 	}
 	if s.watcher != nil {
-		s.watcher.removeRoot(removed.ID)
+		s.watcher.removeRoot(removed.id)
 	}
 	return nil
 }
@@ -716,7 +739,7 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 		return nil, err
 	}
 
-	contentHash := indexed.ContentHash
+	contentHash := indexed.contentHash
 	if info.Mode().IsRegular() && contentHash == "" {
 		contentHash, err = hashFile(resolvedPath)
 		if err != nil {
@@ -750,10 +773,10 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 		EntryType:   entryType,
 		Size:        size,
 		ContentHash: contentHash,
-		SyncStatus:  indexed.SyncStatus,
+		SyncStatus:  indexed.syncStatus,
 		CreatedAt:   createdAt,
 		ModifiedAt:  info.ModTime().Format(time.RFC3339Nano),
-		IndexedAt:   indexed.IndexedAt,
+		IndexedAt:   indexed.indexedAt,
 		Permissions: info.Mode().Perm().String(),
 	}, nil
 }
@@ -874,8 +897,8 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 		if committed {
 			return
 		}
-		for index := len(createdParents) - 1; index >= 0; index-- {
-			_ = os.Remove(createdParents[index])
+		for _, createdParent := range slices.Backward(createdParents) {
+			_ = os.Remove(createdParent)
 		}
 	}()
 

@@ -15,17 +15,13 @@ import (
 	"time"
 )
 
-type testDatabaseProvider interface {
-	DB() *sql.DB
-}
-
 func testStoreDB(t *testing.T, service *FolderService) *sql.DB {
 	t.Helper()
-	store, ok := service.folders.(testDatabaseProvider)
-	if !ok {
+	store := service.folders.DB()
+	if store == nil {
 		t.Fatal("folder DAO does not expose its test database")
 	}
-	return store.DB()
+	return store
 }
 
 type folderRegistration struct {
