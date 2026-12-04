@@ -17,8 +17,7 @@ managed:
       path: desktop/v1
       value: github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1;desktopv1
 inputs:
-  - proto_file: proto/syncnest/desktop/v1/auth.proto
-  - proto_file: proto/syncnest/desktop/v1/directory.proto
-  - proto_file: proto/syncnest/desktop/v1/model.proto
-  - proto_file: proto/syncnest/desktop/v1/service.proto
+  - directory: proto/syncnest
+    paths:
+      - proto/syncnest/desktop/v1
 
