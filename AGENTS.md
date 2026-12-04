@@ -12,8 +12,12 @@ do not present local-only behavior as completed cloud sync.
 
 - `main.go`: creates the Wails application, registers services, and configures
   the desktop window.
-- `internal/auth/`, `internal/drive/`, `internal/update/`: backend modules,
-  each organized into DAO, model, and service packages.
+- `internal/auth/`, `internal/drive/`, `internal/update/`: backend modules.
+  Only SQLite persistence is placed in a `dao` package; small modules stay flat.
+- `internal/drive/dao.go`, `internal/drive/service.go`: drive contracts. Concrete
+  implementations live in the matching `dao/` and `service/` subpackages.
+- `pkg/db/`: shared GORM helpers copied from the server, plus the desktop
+  pure-Go SQLite connection factory.
 - `proto/`: project-owned protocol directory. `proto/syncnest/` is the
   `syncnest-proto` Git submodule containing shared schemas. Change shared
   schemas in that repository, then update the submodule commit.
@@ -88,9 +92,11 @@ wails3 task common:generate:bindings
 - Format changed Go files with `gofmt`.
 - Wrap errors with operation context using `%w`; use direct validation errors
   for messages intended for the UI.
-- Keep exported Wails service methods in each module's `service` package and
-  transport models in its `model` package. Keep persistence and remote data
-  access in the module's `dao` package.
+- Keep SQLite persistence in `internal/drive/dao` and access it through GORM.
+  Define one module-root DAO contract and one concrete `db.BaseDAO`
+  implementation per table. Implementation packages depend on those contracts.
+  Do not introduce DAO layers for keyring, RPC clients, updater providers, or
+  modules without a database.
 - Guard shared store and watcher state consistently with the existing mutex
   and shutdown patterns.
 - Use `t.TempDir()` and explicit data paths in tests. Never let tests read or

@@ -56,7 +56,7 @@ import {
   AuthService,
   type AuthSession,
   type ServerStatus,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/auth/service'
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/auth'
 import type { DirectoryEntry } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/drive/model'
 import {
   FolderService,
@@ -66,7 +66,7 @@ import {
 import {
   UpdateService,
   type UpdateStatus,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/update/service'
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/update'
 
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'

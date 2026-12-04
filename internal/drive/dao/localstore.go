@@ -1,8 +1,8 @@
 package dao
 
 import (
+	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
-	_ "modernc.org/sqlite"
+	dbkit "github.com/syncnest-io/syncnest-desktop/pkg/db"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Folder = model.Folder
+type remoteFolder = model.RemoteFolder
 type indexedEntryDetails = model.IndexedEntryDetails
 type EntrySyncBaseline = model.EntrySyncBaseline
 type folderMountChange = model.FolderMountChange
@@ -24,8 +27,8 @@ const schemaVersion = 7
 
 var scanSequence atomic.Uint64
 
-type FolderStore struct {
-	db *sql.DB
+type localStore struct {
+	db *gormExecutor
 }
 
 type indexedEntry struct {
@@ -37,35 +40,41 @@ type indexedEntry struct {
 	modifiedAt   string
 }
 
-func OpenFolderStore(databasePath string) (*FolderStore, error) {
+func openLocalStore(databasePath string) (*localStore, error) {
 	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
 		return nil, fmt.Errorf("创建数据库目录: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", databasePath)
+	dbConn, err := dbkit.OpenSQLite(databasePath)
 	if err != nil {
 		return nil, fmt.Errorf("打开本地数据库: %w", err)
 	}
-	db.SetMaxOpenConns(1)
+	return newLocalStore(dbConn)
+}
 
-	store := &FolderStore{db: db}
+func newLocalStore(dbConn *gorm.DB) (*localStore, error) {
+	store := &localStore{db: newGormExecutor(dbConn)}
 	if err := store.initialize(); err != nil {
-		db.Close()
+		_ = store.Close()
 		return nil, err
 	}
 	return store, nil
 }
 
-func (s *FolderStore) Close() error {
+func (s *localStore) Close() error {
 	return s.db.Close()
 }
 
 // DB exposes the module-owned connection for integration tests and migrations.
-func (s *FolderStore) DB() *sql.DB {
-	return s.db
+func (s *localStore) DB() *sql.DB {
+	db, err := s.db.SQLDB()
+	if err != nil {
+		return nil
+	}
+	return db
 }
 
-func (s *FolderStore) initialize() error {
+func (s *localStore) initialize() error {
 	pragmas := []string{
 		`PRAGMA journal_mode = WAL`,
 		`PRAGMA foreign_keys = ON`,
@@ -123,7 +132,7 @@ func (s *FolderStore) initialize() error {
 	return s.migrateSchema()
 }
 
-func (s *FolderStore) migrateSchema() error {
+func (s *localStore) migrateSchema() error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("开始数据库迁移: %w", err)
@@ -210,7 +219,7 @@ func (s *FolderStore) migrateSchema() error {
 	return nil
 }
 
-func rebuildSchemaV6(tx *sql.Tx) error {
+func rebuildSchemaV6(tx *gormTransaction) error {
 	statements := []string{
 		`CREATE TABLE folders_v6 (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -267,7 +276,7 @@ func rebuildSchemaV6(tx *sql.Tx) error {
 	return nil
 }
 
-func rebuildSchemaV7(tx *sql.Tx) error {
+func rebuildSchemaV7(tx *gormTransaction) error {
 	statements := []string{
 		`CREATE TABLE folders_v7 (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -328,7 +337,7 @@ func rebuildSchemaV7(tx *sql.Tx) error {
 	return nil
 }
 
-func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
+func tableHasColumn(tx *gormTransaction, table, column string) (bool, error) {
 	rows, err := tx.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
 	if err != nil {
 		return false, fmt.Errorf("读取数据表结构: %w", err)
@@ -352,134 +361,71 @@ func tableHasColumn(tx *sql.Tx, table, column string) (bool, error) {
 	return false, nil
 }
 
-func (s *FolderStore) ListFolders() ([]Folder, error) {
-	rows, err := s.db.Query(`
-		SELECT name, path, added_at, remote_folder_id, remote_revision, remote_modified_at
-		FROM folders
-		ORDER BY added_at DESC`)
+func (d *FolderDao) ListFolders() ([]Folder, error) {
+	records, err := d.Find(
+		context.Background(),
+		nil,
+		dbkit.WithOrder("-added_at", []string{"added_at"}),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("读取文件夹列表: %w", err)
 	}
-	defer rows.Close()
 
-	folders := make([]Folder, 0)
-	for rows.Next() {
-		var folder Folder
-		var path, remoteModifiedAt sql.NullString
-		if err := rows.Scan(
-			&folder.Name,
-			&path,
-			&folder.AddedAt,
-			&folder.RemoteFolderID,
-			&folder.RemoteRevision,
-			&remoteModifiedAt,
-		); err != nil {
-			return nil, fmt.Errorf("读取文件夹: %w", err)
-		}
-		folder.Path = path.String
-		folder.Mounted = path.Valid && path.String != ""
-		folder.RemoteModifiedAt = remoteModifiedAt.String
-		folders = append(folders, folder)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("读取文件夹列表: %w", err)
+	folders := make([]Folder, 0, len(records))
+	for _, record := range records {
+		folders = append(folders, folderFromRecord(record))
 	}
 	return folders, nil
 }
 
-func (s *FolderStore) FindFolder(path string) (Folder, int64, error) {
-	var folder Folder
-	var id int64
-	var remoteModifiedAt sql.NullString
-	err := s.db.QueryRow(
-		`SELECT id, name, path, added_at, remote_folder_id, remote_revision, remote_modified_at
-		 FROM folders WHERE path = ?`,
-		path,
-	).Scan(
-		&id,
-		&folder.Name,
-		&folder.Path,
-		&folder.AddedAt,
-		&folder.RemoteFolderID,
-		&folder.RemoteRevision,
-		&remoteModifiedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
+func (d *FolderDao) FindFolder(path string) (Folder, int64, error) {
+	record, err := d.FindOne(context.Background(), &model.FolderRecordFilter{Path: dbkit.Eq(path)})
+	if dbkit.IsRecordNotFound(err) {
 		return Folder{}, 0, os.ErrNotExist
 	}
 	if err != nil {
 		return Folder{}, 0, fmt.Errorf("读取文件夹: %w", err)
 	}
-	folder.Mounted = true
-	folder.RemoteModifiedAt = remoteModifiedAt.String
-	return folder, id, nil
+	return folderFromRecord(record), record.ID, nil
 }
 
-func (s *FolderStore) FindFolderByRemoteID(remoteFolderID string) (Folder, int64, error) {
-	var folder Folder
-	var id int64
-	var path, remoteModifiedAt sql.NullString
-	err := s.db.QueryRow(
-		`SELECT id, name, path, added_at, remote_folder_id, remote_revision, remote_modified_at
-		 FROM folders WHERE remote_folder_id = ?`,
-		remoteFolderID,
-	).Scan(
-		&id,
-		&folder.Name,
-		&path,
-		&folder.AddedAt,
-		&folder.RemoteFolderID,
-		&folder.RemoteRevision,
-		&remoteModifiedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
+func (d *FolderDao) FindFolderByRemoteID(remoteFolderID string) (Folder, int64, error) {
+	record, err := d.FindOne(context.Background(), &model.FolderRecordFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)})
+	if dbkit.IsRecordNotFound(err) {
 		return Folder{}, 0, os.ErrNotExist
 	}
 	if err != nil {
 		return Folder{}, 0, fmt.Errorf("读取远程文件夹: %w", err)
 	}
-	folder.Path = path.String
-	folder.Mounted = path.Valid && path.String != ""
-	folder.RemoteModifiedAt = remoteModifiedAt.String
-	return folder, id, nil
+	return folderFromRecord(record), record.ID, nil
 }
 
-func (s *FolderStore) UpsertFolder(folder Folder) (int64, error) {
-	_, err := s.db.Exec(
-		`INSERT INTO folders(name, path, added_at, remote_folder_id, remote_revision, remote_modified_at)
-		 VALUES(?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(path) DO NOTHING`,
-		folder.Name,
-		folder.Path,
-		folder.AddedAt,
-		folder.RemoteFolderID,
-		folder.RemoteRevision,
-		nullableString(folder.RemoteModifiedAt),
+func (d *FolderDao) UpsertFolder(folder Folder) (int64, error) {
+	record := folderRecord(folder)
+	err := d.Create(
+		context.Background(),
+		&record,
+		dbkit.WithClauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "path"}},
+			DoNothing: true,
+		}),
 	)
 	if err != nil {
 		return 0, fmt.Errorf("保存文件夹: %w", err)
 	}
 
-	_, id, err := s.FindFolder(folder.Path)
+	_, id, err := d.FindFolder(folder.Path)
 	return id, err
 }
 
-func (s *FolderStore) RenameFolder(id int64, folder remoteFolder) error {
-	result, err := s.db.Exec(
-		`UPDATE folders
-		 SET name = ?, remote_revision = ?, remote_modified_at = ?
-		 WHERE id = ?`,
-		folder.Name,
-		folder.Revision,
-		nullableTime(folder.ModifiedAt),
-		id,
-	)
+func (d *FolderDao) RenameFolder(id int64, folder remoteFolder) error {
+	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}, map[string]any{
+		"name":               folder.Name,
+		"remote_revision":    folder.Revision,
+		"remote_modified_at": nullableTime(folder.ModifiedAt),
+	})
 	if err != nil {
 		return fmt.Errorf("修改文件夹名称: %w", err)
-	}
-	updated, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("确认文件夹名称修改: %w", err)
 	}
 	if updated == 0 {
 		return os.ErrNotExist
@@ -487,75 +433,93 @@ func (s *FolderStore) RenameFolder(id int64, folder remoteFolder) error {
 	return nil
 }
 
-func (s *FolderStore) DeleteFolder(id int64) error {
-	if _, err := s.db.Exec(`DELETE FROM folders WHERE id = ?`, id); err != nil {
+func (d *FolderDao) DeleteFolder(id int64) error {
+	if _, err := d.Delete(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}); err != nil {
 		return fmt.Errorf("删除文件夹记录: %w", err)
 	}
 	return nil
 }
 
-func (s *FolderStore) MountFolder(remoteFolderID, path string) (Folder, int64, error) {
-	result, err := s.db.Exec(
-		`UPDATE folders SET path = ?, indexed_at = NULL WHERE remote_folder_id = ?`,
-		path,
-		remoteFolderID,
-	)
+func (d *FolderDao) MountFolder(remoteFolderID, path string) (Folder, int64, error) {
+	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)}, map[string]any{
+		"path":       path,
+		"indexed_at": nil,
+	})
 	if err != nil {
 		return Folder{}, 0, fmt.Errorf("关联本地文件夹: %w", err)
-	}
-	updated, err := result.RowsAffected()
-	if err != nil {
-		return Folder{}, 0, fmt.Errorf("确认本地文件夹关联: %w", err)
 	}
 	if updated == 0 {
 		return Folder{}, 0, os.ErrNotExist
 	}
-	return s.FindFolderByRemoteID(remoteFolderID)
+	return d.FindFolderByRemoteID(remoteFolderID)
 }
 
-func (s *FolderStore) DetachFolder(id int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("开始解除文件夹关联: %w", err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM file_entries WHERE folder_id = ?`, id); err != nil {
-		return fmt.Errorf("清理文件夹索引: %w", err)
-	}
-	result, err := tx.Exec(`UPDATE folders SET path = NULL, indexed_at = NULL WHERE id = ?`, id)
+func (d *FolderDao) DetachFolder(id int64) error {
+	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}, map[string]any{
+		"path":       nil,
+		"indexed_at": nil,
+	})
 	if err != nil {
 		return fmt.Errorf("解除文件夹关联: %w", err)
-	}
-	updated, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("确认文件夹关联: %w", err)
 	}
 	if updated == 0 {
 		return os.ErrNotExist
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("提交文件夹关联: %w", err)
+	return nil
+}
+
+func (d *FolderDao) SetIndexedAt(id int64, indexedAt string) error {
+	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}, map[string]any{
+		"indexed_at": indexedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("更新索引时间: %w", err)
+	}
+	if updated == 0 {
+		return os.ErrNotExist
 	}
 	return nil
 }
 
-func (s *FolderStore) DeleteFolderByRemoteID(remoteFolderID string) (folderMountChange, error) {
-	_, id, err := s.FindFolderByRemoteID(remoteFolderID)
-	if err != nil {
-		return folderMountChange{}, err
+func (d *FolderDao) DeleteFolderByRemoteID(remoteFolderID string) (folderMountChange, error) {
+	record, err := d.FindOne(context.Background(), &model.FolderRecordFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)})
+	if dbkit.IsRecordNotFound(err) {
+		return folderMountChange{}, os.ErrNotExist
 	}
-	var path sql.NullString
-	if err := s.db.QueryRow(`SELECT path FROM folders WHERE id = ?`, id).Scan(&path); err != nil {
+	if err != nil {
 		return folderMountChange{}, fmt.Errorf("读取本地挂载: %w", err)
 	}
-	if err := s.DeleteFolder(id); err != nil {
+	if err := d.DeleteFolder(record.ID); err != nil {
 		return folderMountChange{}, err
 	}
-	return folderMountChange{ID: id, Path: path.String}, nil
+	return folderMountChange{ID: record.ID, Path: record.Path.String}, nil
 }
 
-func (s *FolderStore) ReconcileRemoteFolders(remoteFolders []remoteFolder) ([]folderMountChange, error) {
-	tx, err := s.db.Begin()
+func folderFromRecord(record *model.FolderRecord) Folder {
+	return Folder{
+		Name:             record.Name,
+		Path:             record.Path.String,
+		AddedAt:          record.AddedAt,
+		RemoteFolderID:   record.RemoteFolderID,
+		RemoteRevision:   record.RemoteRevision,
+		RemoteModifiedAt: record.RemoteModifiedAt.String,
+		Mounted:          record.Path.Valid && record.Path.String != "",
+	}
+}
+
+func folderRecord(folder Folder) model.FolderRecord {
+	return model.FolderRecord{
+		Name:             folder.Name,
+		Path:             sql.NullString{String: folder.Path, Valid: folder.Path != ""},
+		AddedAt:          folder.AddedAt,
+		RemoteFolderID:   folder.RemoteFolderID,
+		RemoteRevision:   folder.RemoteRevision,
+		RemoteModifiedAt: sql.NullString{String: folder.RemoteModifiedAt, Valid: folder.RemoteModifiedAt != ""},
+	}
+}
+
+func (d *FolderDao) ReconcileRemoteFolders(remoteFolders []remoteFolder) ([]folderMountChange, error) {
+	tx, err := d.store.db.Begin()
 	if err != nil {
 		return nil, fmt.Errorf("开始同步文件夹列表: %w", err)
 	}
@@ -651,29 +615,22 @@ func nullableTime(value time.Time) any {
 	return value.Format(time.RFC3339Nano)
 }
 
-func (s *FolderStore) EntryDetails(folderID int64, relativePath string) (indexedEntryDetails, error) {
-	var details indexedEntryDetails
-	var contentHash sql.NullString
-	err := s.db.QueryRow(
-		`SELECT content_hash, sync_status, last_seen_at
-		 FROM file_entries
-		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
-		folderID,
-		relativePath,
-	).Scan(&contentHash, &details.SyncStatus, &details.IndexedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+func (d *FileEntryDao) EntryDetails(folderID int64, relativePath string) (indexedEntryDetails, error) {
+	record, err := d.FindOne(context.Background(), activeEntryFilter(folderID, relativePath))
+	if dbkit.IsRecordNotFound(err) {
 		return indexedEntryDetails{}, os.ErrNotExist
 	}
 	if err != nil {
 		return indexedEntryDetails{}, fmt.Errorf("读取文件索引详情: %w", err)
 	}
-	if contentHash.Valid {
-		details.ContentHash = contentHash.String
-	}
-	return details, nil
+	return indexedEntryDetails{
+		ContentHash: record.ContentHash.String,
+		SyncStatus:  record.SyncStatus,
+		IndexedAt:   record.LastSeenAt,
+	}, nil
 }
 
-func (s *FolderStore) DirectorySize(folderID int64, relativePath string) (int64, error) {
+func (d *FileEntryDao) DirectorySize(folderID int64, relativePath string) (int64, error) {
 	query := `SELECT COALESCE(SUM(size), 0)
 		FROM file_entries
 		WHERE folder_id = ? AND entry_type = 'file' AND deleted_at IS NULL`
@@ -684,61 +641,35 @@ func (s *FolderStore) DirectorySize(folderID int64, relativePath string) (int64,
 	}
 
 	var size int64
-	if err := s.db.QueryRow(query, args...).Scan(&size); err != nil {
+	if err := d.store.db.QueryRow(query, args...).Scan(&size); err != nil {
 		return 0, fmt.Errorf("计算文件夹大小: %w", err)
 	}
 	return size, nil
 }
 
-func (s *FolderStore) UpdateEntryHash(folderID int64, relativePath, contentHash string) error {
-	if _, err := s.db.Exec(
-		`UPDATE file_entries SET content_hash = ?
-		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
-		contentHash,
-		folderID,
-		relativePath,
-	); err != nil {
+func (d *FileEntryDao) UpdateEntryHash(folderID int64, relativePath, contentHash string) error {
+	if _, err := d.Update(context.Background(), activeEntryFilter(folderID, relativePath), map[string]any{"content_hash": contentHash}); err != nil {
 		return fmt.Errorf("保存文件哈希: %w", err)
 	}
 	return nil
 }
 
-func (s *FolderStore) EntrySyncBaseline(folderID int64, relativePath string) (EntrySyncBaseline, bool, error) {
-	var baseline EntrySyncBaseline
-	var syncedSize sql.NullInt64
-	var syncedModifiedAt sql.NullString
-	err := s.db.QueryRow(
-		`SELECT remote_entry_id, remote_revision, synced_content_hash, synced_size, synced_modified_at
-		 FROM file_entries
-		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
-		folderID,
-		relativePath,
-	).Scan(
-		&baseline.RemoteEntryID,
-		&baseline.RemoteRevision,
-		&baseline.ContentHash,
-		&syncedSize,
-		&syncedModifiedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
+func (d *FileEntryDao) EntrySyncBaseline(folderID int64, relativePath string) (EntrySyncBaseline, bool, error) {
+	record, err := d.FindOne(context.Background(), activeEntryFilter(folderID, relativePath))
+	if dbkit.IsRecordNotFound(err) {
 		return EntrySyncBaseline{}, false, nil
 	}
 	if err != nil {
 		return EntrySyncBaseline{}, false, fmt.Errorf("读取同步基线: %w", err)
 	}
+	baseline := entrySyncBaseline(record)
 	if baseline.RemoteEntryID == "" || baseline.RemoteRevision == 0 {
 		return EntrySyncBaseline{}, false, nil
-	}
-	if syncedSize.Valid {
-		baseline.SyncedSize = syncedSize.Int64
-	}
-	if syncedModifiedAt.Valid {
-		baseline.SyncedModifiedAt = syncedModifiedAt.String
 	}
 	return baseline, true, nil
 }
 
-func (s *FolderStore) SaveEntrySyncBaseline(
+func (d *FileEntryDao) SaveEntrySyncBaseline(
 	folderID int64,
 	relativePath string,
 	remoteEntryID string,
@@ -747,25 +678,16 @@ func (s *FolderStore) SaveEntrySyncBaseline(
 	size int64,
 	modifiedAt string,
 ) error {
-	result, err := s.db.Exec(
-		`UPDATE file_entries
-		 SET remote_entry_id = ?, remote_revision = ?, synced_content_hash = ?,
-		     synced_size = ?, synced_modified_at = ?, sync_status = 'synced'
-		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
-		remoteEntryID,
-		remoteRevision,
-		contentHash,
-		size,
-		modifiedAt,
-		folderID,
-		relativePath,
-	)
+	updated, err := d.Update(context.Background(), activeEntryFilter(folderID, relativePath), map[string]any{
+		"remote_entry_id":     remoteEntryID,
+		"remote_revision":     remoteRevision,
+		"synced_content_hash": contentHash,
+		"synced_size":         size,
+		"synced_modified_at":  modifiedAt,
+		"sync_status":         "synced",
+	})
 	if err != nil {
 		return fmt.Errorf("保存同步基线: %w", err)
-	}
-	updated, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("确认同步基线: %w", err)
 	}
 	if updated == 0 {
 		return os.ErrNotExist
@@ -773,105 +695,87 @@ func (s *FolderStore) SaveEntrySyncBaseline(
 	return nil
 }
 
-func (s *FolderStore) SetEntrySyncStatus(folderID int64, relativePath, status string) error {
-	if _, err := s.db.Exec(
-		`UPDATE file_entries SET sync_status = ?
-		 WHERE folder_id = ? AND relative_path = ? AND deleted_at IS NULL`,
-		status,
-		folderID,
-		relativePath,
-	); err != nil {
+func (d *FileEntryDao) SetEntrySyncStatus(folderID int64, relativePath, status string) error {
+	if _, err := d.Update(context.Background(), activeEntryFilter(folderID, relativePath), map[string]any{"sync_status": status}); err != nil {
 		return fmt.Errorf("更新同步状态: %w", err)
 	}
 	return nil
 }
 
-func (s *FolderStore) UploadBaselines(folderID int64) (map[string]EntrySyncBaseline, error) {
-	rows, err := s.db.Query(
-		`SELECT relative_path, remote_entry_id, remote_revision, synced_content_hash,
-		        synced_size, synced_modified_at
-		 FROM file_entries
-		 WHERE folder_id = ? AND deleted_at IS NULL
-		   AND remote_entry_id <> '' AND remote_revision > 0`,
-		folderID,
+func (d *FileEntryDao) UploadBaselines(folderID int64) (map[string]EntrySyncBaseline, error) {
+	records, err := d.Find(
+		context.Background(),
+		&model.FileEntryRecordFilter{
+			FolderID:       dbkit.Eq(folderID),
+			DeletedAt:      dbkit.NewF[string]([]string{"%s IS NULL"}),
+			RemoteEntryID:  dbkit.NotEq(""),
+			RemoteRevision: dbkit.Gt(uint64(0)),
+		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("读取上传同步基线: %w", err)
 	}
-	defer rows.Close()
 
-	baselines := make(map[string]EntrySyncBaseline)
-	for rows.Next() {
-		var relativePath string
-		var baseline EntrySyncBaseline
-		var syncedSize sql.NullInt64
-		var syncedModifiedAt sql.NullString
-		if err := rows.Scan(
-			&relativePath,
-			&baseline.RemoteEntryID,
-			&baseline.RemoteRevision,
-			&baseline.ContentHash,
-			&syncedSize,
-			&syncedModifiedAt,
-		); err != nil {
-			return nil, fmt.Errorf("读取上传同步基线: %w", err)
-		}
-		if syncedSize.Valid {
-			baseline.SyncedSize = syncedSize.Int64
-		}
-		if syncedModifiedAt.Valid {
-			baseline.SyncedModifiedAt = syncedModifiedAt.String
-		}
-		baselines[relativePath] = baseline
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("读取上传同步基线: %w", err)
+	baselines := make(map[string]EntrySyncBaseline, len(records))
+	for _, record := range records {
+		baselines[record.RelativePath] = entrySyncBaseline(record)
 	}
 	return baselines, nil
 }
 
-func (s *FolderStore) MarkFolderEntriesDeleted(folderID int64) error {
-	deletedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("开始文件夹删除事务: %w", err)
+func entrySyncBaseline(record *model.FileEntryRecord) EntrySyncBaseline {
+	return EntrySyncBaseline{
+		RemoteEntryID:    record.RemoteEntryID,
+		RemoteRevision:   record.RemoteRevision,
+		ContentHash:      record.SyncedContentHash,
+		SyncedSize:       record.SyncedSize.Int64,
+		SyncedModifiedAt: record.SyncedModifiedAt.String,
 	}
-	defer tx.Rollback()
+}
 
-	_, err = tx.Exec(
-		`UPDATE file_entries
-		 SET sync_status = 'deleted', deleted_at = ?
-		 WHERE folder_id = ? AND deleted_at IS NULL`,
-		deletedAt,
-		folderID,
-	)
-	if err != nil {
-		return fmt.Errorf("标记文件夹内容已删除: %w", err)
-	}
-	if _, err := tx.Exec(
-		`UPDATE folders SET indexed_at = ? WHERE id = ?`,
-		deletedAt,
-		folderID,
-	); err != nil {
-		return fmt.Errorf("更新索引时间: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("提交文件夹删除状态: %w", err)
+func (d *FileEntryDao) DeleteFolderEntries(folderID int64) error {
+	if _, err := d.Delete(context.Background(), &model.FileEntryRecordFilter{FolderID: dbkit.Eq(folderID)}); err != nil {
+		return fmt.Errorf("清理文件夹索引: %w", err)
 	}
 	return nil
 }
 
-func (s *FolderStore) ReplaceFolderIndex(folderID int64, rootPath string) error {
-	tx, err := s.db.Begin()
+func (d *FileEntryDao) MarkFolderEntriesDeleted(folderID int64) (string, error) {
+	deletedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := d.Update(context.Background(), activeFolderEntriesFilter(folderID), map[string]any{
+		"sync_status": "deleted",
+		"deleted_at":  deletedAt,
+	})
 	if err != nil {
-		return fmt.Errorf("开始文件索引事务: %w", err)
+		return "", fmt.Errorf("标记文件夹内容已删除: %w", err)
+	}
+	return deletedAt, nil
+}
+
+func activeEntryFilter(folderID int64, relativePath string) *model.FileEntryRecordFilter {
+	filter := activeFolderEntriesFilter(folderID)
+	filter.RelativePath = dbkit.Eq(relativePath)
+	return filter
+}
+
+func activeFolderEntriesFilter(folderID int64) *model.FileEntryRecordFilter {
+	return &model.FileEntryRecordFilter{
+		FolderID:  dbkit.Eq(folderID),
+		DeletedAt: dbkit.NewF[string]([]string{"%s IS NULL"}),
+	}
+}
+
+func (d *FileEntryDao) ReplaceFolderIndex(folderID int64, rootPath string) (string, error) {
+	tx, err := d.store.db.Begin()
+	if err != nil {
+		return "", fmt.Errorf("开始文件索引事务: %w", err)
 	}
 	defer tx.Rollback()
 
 	scanID, indexedAt := newScanMarker()
 	statement, err := prepareEntryUpsert(tx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer statement.Close()
 
@@ -896,7 +800,7 @@ func (s *FolderStore) ReplaceFolderIndex(folderID int64, rootPath string) error 
 		return upsertIndexedEntry(statement, folderID, entry, scanID)
 	})
 	if err != nil {
-		return fmt.Errorf("扫描文件夹: %w", err)
+		return "", fmt.Errorf("扫描文件夹: %w", err)
 	}
 
 	if _, err := tx.Exec(
@@ -907,25 +811,18 @@ func (s *FolderStore) ReplaceFolderIndex(folderID int64, rootPath string) error 
 		folderID,
 		scanID,
 	); err != nil {
-		return fmt.Errorf("标记已删除文件: %w", err)
-	}
-	if _, err := tx.Exec(
-		`UPDATE folders SET indexed_at = ? WHERE id = ?`,
-		indexedAt,
-		folderID,
-	); err != nil {
-		return fmt.Errorf("更新索引时间: %w", err)
+		return "", fmt.Errorf("标记已删除文件: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("提交文件索引: %w", err)
+		return "", fmt.Errorf("提交文件索引: %w", err)
 	}
-	return nil
+	return indexedAt, nil
 }
 
-func (s *FolderStore) RefreshDirectory(folderID int64, rootPath, directoryPath string, items []os.DirEntry) error {
+func (d *FileEntryDao) RefreshDirectory(folderID int64, rootPath, directoryPath string, items []os.DirEntry) (string, error) {
 	parentPath, err := filepath.Rel(rootPath, directoryPath)
 	if err != nil {
-		return fmt.Errorf("解析目录路径: %w", err)
+		return "", fmt.Errorf("解析目录路径: %w", err)
 	}
 	if parentPath == "." {
 		parentPath = ""
@@ -933,16 +830,16 @@ func (s *FolderStore) RefreshDirectory(folderID int64, rootPath, directoryPath s
 		parentPath = filepath.ToSlash(parentPath)
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := d.store.db.Begin()
 	if err != nil {
-		return fmt.Errorf("开始目录索引事务: %w", err)
+		return "", fmt.Errorf("开始目录索引事务: %w", err)
 	}
 	defer tx.Rollback()
 
 	scanID, indexedAt := newScanMarker()
 	statement, err := prepareEntryUpsert(tx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer statement.Close()
 
@@ -953,13 +850,13 @@ func (s *FolderStore) RefreshDirectory(folderID int64, rootPath, directoryPath s
 			continue
 		}
 		if err := upsertIndexedEntry(statement, folderID, entry, scanID); err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	missingDirectories, err := missingDirectoryPaths(tx, folderID, parentPath, scanID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, relativePath := range missingDirectories {
 		if _, err := tx.Exec(
@@ -973,7 +870,7 @@ func (s *FolderStore) RefreshDirectory(folderID int64, rootPath, directoryPath s
 			relativePath,
 			relativePath,
 		); err != nil {
-			return fmt.Errorf("标记已删除目录: %w", err)
+			return "", fmt.Errorf("标记已删除目录: %w", err)
 		}
 	}
 	if _, err := tx.Exec(
@@ -986,22 +883,15 @@ func (s *FolderStore) RefreshDirectory(folderID int64, rootPath, directoryPath s
 		parentPath,
 		scanID,
 	); err != nil {
-		return fmt.Errorf("标记已删除文件: %w", err)
-	}
-	if _, err := tx.Exec(
-		`UPDATE folders SET indexed_at = ? WHERE id = ?`,
-		indexedAt,
-		folderID,
-	); err != nil {
-		return fmt.Errorf("更新索引时间: %w", err)
+		return "", fmt.Errorf("标记已删除文件: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("提交目录索引: %w", err)
+		return "", fmt.Errorf("提交目录索引: %w", err)
 	}
-	return nil
+	return indexedAt, nil
 }
 
-func prepareEntryUpsert(tx *sql.Tx) (*sql.Stmt, error) {
+func prepareEntryUpsert(tx *gormTransaction) (*gormStatement, error) {
 	statement, err := tx.Prepare(`
 		INSERT INTO file_entries(
 			folder_id, relative_path, parent_path, name, entry_type,
@@ -1036,7 +926,7 @@ func prepareEntryUpsert(tx *sql.Tx) (*sql.Stmt, error) {
 	return statement, nil
 }
 
-func missingDirectoryPaths(tx *sql.Tx, folderID int64, parentPath, scanID string) ([]string, error) {
+func missingDirectoryPaths(tx *gormTransaction, folderID int64, parentPath, scanID string) ([]string, error) {
 	rows, err := tx.Query(
 		`SELECT relative_path FROM file_entries
 		 WHERE folder_id = ? AND parent_path = ? AND entry_type = 'directory'
@@ -1070,7 +960,7 @@ func newScanMarker() (string, string) {
 	return marker, indexedAt
 }
 
-func upsertIndexedEntry(statement *sql.Stmt, folderID int64, entry indexedEntry, scanID string) error {
+func upsertIndexedEntry(statement *gormStatement, folderID int64, entry indexedEntry, scanID string) error {
 	_, err := statement.Exec(
 		folderID,
 		entry.RelativePath,
@@ -1118,58 +1008,4 @@ func indexedEntryFromPath(rootPath, path string, item os.DirEntry) (indexedEntry
 		size:         size,
 		modifiedAt:   info.ModTime().UTC().Format(time.RFC3339Nano),
 	}, nil
-}
-
-func (s *FolderStore) MigrateFoldersJSON(configPath string) error {
-	var migrated string
-	err := s.db.QueryRow(
-		`SELECT value FROM app_metadata WHERE key = 'folders_json_migrated'`,
-	).Scan(&migrated)
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("读取迁移状态: %w", err)
-	}
-
-	data, err := os.ReadFile(configPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return s.markFoldersJSONMigrated()
-	}
-	if err != nil {
-		return fmt.Errorf("读取旧文件夹配置: %w", err)
-	}
-
-	var folders []Folder
-	if err := json.Unmarshal(data, &folders); err != nil {
-		return fmt.Errorf("解析旧文件夹配置: %w", err)
-	}
-	for _, folder := range folders {
-		folder.Path = filepath.Clean(folder.Path)
-		folderID, err := s.UpsertFolder(folder)
-		if err != nil {
-			return err
-		}
-		if info, err := os.Stat(folder.Path); err == nil && info.IsDir() {
-			resolvedPath, err := filepath.EvalSymlinks(folder.Path)
-			if err != nil {
-				return fmt.Errorf("解析旧文件夹路径: %w", err)
-			}
-			if err := s.ReplaceFolderIndex(folderID, resolvedPath); err != nil {
-				return err
-			}
-		}
-	}
-	return s.markFoldersJSONMigrated()
-}
-
-func (s *FolderStore) markFoldersJSONMigrated() error {
-	_, err := s.db.Exec(
-		`INSERT INTO app_metadata(key, value) VALUES('folders_json_migrated', '1')
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-	)
-	if err != nil {
-		return fmt.Errorf("保存迁移状态: %w", err)
-	}
-	return nil
 }

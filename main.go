@@ -5,10 +5,10 @@ import (
 	"log"
 
 	"github.com/samber/do/v2"
-	authservice "github.com/syncnest-io/syncnest-desktop/internal/auth/service"
+	"github.com/syncnest-io/syncnest-desktop/internal/auth"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive"
 	driveservice "github.com/syncnest-io/syncnest-desktop/internal/drive/service"
-	updateservice "github.com/syncnest-io/syncnest-desktop/internal/update/service"
+	"github.com/syncnest-io/syncnest-desktop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -28,16 +28,16 @@ func main() {
 	})
 	injector := do.New()
 	do.ProvideValue(injector, app)
-	authservice.Init(injector)
+	auth.Init(injector)
 	do.Provide(injector, func(i do.Injector) (drive.Credentials, error) {
-		return do.Invoke[*authservice.AuthService](i)
+		return do.Invoke[*auth.AuthService](i)
 	})
 	if err := driveservice.Init(injector); err != nil {
 		log.Fatalf("configure drive services: %v", err)
 	}
-	updateservice.Init(injector)
+	update.Init(injector)
 
-	authService, err := do.Invoke[*authservice.AuthService](injector)
+	authService, err := do.Invoke[*auth.AuthService](injector)
 	if err != nil {
 		log.Fatalf("configure auth service: %v", err)
 	}
@@ -45,7 +45,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("configure local database: %v", err)
 	}
-	updateService, err := do.Invoke[*updateservice.UpdateService](injector)
+	updateService, err := do.Invoke[*update.UpdateService](injector)
 	if err != nil {
 		log.Fatalf("configure updater: %v", err)
 	}

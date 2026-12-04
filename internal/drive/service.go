@@ -1,0 +1,24 @@
+package drive
+
+import "github.com/syncnest-io/syncnest-desktop/internal/drive/model"
+
+// Service is the Wails-facing drive application contract.
+type Service interface {
+	OpenInFileManager(rootPath, path string) error
+	ListFolders() ([]model.Folder, error)
+	RefreshFolders() ([]model.Folder, error)
+	RenameFolder(remoteFolderID, name string) (*model.Folder, error)
+	RemoveFolder(path string) error
+	DeleteFolder(remoteFolderID string, expectedRevision uint64) error
+	ListDirectory(rootPath, path string) (*model.DirectoryListing, error)
+	GetFileDetails(rootPath, path string) (*model.FileDetails, error)
+	UploadEntry(rootPath, path string) (*model.UploadResult, error)
+	DownloadEntry(rootPath, path string) (*model.DownloadResult, error)
+	DeleteEntry(rootPath, path string) error
+	RenameEntry(rootPath, path, name string) error
+	MoveEntry(rootPath, sourcePath, destinationDirectoryPath string) (*model.MoveEntryResult, error)
+	MoveEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
+	CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
+	AddFolder() (*model.Folder, error)
+	MountFolder(remoteFolderID string) (*model.Folder, error)
+}

@@ -44,7 +44,7 @@ func newFolderWatcher(service *FolderService) (*folderWatcher, error) {
 		generation: make(map[int64]uint64),
 		done:       make(chan struct{}),
 	}
-	folders, err := service.store.ListFolders()
+	folders, err := service.folders.ListFolders()
 	if err != nil {
 		watcher.Close()
 		return nil, err
@@ -53,7 +53,7 @@ func newFolderWatcher(service *FolderService) (*folderWatcher, error) {
 		if !folder.Mounted {
 			continue
 		}
-		_, folderID, err := service.store.FindFolder(folder.Path)
+		_, folderID, err := service.folders.FindFolder(folder.Path)
 		if err != nil {
 			continue
 		}
@@ -203,9 +203,9 @@ func (w *folderWatcher) rescan(root watchedRoot, generation uint64) {
 	}
 	info, statErr := os.Stat(root.Path)
 	if statErr == nil && info.IsDir() {
-		_ = w.service.store.ReplaceFolderIndex(root.folderID, root.Path)
+		_ = w.service.replaceFolderIndex(root.folderID, root.Path)
 	} else {
-		_ = w.service.store.MarkFolderEntriesDeleted(root.folderID)
+		_ = w.service.markFolderEntriesDeleted(root.folderID)
 	}
 	w.service.mu.Unlock()
 

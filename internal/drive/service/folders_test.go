@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,19 @@ import (
 	"testing"
 	"time"
 )
+
+type testDatabaseProvider interface {
+	DB() *sql.DB
+}
+
+func testStoreDB(t *testing.T, service *FolderService) *sql.DB {
+	t.Helper()
+	store, ok := service.folders.(testDatabaseProvider)
+	if !ok {
+		t.Fatal("folder DAO does not expose its test database")
+	}
+	return store.DB()
+}
 
 type folderRegistration struct {
 	name       string
@@ -258,7 +272,7 @@ func newTestFolderService(t *testing.T, tempDir string) *FolderService {
 		t.Fatalf("create folder service: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := service.store.DB().Close(); err != nil {
+		if err := testStoreDB(t, service).Close(); err != nil {
 			t.Errorf("close database: %v", err)
 		}
 	})
@@ -486,7 +500,7 @@ func TestAddFolderRegistersWithServerBeforePersisting(t *testing.T) {
 	if folder.RemoteFolderID != "remote-projects" {
 		t.Fatalf("remote folder ID = %q, want remote-projects", folder.RemoteFolderID)
 	}
-	persisted, _, err := service.store.FindFolder(folderPath)
+	persisted, _, err := service.folders.FindFolder(folderPath)
 	if err != nil {
 		t.Fatalf("read persisted folder: %v", err)
 	}
@@ -719,7 +733,7 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 		}},
 	}}
 	service.remote = remote
-	if _, err := service.store.DB().Exec(`UPDATE folders SET remote_folder_id = 'remote-workspace' WHERE path = ?`, rootPath); err != nil {
+	if _, err := testStoreDB(t, service).Exec(`UPDATE folders SET remote_folder_id = 'remote-workspace' WHERE path = ?`, rootPath); err != nil {
 		t.Fatal(err)
 	}
 
@@ -743,11 +757,11 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	if result.Files != 1 || result.Bytes != 5 {
 		t.Fatalf("upload result = %#v", result)
 	}
-	_, folderID, err := service.store.FindFolder(rootPath)
+	_, folderID, err := service.folders.FindFolder(rootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline, found, err := service.store.EntrySyncBaseline(folderID, "Documents/notes.txt")
+	baseline, found, err := service.entries.EntrySyncBaseline(folderID, "Documents/notes.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -883,7 +897,7 @@ func TestRenameEntryRenamesDirectoryTreeAndRefreshesIndex(t *testing.T) {
 	}
 
 	var activeNewPaths int
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries
 		 WHERE relative_path IN ('Archive', 'Archive/notes.txt')
 		   AND deleted_at IS NULL`,
@@ -894,7 +908,7 @@ func TestRenameEntryRenamesDirectoryTreeAndRefreshesIndex(t *testing.T) {
 		t.Fatalf("active renamed entries = %d, want 2", activeNewPaths)
 	}
 	var activeOldPaths int
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries
 		 WHERE relative_path IN ('Documents', 'Documents/notes.txt')
 		   AND deleted_at IS NULL`,
@@ -985,7 +999,7 @@ func TestRemoveFolderDeletesRecordAndIndexButPreservesFiles(t *testing.T) {
 		t.Fatalf("got %d folders after removal, want 0", len(folders))
 	}
 	var indexedEntries int
-	if err := service.store.DB().QueryRow(`SELECT COUNT(*) FROM file_entries`).Scan(&indexedEntries); err != nil {
+	if err := testStoreDB(t, service).QueryRow(`SELECT COUNT(*) FROM file_entries`).Scan(&indexedEntries); err != nil {
 		t.Fatal(err)
 	}
 	if indexedEntries != 0 {
@@ -1189,7 +1203,7 @@ func TestGetFileDetailsComputesAndPersistsHash(t *testing.T) {
 	}
 
 	var storedHash string
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT content_hash FROM file_entries WHERE relative_path = 'hello.txt'`,
 	).Scan(&storedHash); err != nil {
 		t.Fatal(err)
@@ -1222,7 +1236,7 @@ func TestDeleteEntryRemovesDiskContentsAndMarksIndexDeleted(t *testing.T) {
 		t.Fatalf("deleted directory still exists or stat failed unexpectedly: %v", err)
 	}
 	var activeEntries int
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries
 		 WHERE (relative_path = 'Archive' OR relative_path LIKE 'Archive/%')
 		   AND deleted_at IS NULL`,
@@ -1289,12 +1303,12 @@ func TestMoveEntryMovesFileAndRebuildsIndex(t *testing.T) {
 	}
 
 	var activeOldPath, activeNewPath int
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'notes.txt' AND deleted_at IS NULL`,
 	).Scan(&activeOldPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'Archive/notes.txt' AND deleted_at IS NULL`,
 	).Scan(&activeNewPath); err != nil {
 		t.Fatal(err)
@@ -1459,7 +1473,7 @@ func TestCopyEntriesCopiesFilesAndDirectoryTrees(t *testing.T) {
 		t.Fatalf("copied nested file contents = %q, err = %v", contents, err)
 	}
 	var indexedCopies int
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries
 		 WHERE relative_path IN ('Copies/first.txt', 'Copies/Documents/Nested/notes.txt')
 		   AND deleted_at IS NULL`,
@@ -1608,7 +1622,7 @@ func TestAddFolderIndexesContents(t *testing.T) {
 		t.Fatalf("add folder: %v", err)
 	}
 
-	rows, err := service.store.DB().Query(`
+	rows, err := testStoreDB(t, service).Query(`
 		SELECT relative_path, entry_type, size, sync_status
 		FROM file_entries
 		ORDER BY relative_path
@@ -1674,7 +1688,7 @@ func TestListDirectoryRefreshesIndex(t *testing.T) {
 	}
 
 	var count int
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'new.txt' AND deleted_at IS NULL`,
 	).Scan(&count); err != nil {
 		t.Fatal(err)
@@ -1689,7 +1703,7 @@ func TestListDirectoryRefreshesIndex(t *testing.T) {
 	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
 		t.Fatalf("refresh directory after removal: %v", err)
 	}
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'new.txt' AND deleted_at IS NULL`,
 	).Scan(&count); err != nil {
 		t.Fatal(err)
@@ -1699,7 +1713,7 @@ func TestListDirectoryRefreshesIndex(t *testing.T) {
 	}
 	var status string
 	var deletedAt string
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT sync_status, deleted_at FROM file_entries WHERE relative_path = 'new.txt'`,
 	).Scan(&status, &deletedAt); err != nil {
 		t.Fatal(err)
@@ -1714,7 +1728,7 @@ func TestListDirectoryRefreshesIndex(t *testing.T) {
 	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
 		t.Fatalf("refresh directory after removing subtree: %v", err)
 	}
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries
 		 WHERE (relative_path = 'Old' OR relative_path LIKE 'Old/%')
 		   AND sync_status = 'deleted' AND deleted_at IS NOT NULL`,
@@ -1759,7 +1773,7 @@ func TestFoldersJSONMigratesToSQLite(t *testing.T) {
 	}
 
 	var count int
-	if err := service.store.DB().QueryRow(
+	if err := testStoreDB(t, service).QueryRow(
 		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'legacy.txt'`,
 	).Scan(&count); err != nil {
 		t.Fatal(err)
@@ -1797,7 +1811,7 @@ func TestFolderWatcherTracksFileChanges(t *testing.T) {
 	}
 	waitForIndex(t, func() bool {
 		var count int
-		err := service.store.DB().QueryRow(
+		err := testStoreDB(t, service).QueryRow(
 			`SELECT COUNT(*) FROM file_entries
 			 WHERE relative_path = 'watched.txt' AND deleted_at IS NULL`,
 		).Scan(&count)
@@ -1812,7 +1826,7 @@ func TestFolderWatcherTracksFileChanges(t *testing.T) {
 		t.Fatal("timed out waiting for folder change notification")
 	}
 
-	if _, err := service.store.DB().Exec(
+	if _, err := testStoreDB(t, service).Exec(
 		`UPDATE file_entries SET sync_status = 'synced' WHERE relative_path = 'watched.txt'`,
 	); err != nil {
 		t.Fatal(err)
@@ -1823,7 +1837,7 @@ func TestFolderWatcherTracksFileChanges(t *testing.T) {
 	waitForIndex(t, func() bool {
 		var status string
 		var size int64
-		err := service.store.DB().QueryRow(
+		err := testStoreDB(t, service).QueryRow(
 			`SELECT sync_status, size FROM file_entries WHERE relative_path = 'watched.txt'`,
 		).Scan(&status, &size)
 		return err == nil && status == "pending" && size == 14
@@ -1835,7 +1849,7 @@ func TestFolderWatcherTracksFileChanges(t *testing.T) {
 	waitForIndex(t, func() bool {
 		var status string
 		var deletedAt string
-		err := service.store.DB().QueryRow(
+		err := testStoreDB(t, service).QueryRow(
 			`SELECT sync_status, deleted_at FROM file_entries WHERE relative_path = 'watched.txt'`,
 		).Scan(&status, &deletedAt)
 		return err == nil && status == "deleted" && deletedAt != ""

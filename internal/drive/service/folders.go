@@ -32,7 +32,16 @@ type remoteFolder = model.RemoteFolder
 type remoteDirectoryEntry = model.RemoteDirectoryEntry
 type entrySyncBaseline = model.EntrySyncBaseline
 type syncedUploadEntry = model.SyncedUploadEntry
-type folderRegistrar = drive.RemoteDAO
+
+type folderRegistrar interface {
+	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (remoteFolder, error)
+	ListFolders(ctx context.Context) ([]remoteFolder, error)
+	RenameFolder(ctx context.Context, folderID, name string, expectedRevision uint64) (remoteFolder, error)
+	DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error
+	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
+	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
+	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error)
+}
 
 type entryTransfer struct {
 	source string
@@ -47,13 +56,16 @@ type downloadNode struct {
 
 type FolderService struct {
 	app             *application.App
-	store           *drivedao.FolderStore
+	folders         drive.FolderDAO
+	entries         drive.FileEntryDAO
 	watcher         *folderWatcher
 	remote          folderRegistrar
 	openFileManager func(string, bool) error
 	folderChanged   func(string)
 	mu              sync.Mutex
 }
+
+var _ drive.Service = (*FolderService)(nil)
 
 const (
 	dataDirectoryEnv           = "SYNCNEST_DATA_DIR"
@@ -65,19 +77,34 @@ func New(i do.Injector) (*FolderService, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := do.Invoke[*drivedao.FolderStore](i)
+	folders, err := do.Invoke[drive.FolderDAO](i)
 	if err != nil {
 		return nil, err
 	}
-	remote, err := do.Invoke[drive.RemoteDAO](i)
+	entries, err := do.Invoke[drive.FileEntryDAO](i)
 	if err != nil {
 		return nil, err
 	}
-	service, err := newFolderServiceWithStore(app, store)
+	metadata, err := do.Invoke[drive.AppMetadataDAO](i)
 	if err != nil {
 		return nil, err
 	}
-	service.remote = remote
+	config, err := do.Invoke[drive.StoreConfig](i)
+	if err != nil {
+		return nil, err
+	}
+	if err := drivedao.MigrateFoldersJSON(config.LegacyConfigPath, folders, entries, metadata); err != nil {
+		return nil, err
+	}
+	credentials, err := do.Invoke[drive.Credentials](i)
+	if err != nil {
+		return nil, err
+	}
+	service, err := newFolderServiceWithDAOs(app, folders, entries)
+	if err != nil {
+		return nil, err
+	}
+	service.remote = newAuthenticatedServerFolderRegistrar(credentials)
 	return service, nil
 }
 
@@ -92,6 +119,9 @@ func Init(i do.Injector) error {
 	})
 	drivedao.Init(i)
 	do.Provide(i, New)
+	do.Provide(i, func(i do.Injector) (drive.Service, error) {
+		return do.Invoke[*FolderService](i)
+	})
 	return nil
 }
 
@@ -112,19 +142,15 @@ func appDataDirectory() (string, error) {
 }
 
 func newFolderService(app *application.App, databasePath, legacyConfigPath string) (*FolderService, error) {
-	store, err := drivedao.OpenFolderStore(databasePath)
+	folders, entries, _, err := drivedao.Open(databasePath, legacyConfigPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := store.MigrateFoldersJSON(legacyConfigPath); err != nil {
-		store.Close()
-		return nil, err
-	}
-	return newFolderServiceWithStore(app, store)
+	return newFolderServiceWithDAOs(app, folders, entries)
 }
 
-func newFolderServiceWithStore(app *application.App, store *drivedao.FolderStore) (*FolderService, error) {
-	service := &FolderService{app: app, store: store}
+func newFolderServiceWithDAOs(app *application.App, folders drive.FolderDAO, entries drive.FileEntryDAO) (*FolderService, error) {
+	service := &FolderService{app: app, folders: folders, entries: entries}
 	if app != nil {
 		service.openFileManager = app.Env.OpenFileManager
 		service.folderChanged = func(rootPath string) {
@@ -132,7 +158,7 @@ func newFolderServiceWithStore(app *application.App, store *drivedao.FolderStore
 		}
 		watcher, err := newFolderWatcher(service)
 		if err != nil {
-			store.Close()
+			folders.Close()
 			return nil, err
 		}
 		service.watcher = watcher
@@ -147,7 +173,38 @@ func (s *FolderService) close() {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.store.Close()
+	s.folders.Close()
+}
+
+func (s *FolderService) detachFolder(folderID int64) error {
+	if err := s.folders.DetachFolder(folderID); err != nil {
+		return err
+	}
+	return s.entries.DeleteFolderEntries(folderID)
+}
+
+func (s *FolderService) replaceFolderIndex(folderID int64, rootPath string) error {
+	indexedAt, err := s.entries.ReplaceFolderIndex(folderID, rootPath)
+	if err != nil {
+		return err
+	}
+	return s.folders.SetIndexedAt(folderID, indexedAt)
+}
+
+func (s *FolderService) refreshDirectory(folderID int64, rootPath, directoryPath string, items []os.DirEntry) error {
+	indexedAt, err := s.entries.RefreshDirectory(folderID, rootPath, directoryPath, items)
+	if err != nil {
+		return err
+	}
+	return s.folders.SetIndexedAt(folderID, indexedAt)
+}
+
+func (s *FolderService) markFolderEntriesDeleted(folderID int64) error {
+	indexedAt, err := s.entries.MarkFolderEntriesDeleted(folderID)
+	if err != nil {
+		return err
+	}
+	return s.folders.SetIndexedAt(folderID, indexedAt)
 }
 
 // OpenInFileManager opens a registered root or one of its entries in the system file manager.
@@ -181,7 +238,7 @@ func (s *FolderService) ListFolders() ([]Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.store.ListFolders()
+	return s.folders.ListFolders()
 }
 
 // RefreshFolders reconciles the local folder list with the server's authoritative roots.
@@ -189,13 +246,13 @@ func (s *FolderService) RefreshFolders() ([]Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.remote == nil {
-		return s.store.ListFolders()
+		return s.folders.ListFolders()
 	}
 	remoteFolders, err := s.remote.ListFolders(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	removed, err := s.store.ReconcileRemoteFolders(remoteFolders)
+	removed, err := s.folders.ReconcileRemoteFolders(remoteFolders)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +261,7 @@ func (s *FolderService) RefreshFolders() ([]Folder, error) {
 			s.watcher.removeRoot(folder.ID)
 		}
 	}
-	return s.store.ListFolders()
+	return s.folders.ListFolders()
 }
 
 // RenameFolder updates the shared server name without renaming the directory on disk.
@@ -219,7 +276,7 @@ func (s *FolderService) RenameFolder(remoteFolderID, name string) (*Folder, erro
 	if len([]rune(name)) > 100 {
 		return nil, errors.New("文件夹名称不能超过 100 个字符")
 	}
-	folder, folderID, err := s.store.FindFolderByRemoteID(remoteFolderID)
+	folder, folderID, err := s.folders.FindFolderByRemoteID(remoteFolderID)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("同步文件夹不存在")
 	}
@@ -238,7 +295,7 @@ func (s *FolderService) RenameFolder(remoteFolderID, name string) (*Folder, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.RenameFolder(folderID, renamed); err != nil {
+	if err := s.folders.RenameFolder(folderID, renamed); err != nil {
 		return nil, err
 	}
 	folder.Name = renamed.Name
@@ -256,7 +313,7 @@ func (s *FolderService) RemoveFolder(path string) error {
 	if err != nil {
 		return fmt.Errorf("解析文件夹路径: %w", err)
 	}
-	folder, folderID, err := s.store.FindFolder(filepath.Clean(absolutePath))
+	folder, folderID, err := s.folders.FindFolder(filepath.Clean(absolutePath))
 	if errors.Is(err, os.ErrNotExist) {
 		return errors.New("该文件夹尚未添加")
 	}
@@ -264,11 +321,11 @@ func (s *FolderService) RemoveFolder(path string) error {
 		return err
 	}
 	if folder.RemoteFolderID == "" {
-		if err := s.store.DeleteFolder(folderID); err != nil {
+		if err := s.folders.DeleteFolder(folderID); err != nil {
 			return err
 		}
 	} else {
-		if err := s.store.DetachFolder(folderID); err != nil {
+		if err := s.detachFolder(folderID); err != nil {
 			return err
 		}
 	}
@@ -289,7 +346,7 @@ func (s *FolderService) DeleteFolder(remoteFolderID string, expectedRevision uin
 	if err := s.remote.DeleteFolder(context.Background(), remoteFolderID, expectedRevision); err != nil {
 		return err
 	}
-	removed, err := s.store.DeleteFolderByRemoteID(remoteFolderID)
+	removed, err := s.folders.DeleteFolderByRemoteID(remoteFolderID)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -309,7 +366,7 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	defer s.mu.Unlock()
 
 	rootPath = filepath.Clean(rootPath)
-	registeredFolder, folderID, err := s.store.FindFolder(rootPath)
+	registeredFolder, folderID, err := s.folders.FindFolder(rootPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("该文件夹尚未添加")
 	}
@@ -340,7 +397,7 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		if err != nil {
 			return nil, fmt.Errorf("读取目录内容: %w", err)
 		}
-		if err := s.store.RefreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
+		if err := s.refreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
 			return nil, err
 		}
 	}
@@ -356,7 +413,7 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 			if err != nil {
 				return nil, fmt.Errorf("解析文件夹相对路径: %w", err)
 			}
-			size, err = s.store.DirectorySize(folderID, filepath.ToSlash(relativePath))
+			size, err = s.entries.DirectorySize(folderID, filepath.ToSlash(relativePath))
 			if err != nil {
 				return nil, err
 			}
@@ -465,7 +522,7 @@ func (s *FolderService) applySyncStatuses(
 			return nil, fmt.Errorf("解析同步条目相对路径: %w", err)
 		}
 		relativePath = filepath.ToSlash(relativePath)
-		baseline, hasBaseline, err := s.store.EntrySyncBaseline(folderID, relativePath)
+		baseline, hasBaseline, err := s.entries.EntrySyncBaseline(folderID, relativePath)
 		if err != nil {
 			return nil, err
 		}
@@ -488,14 +545,14 @@ func (s *FolderService) applySyncStatuses(
 				}
 			}
 			entries[index].SyncStatus = status
-			if err := s.store.SetEntrySyncStatus(folderID, relativePath, status); err != nil {
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, status); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		if remoteEntry.IsDirectory != entries[index].IsDirectory {
 			entries[index].SyncStatus = "conflict"
-			if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
 				return nil, err
 			}
 			continue
@@ -503,12 +560,12 @@ func (s *FolderService) applySyncStatuses(
 		if entries[index].IsDirectory {
 			if hasBaseline && (baseline.RemoteEntryID != remoteEntry.ID || baseline.RemoteRevision != remoteEntry.Revision) {
 				entries[index].SyncStatus = "conflict"
-				if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
 					return nil, err
 				}
 				continue
 			}
-			if err := s.store.SaveEntrySyncBaseline(
+			if err := s.entries.SaveEntrySyncBaseline(
 				folderID,
 				relativePath,
 				remoteEntry.ID,
@@ -529,7 +586,7 @@ func (s *FolderService) applySyncStatuses(
 		}
 		if remoteEntry.ContentHash == "" {
 			entries[index].SyncStatus = "conflict"
-			if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
 				return nil, err
 			}
 			continue
@@ -537,12 +594,12 @@ func (s *FolderService) applySyncStatuses(
 		if !hasBaseline {
 			if contentHash != remoteEntry.ContentHash {
 				entries[index].SyncStatus = "conflict"
-				if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
 					return nil, err
 				}
 				continue
 			}
-			if err := s.store.SaveEntrySyncBaseline(
+			if err := s.entries.SaveEntrySyncBaseline(
 				folderID,
 				relativePath,
 				remoteEntry.ID,
@@ -569,7 +626,7 @@ func (s *FolderService) applySyncStatuses(
 		case remoteChanged:
 			entries[index].SyncStatus = "download"
 		default:
-			if err := s.store.SaveEntrySyncBaseline(
+			if err := s.entries.SaveEntrySyncBaseline(
 				folderID,
 				relativePath,
 				remoteEntry.ID,
@@ -583,7 +640,7 @@ func (s *FolderService) applySyncStatuses(
 			entries[index].SyncStatus = "synced"
 			continue
 		}
-		if err := s.store.SetEntrySyncStatus(folderID, relativePath, entries[index].SyncStatus); err != nil {
+		if err := s.entries.SetEntrySyncStatus(folderID, relativePath, entries[index].SyncStatus); err != nil {
 			return nil, err
 		}
 	}
@@ -632,7 +689,7 @@ func (s *FolderService) localEntryHash(
 	if err != nil {
 		return "", err
 	}
-	if err := s.store.UpdateEntryHash(folderID, relativePath, contentHash); err != nil {
+	if err := s.entries.UpdateEntryHash(folderID, relativePath, contentHash); err != nil {
 		return "", err
 	}
 	return contentHash, nil
@@ -654,7 +711,7 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 	if err != nil {
 		return nil, fmt.Errorf("解析文件相对路径: %w", err)
 	}
-	indexed, err := s.store.EntryDetails(folderID, filepath.ToSlash(relativePath))
+	indexed, err := s.entries.EntryDetails(folderID, filepath.ToSlash(relativePath))
 	if err != nil {
 		return nil, err
 	}
@@ -665,7 +722,7 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 		if err != nil {
 			return nil, err
 		}
-		if err := s.store.UpdateEntryHash(folderID, filepath.ToSlash(relativePath), contentHash); err != nil {
+		if err := s.entries.UpdateEntryHash(folderID, filepath.ToSlash(relativePath), contentHash); err != nil {
 			return nil, err
 		}
 	}
@@ -678,7 +735,7 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 	}
 	size := info.Size()
 	if entryType == "directory" {
-		size, err = s.store.DirectorySize(folderID, filepath.ToSlash(relativePath))
+		size, err = s.entries.DirectorySize(folderID, filepath.ToSlash(relativePath))
 		if err != nil {
 			return nil, err
 		}
@@ -709,7 +766,7 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 	var baselines map[string]entrySyncBaseline
 	var baselineErr error
 	if err == nil {
-		baselines, baselineErr = s.store.UploadBaselines(folderID)
+		baselines, baselineErr = s.entries.UploadBaselines(folderID)
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -754,10 +811,10 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		if err != nil {
 			return nil, fmt.Errorf("读取已上传文件: %w", err)
 		}
-		if err := s.store.UpdateEntryHash(folderID, synced.RelativePath, synced.Remote.ContentHash); err != nil {
+		if err := s.entries.UpdateEntryHash(folderID, synced.RelativePath, synced.Remote.ContentHash); err != nil {
 			return nil, err
 		}
-		if err := s.store.SaveEntrySyncBaseline(
+		if err := s.entries.SaveEntrySyncBaseline(
 			folderID,
 			synced.RelativePath,
 			synced.Remote.ID,
@@ -777,7 +834,7 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	registeredFolder, folderID, err := s.store.FindFolder(filepath.Clean(rootPath))
+	registeredFolder, folderID, err := s.folders.FindFolder(filepath.Clean(rootPath))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("该文件夹尚未添加")
 	}
@@ -842,7 +899,7 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	}
 	committed = true
 
-	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
 		return nil, err
 	}
 	if err := s.saveDownloadBaselines(folderID, resolvedRoot, root); err != nil {
@@ -1029,11 +1086,11 @@ func (s *FolderService) saveDownloadBaselines(folderID int64, resolvedRoot strin
 		return fmt.Errorf("读取已下载项目: %w", err)
 	}
 	if !node.Remote.IsDirectory {
-		if err := s.store.UpdateEntryHash(folderID, node.RelativePath, node.Remote.ContentHash); err != nil {
+		if err := s.entries.UpdateEntryHash(folderID, node.RelativePath, node.Remote.ContentHash); err != nil {
 			return err
 		}
 	}
-	if err := s.store.SaveEntrySyncBaseline(
+	if err := s.entries.SaveEntrySyncBaseline(
 		folderID,
 		node.RelativePath,
 		node.Remote.ID,
@@ -1112,11 +1169,11 @@ func (s *FolderService) RenameEntry(rootPath, path, name string) error {
 	if err := os.Rename(resolvedPath, targetPath); err != nil {
 		return fmt.Errorf("重命名项目: %w", err)
 	}
-	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
 		if rollbackErr := os.Rename(targetPath, resolvedPath); rollbackErr != nil {
 			return fmt.Errorf("更新索引失败: %v; 回滚名称失败: %w", err, rollbackErr)
 		}
-		_ = s.store.ReplaceFolderIndex(folderID, resolvedRoot)
+		_ = s.replaceFolderIndex(folderID, resolvedRoot)
 		return fmt.Errorf("更新索引失败，名称已回滚: %w", err)
 	}
 	return nil
@@ -1163,11 +1220,11 @@ func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, desti
 		}
 		moved = append(moved, item)
 	}
-	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
 		if rollbackErr := rollback(); rollbackErr != nil {
 			return nil, fmt.Errorf("更新索引失败: %v; 回滚失败: %w", err, rollbackErr)
 		}
-		_ = s.store.ReplaceFolderIndex(folderID, resolvedRoot)
+		_ = s.replaceFolderIndex(folderID, resolvedRoot)
 		return nil, fmt.Errorf("更新索引失败，移动已回滚: %w", err)
 	}
 	return &MoveEntryResult{Moved: true}, nil
@@ -1200,9 +1257,9 @@ func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, desti
 		}
 		copied = append(copied, item)
 	}
-	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
 		cleanup()
-		_ = s.store.ReplaceFolderIndex(folderID, resolvedRoot)
+		_ = s.replaceFolderIndex(folderID, resolvedRoot)
 		return nil, fmt.Errorf("更新索引失败，复制已清理: %w", err)
 	}
 	return &MoveEntryResult{Moved: true}, nil
@@ -1327,7 +1384,7 @@ func copyEntry(sourcePath, targetPath string) error {
 }
 
 func (s *FolderService) resolveEntry(rootPath, path string) (Folder, int64, string, string, os.FileInfo, error) {
-	registeredFolder, folderID, err := s.store.FindFolder(filepath.Clean(rootPath))
+	registeredFolder, folderID, err := s.folders.FindFolder(filepath.Clean(rootPath))
 	if errors.Is(err, os.ErrNotExist) {
 		return Folder{}, 0, "", "", nil, errors.New("该文件夹尚未添加")
 	}
@@ -1371,7 +1428,7 @@ func (s *FolderService) refreshEntryParent(folderID int64, resolvedRoot, resolve
 	if err != nil {
 		return fmt.Errorf("读取文件目录: %w", err)
 	}
-	return s.store.RefreshDirectory(folderID, resolvedRoot, parentPath, items)
+	return s.refreshDirectory(folderID, resolvedRoot, parentPath, items)
 }
 
 func hashFile(path string) (string, error) {
@@ -1446,21 +1503,21 @@ func (s *FolderService) mountFolder(remoteFolderID, path string) (*Folder, error
 	if err != nil {
 		return nil, fmt.Errorf("解析文件夹路径: %w", err)
 	}
-	if existing, _, err := s.store.FindFolder(absPath); err == nil && existing.RemoteFolderID != remoteFolderID {
+	if existing, _, err := s.folders.FindFolder(absPath); err == nil && existing.RemoteFolderID != remoteFolderID {
 		return nil, errors.New("该本地文件夹已关联到其他同步文件夹")
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
-	folder, folderID, err := s.store.MountFolder(remoteFolderID, absPath)
+	folder, folderID, err := s.folders.MountFolder(remoteFolderID, absPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("同步文件夹不存在")
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.ReplaceFolderIndex(folderID, resolvedPath); err != nil {
-		_ = s.store.DetachFolder(folderID)
+	if err := s.replaceFolderIndex(folderID, resolvedPath); err != nil {
+		_ = s.detachFolder(folderID)
 		return nil, err
 	}
 	if s.watcher != nil {
@@ -1489,8 +1546,8 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		return nil, fmt.Errorf("解析文件夹路径: %w", err)
 	}
 
-	if folder, folderID, err := s.store.FindFolder(absPath); err == nil {
-		if err := s.store.ReplaceFolderIndex(folderID, resolvedPath); err != nil {
+	if folder, folderID, err := s.folders.FindFolder(absPath); err == nil {
+		if err := s.replaceFolderIndex(folderID, resolvedPath); err != nil {
 			return nil, err
 		}
 		if s.watcher != nil {
@@ -1516,12 +1573,12 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		folder.RemoteRevision = remoteFolder.Revision
 		folder.RemoteModifiedAt = remoteFolder.ModifiedAt.Format(time.RFC3339Nano)
 	}
-	folderID, err := s.store.UpsertFolder(folder)
+	folderID, err := s.folders.UpsertFolder(folder)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.ReplaceFolderIndex(folderID, resolvedPath); err != nil {
-		if rollbackErr := s.store.DeleteFolder(folderID); rollbackErr != nil {
+	if err := s.replaceFolderIndex(folderID, resolvedPath); err != nil {
+		if rollbackErr := s.folders.DeleteFolder(folderID); rollbackErr != nil {
 			return nil, fmt.Errorf("%v; %w", err, rollbackErr)
 		}
 		return nil, err

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestOpenFolderStoreMigratesVersionOneDatabase(t *testing.T) {
+func TestOpenLocalStoreMigratesVersionOneDatabase(t *testing.T) {
 	databasePath := filepath.Join(t.TempDir(), "syncnest.db")
 	db, err := sql.Open("sqlite", databasePath)
 	if err != nil {
@@ -47,38 +47,38 @@ func TestOpenFolderStoreMigratesVersionOneDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err := OpenFolderStore(databasePath)
+	store, err := openLocalStore(databasePath)
 	if err != nil {
 		t.Fatalf("open migrated store: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := store.db.Close(); err != nil {
+		if err := store.DB().Close(); err != nil {
 			t.Errorf("close database: %v", err)
 		}
 	})
 
 	var version int
-	if err := store.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+	if err := store.DB().QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	if version != schemaVersion {
 		t.Fatalf("schema version = %d, want %d", version, schemaVersion)
 	}
-	if _, err := store.db.Exec(`SELECT deleted_at FROM file_entries LIMIT 1`); err != nil {
+	if _, err := store.DB().Exec(`SELECT deleted_at FROM file_entries LIMIT 1`); err != nil {
 		t.Fatalf("deleted_at column was not added: %v", err)
 	}
-	if _, err := store.db.Exec(`SELECT remote_entry_id, remote_revision, synced_content_hash, synced_size, synced_modified_at FROM file_entries LIMIT 1`); err != nil {
+	if _, err := store.DB().Exec(`SELECT remote_entry_id, remote_revision, synced_content_hash, synced_size, synced_modified_at FROM file_entries LIMIT 1`); err != nil {
 		t.Fatalf("sync baseline columns were not added: %v", err)
 	}
 	var remoteFolderID string
-	if err := store.db.QueryRow(`SELECT remote_folder_id FROM folders LIMIT 1`).Scan(&remoteFolderID); err != sql.ErrNoRows {
+	if err := store.DB().QueryRow(`SELECT remote_folder_id FROM folders LIMIT 1`).Scan(&remoteFolderID); err != sql.ErrNoRows {
 		t.Fatalf("remote_folder_id column was not added: %v", err)
 	}
-	assertTableColumns(t, store.db, "folders", []string{
+	assertTableColumns(t, store.DB(), "folders", []string{
 		"id", "name", "path", "added_at", "indexed_at", "remote_folder_id",
 		"remote_revision", "remote_modified_at",
 	})
-	assertTableColumns(t, store.db, "file_entries", []string{
+	assertTableColumns(t, store.DB(), "file_entries", []string{
 		"id", "folder_id", "relative_path", "parent_path", "name", "entry_type",
 		"size", "modified_at", "content_hash", "last_seen_at", "deleted_at",
 		"sync_status", "remote_entry_id", "remote_revision", "synced_content_hash",
@@ -86,7 +86,7 @@ func TestOpenFolderStoreMigratesVersionOneDatabase(t *testing.T) {
 	})
 }
 
-func TestOpenFolderStorePromotesLegacyRootEntryIDToFolderID(t *testing.T) {
+func TestOpenLocalStorePromotesLegacyRootEntryIDToFolderID(t *testing.T) {
 	databasePath := filepath.Join(t.TempDir(), "syncnest.db")
 	database, err := sql.Open("sqlite", databasePath)
 	if err != nil {
@@ -115,24 +115,24 @@ func TestOpenFolderStorePromotesLegacyRootEntryIDToFolderID(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store, err := OpenFolderStore(databasePath)
+	store, err := openLocalStore(databasePath)
 	if err != nil {
 		t.Fatalf("open migrated store: %v", err)
 	}
-	t.Cleanup(func() { _ = store.db.Close() })
-	folder, _, err := store.FindFolder("/tmp/projects")
+	t.Cleanup(func() { _ = store.DB().Close() })
+	folder, _, err := newFolderDao(store).FindFolder("/tmp/projects")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if folder.RemoteFolderID != "42" {
 		t.Fatalf("remote folder ID = %q, want 42", folder.RemoteFolderID)
 	}
-	if _, err := store.db.Exec(`SELECT remote_id FROM folders LIMIT 1`); err == nil {
+	if _, err := store.DB().Exec(`SELECT remote_id FROM folders LIMIT 1`); err == nil {
 		t.Fatal("legacy remote_id column still exists")
 	}
 }
 
-func TestOpenFolderStoreReordersVersionFiveSchemaWithoutLosingData(t *testing.T) {
+func TestOpenLocalStoreReordersVersionFiveSchemaWithoutLosingData(t *testing.T) {
 	databasePath := filepath.Join(t.TempDir(), "syncnest.db")
 	database, err := sql.Open("sqlite", databasePath)
 	if err != nil {
@@ -192,17 +192,17 @@ func TestOpenFolderStoreReordersVersionFiveSchemaWithoutLosingData(t *testing.T)
 		t.Fatal(err)
 	}
 
-	store, err := OpenFolderStore(databasePath)
+	store, err := openLocalStore(databasePath)
 	if err != nil {
 		t.Fatalf("open migrated store: %v", err)
 	}
-	t.Cleanup(func() { _ = store.db.Close() })
+	t.Cleanup(func() { _ = store.DB().Close() })
 
 	var folderID, entryID, remoteRevision, syncedSize int64
 	var name, remoteFolderID, indexedAt, relativePath, contentHash, syncStatus string
 	var remoteEntryID, syncedContentHash, syncedModifiedAt, lastSeenAt string
 	var deletedAt sql.NullString
-	if err := store.db.QueryRow(
+	if err := store.DB().QueryRow(
 		`SELECT f.ID, f.name, f.remote_folder_id, f.indexed_at,
 		        e.ID, e.relative_path, e.content_hash, e.sync_status,
 		        e.remote_entry_id, e.remote_revision, e.synced_content_hash,
@@ -223,16 +223,16 @@ func TestOpenFolderStoreReordersVersionFiveSchemaWithoutLosingData(t *testing.T)
 		t.Fatal("migration changed stored folder or entry data")
 	}
 	var parentIndex string
-	if err := store.db.QueryRow(
+	if err := store.DB().QueryRow(
 		`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'file_entries_parent_idx'`,
 	).Scan(&parentIndex); err != nil {
 		t.Fatalf("parent index was not recreated: %v", err)
 	}
-	if _, err := store.db.Exec(`DELETE FROM folders WHERE id = 7`); err != nil {
+	if _, err := store.DB().Exec(`DELETE FROM folders WHERE id = 7`); err != nil {
 		t.Fatal(err)
 	}
 	var entries int
-	if err := store.db.QueryRow(`SELECT COUNT(*) FROM file_entries`).Scan(&entries); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM file_entries`).Scan(&entries); err != nil {
 		t.Fatal(err)
 	}
 	if entries != 0 {
