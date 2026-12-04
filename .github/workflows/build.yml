@@ -1,14 +1,19 @@
 name: Build
 
 on:
-  push:
-    tags:
-      - "v[0-9]*"
-      - "[0-9]*"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要构建的现有 GitHub Release 标签
+        required: true
+        type: string
 
 concurrency:
-  group: build-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: build-${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -21,20 +26,21 @@ jobs:
     name: Build metadata
     runs-on: ubuntu-24.04
     outputs:
+      tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.value }}
     steps:
       - name: Resolve application version
         id: version
         shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          version="0.0.0"
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-              echo "Unsupported release tag: ${GITHUB_REF_NAME}" >&2
-              exit 1
-            fi
+          version="${RELEASE_TAG#v}"
+          if [[ ! "${RELEASE_TAG}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Unsupported release tag: ${RELEASE_TAG}" >&2
+            exit 1
           fi
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
           echo "value=${version}" >> "${GITHUB_OUTPUT}"
 
   build-macos:
@@ -44,6 +50,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.metadata.outputs.tag }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -78,8 +86,7 @@ jobs:
           retention-days: 14
 
   release:
-    name: Publish GitHub release
-    if: github.ref_type == 'tag'
+    name: Upload GitHub release assets
     needs:
       - build-macos
     runs-on: ubuntu-24.04
@@ -96,15 +103,11 @@ jobs:
         working-directory: dist
         run: sha256sum syncnest-* > SHA256SUMS
 
-      - name: Create or update release
+      - name: Upload assets to release
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
-          else
-            gh release create "${GITHUB_REF_NAME}" dist/* \
-              --title "${GITHUB_REF_NAME}" \
-              --generate-notes
-          fi
+          gh release view "${RELEASE_TAG}" >/dev/null
+          gh release upload "${RELEASE_TAG}" dist/* --clobber
