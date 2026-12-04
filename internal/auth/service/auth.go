@@ -1,0 +1,467 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/samber/do/v2"
+	"github.com/syncnest-io/syncnest-desktop/internal/auth"
+	authdao "github.com/syncnest-io/syncnest-desktop/internal/auth/dao"
+	"github.com/syncnest-io/syncnest-desktop/internal/auth/model"
+	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+const (
+	serverURLEnv         = "SYNCNEST_SERVER_URL"
+	accessTokenEnv       = "SYNCNEST_ACCESS_TOKEN"
+	defaultServerURL     = "http://127.0.0.1:8081"
+	serverRequestTimeout = 15 * time.Second
+	serverPingTimeout    = 4 * time.Second
+	tokenRefreshLeadTime = 30 * time.Second
+)
+
+var (
+	errNotAuthenticated = errors.New("尚未登录 SyncNest Server")
+)
+
+type AuthUser = model.User
+type AuthSession = model.Session
+type ServerStatus = model.ServerStatus
+
+type desktopAuthClientFactory func(baseURL string) desktopv1.DesktopAuthServiceClient
+type desktopPingClientFactory func(baseURL string) desktopv1.DesktopServiceClient
+
+// AuthService owns desktop authentication state and refresh-token persistence.
+type AuthService struct {
+	mu                    sync.Mutex
+	tokens                auth.RefreshTokenDAO
+	newClient             desktopAuthClientFactory
+	newPingClient         desktopPingClientFactory
+	now                   func() time.Time
+	serverURL             string
+	accessToken           string
+	refreshToken          string
+	accessTokenExpiresAt  time.Time
+	refreshTokenExpiresAt time.Time
+	user                  *AuthUser
+}
+
+func New(i do.Injector) (*AuthService, error) {
+	tokens, err := do.Invoke[auth.RefreshTokenDAO](i)
+	if err != nil {
+		return nil, err
+	}
+	httpClient := &http.Client{Timeout: serverRequestTimeout}
+	return newAuthService(
+		tokens,
+		func(baseURL string) desktopv1.DesktopAuthServiceClient {
+			transport := connecthttp.NewTransport(httpClient, baseURL)
+			return desktopv1.NewDesktopAuthServiceClient(connect.NewClient(transport))
+		},
+		func(baseURL string) desktopv1.DesktopServiceClient {
+			transport := connecthttp.NewTransport(httpClient, baseURL)
+			return desktopv1.NewDesktopServiceClient(connect.NewClient(transport))
+		},
+	), nil
+}
+
+func Init(i do.Injector) {
+	authdao.Init(i)
+	do.Provide(i, New)
+}
+
+func newAuthService(
+	tokens auth.RefreshTokenDAO,
+	newClient desktopAuthClientFactory,
+	newPingClient desktopPingClientFactory,
+) *AuthService {
+	return &AuthService{
+		tokens:        tokens,
+		newClient:     newClient,
+		newPingClient: newPingClient,
+		now:           time.Now,
+	}
+}
+
+// CheckServerStatus probes the desktop RPC endpoint without changing authentication state.
+func (s *AuthService) CheckServerStatus() ServerStatus {
+	checkedAt := time.Now().UTC()
+	status := ServerStatus{
+		State:     "offline",
+		CheckedAt: checkedAt.Format(time.RFC3339),
+	}
+	serverURL := s.ServerURL()
+	if serverURL == "" || s.newPingClient == nil {
+		status.Message = "未配置 SyncNest Server"
+		return status
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), serverPingTimeout)
+	defer cancel()
+	startedAt := time.Now()
+	response, err := s.newPingClient(serverURL).Ping(ctx, &desktopv1.PingRequest{})
+	status.LatencyMS = time.Since(startedAt).Milliseconds()
+	if err != nil {
+		status.Message = serverStatusError(err)
+		return status
+	}
+	if response.GetServiceName() != "syncnest-desktop" {
+		status.Message = "服务器响应无效"
+		return status
+	}
+
+	status.State = "online"
+	status.ServerVersion = response.GetServerVersion()
+	return status
+}
+
+// Login authenticates the user and stores only the refresh token in the OS keyring.
+func (s *AuthService) Login(serverURL, username, password string) (*AuthSession, error) {
+	normalizedURL, err := normalizeServerURL(serverURL)
+	if err != nil {
+		return nil, err
+	}
+	username = strings.TrimSpace(username)
+	if username == "" || password == "" {
+		return nil, errors.New("请输入用户名和密码")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
+	defer cancel()
+	response, err := s.newClient(normalizedURL).Login(ctx, &desktopv1.DesktopAuthServiceLoginRequest{
+		Username: username,
+		Password: password,
+	})
+	if err != nil {
+		return nil, desktopAuthError(err, "登录失败")
+	}
+	user := authUserFromProto(response.GetUser())
+	if user == nil {
+		return nil, errors.New("服务器未返回登录用户")
+	}
+	tokens, err := tokenStateFromLogin(response)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.tokens.Set(normalizedURL, tokens.refreshToken); err != nil {
+		return nil, errors.New("无法将登录信息保存到系统安全存储")
+	}
+
+	s.mu.Lock()
+	s.applyTokenStateLocked(normalizedURL, tokens)
+	s.user = user
+	session := s.sessionLocked(false)
+	s.mu.Unlock()
+	return session, nil
+}
+
+// RestoreSession rotates a saved refresh token and restores the current user.
+// A nil session means this server has no saved login.
+func (s *AuthService) RestoreSession(serverURL string) (*AuthSession, error) {
+	if session, err := s.environmentSession(serverURL); session != nil || err != nil {
+		return session, err
+	}
+	normalizedURL, err := normalizeServerURL(serverURL)
+	if err != nil {
+		return nil, err
+	}
+	refreshToken, err := s.tokens.Get(normalizedURL)
+	if errors.Is(err, auth.ErrSecretNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("无法读取系统安全存储中的登录信息")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
+	defer cancel()
+	client := s.newClient(normalizedURL)
+	response, err := client.RefreshToken(ctx, &desktopv1.DesktopAuthServiceRefreshTokenRequest{RefreshToken: refreshToken})
+	if err != nil {
+		if connect.CodeOf(err) == connect.CodeUnauthenticated {
+			_ = s.tokens.Delete(normalizedURL)
+			return nil, errors.New("登录已过期，请重新登录")
+		}
+		return nil, desktopAuthError(err, "恢复登录失败")
+	}
+	tokens, err := tokenStateFromRefresh(response)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.tokens.Set(normalizedURL, tokens.refreshToken); err != nil {
+		return nil, errors.New("无法更新系统安全存储中的登录信息")
+	}
+	user, err := currentDesktopUser(ctx, client, tokens.accessToken)
+	if err != nil {
+		return nil, desktopAuthError(err, "读取登录用户失败")
+	}
+
+	s.mu.Lock()
+	s.applyTokenStateLocked(normalizedURL, tokens)
+	s.user = user
+	session := s.sessionLocked(false)
+	s.mu.Unlock()
+	return session, nil
+}
+
+// Logout revokes the remote refresh token when possible and always clears local credentials.
+func (s *AuthService) Logout() error {
+	s.mu.Lock()
+	serverURL := s.serverURL
+	refreshToken := s.refreshToken
+	s.clearLocked()
+	s.mu.Unlock()
+
+	if strings.TrimSpace(os.Getenv(accessTokenEnv)) != "" {
+		return nil
+	}
+	if serverURL == "" {
+		return nil
+	}
+	if err := s.tokens.Delete(serverURL); err != nil {
+		return errors.New("无法从系统安全存储删除登录信息")
+	}
+	if refreshToken != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
+		defer cancel()
+		_, _ = s.newClient(serverURL).Logout(ctx, &desktopv1.DesktopAuthServiceLogoutRequest{RefreshToken: refreshToken})
+	}
+	return nil
+}
+
+func (s *AuthService) ServerURL() string {
+	if strings.TrimSpace(os.Getenv(accessTokenEnv)) != "" {
+		serverURL, err := normalizeServerURL(os.Getenv(serverURLEnv))
+		if err == nil {
+			return serverURL
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.serverURL
+}
+
+func (s *AuthService) AccessToken(ctx context.Context) (string, error) {
+	if token := strings.TrimSpace(os.Getenv(accessTokenEnv)); token != "" {
+		return token, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.accessToken == "" || s.refreshToken == "" || s.serverURL == "" {
+		return "", errNotAuthenticated
+	}
+	if s.now().Add(tokenRefreshLeadTime).Before(s.accessTokenExpiresAt) {
+		return s.accessToken, nil
+	}
+	if err := s.refreshLocked(ctx); err != nil {
+		return "", err
+	}
+	return s.accessToken, nil
+}
+
+func (s *AuthService) ForceRefresh(ctx context.Context) (string, error) {
+	if token := strings.TrimSpace(os.Getenv(accessTokenEnv)); token != "" {
+		return token, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshToken == "" || s.serverURL == "" {
+		return "", errNotAuthenticated
+	}
+	if err := s.refreshLocked(ctx); err != nil {
+		return "", err
+	}
+	return s.accessToken, nil
+}
+
+func (s *AuthService) refreshLocked(ctx context.Context) error {
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	response, err := s.newClient(s.serverURL).RefreshToken(requestContext, &desktopv1.DesktopAuthServiceRefreshTokenRequest{
+		RefreshToken: s.refreshToken,
+	})
+	if err != nil {
+		if connect.CodeOf(err) == connect.CodeUnauthenticated {
+			_ = s.tokens.Delete(s.serverURL)
+			s.clearLocked()
+			return errors.New("登录已过期，请重新登录")
+		}
+		return desktopAuthError(err, "刷新登录失败")
+	}
+	tokens, err := tokenStateFromRefresh(response)
+	if err != nil {
+		return err
+	}
+	if err := s.tokens.Set(s.serverURL, tokens.refreshToken); err != nil {
+		return errors.New("无法更新系统安全存储中的登录信息")
+	}
+	s.applyTokenStateLocked(s.serverURL, tokens)
+	return nil
+}
+
+func (s *AuthService) environmentSession(serverURL string) (*AuthSession, error) {
+	token := strings.TrimSpace(os.Getenv(accessTokenEnv))
+	if token == "" {
+		return nil, nil
+	}
+	configuredURL := strings.TrimSpace(os.Getenv(serverURLEnv))
+	if configuredURL == "" {
+		configuredURL = serverURL
+	}
+	normalizedURL, err := normalizeServerURL(configuredURL)
+	if err != nil {
+		return nil, err
+	}
+	return &AuthSession{
+		User: AuthUser{
+			Username:    "environment-token",
+			DisplayName: "开发环境令牌",
+			Role:        "developer",
+		},
+		ServerURL:            normalizedURL,
+		ManagedByEnvironment: true,
+	}, nil
+}
+
+type tokenState struct {
+	accessToken           string
+	refreshToken          string
+	accessTokenExpiresAt  time.Time
+	refreshTokenExpiresAt time.Time
+}
+
+func tokenStateFromLogin(response *desktopv1.DesktopAuthServiceLoginResponse) (tokenState, error) {
+	if response == nil {
+		return tokenState{}, errors.New("服务器未返回登录信息")
+	}
+	return validatedTokenState(
+		response.GetAccessToken(),
+		response.GetRefreshToken(),
+		response.GetAccessTokenExpiresAt(),
+		response.GetRefreshTokenExpiresAt(),
+	)
+}
+
+func tokenStateFromRefresh(response *desktopv1.DesktopAuthServiceRefreshTokenResponse) (tokenState, error) {
+	if response == nil {
+		return tokenState{}, errors.New("服务器未返回刷新后的登录信息")
+	}
+	return validatedTokenState(
+		response.GetAccessToken(),
+		response.GetRefreshToken(),
+		response.GetAccessTokenExpiresAt(),
+		response.GetRefreshTokenExpiresAt(),
+	)
+}
+
+func validatedTokenState(accessToken, refreshToken string, accessExpiresAt, refreshExpiresAt *timestamppb.Timestamp) (tokenState, error) {
+	if accessToken == "" || refreshToken == "" || accessExpiresAt == nil || refreshExpiresAt == nil {
+		return tokenState{}, errors.New("服务器返回的登录信息不完整")
+	}
+	if err := accessExpiresAt.CheckValid(); err != nil {
+		return tokenState{}, errors.New("服务器返回的访问令牌有效期无效")
+	}
+	if err := refreshExpiresAt.CheckValid(); err != nil {
+		return tokenState{}, errors.New("服务器返回的刷新令牌有效期无效")
+	}
+	return tokenState{
+		accessToken:           accessToken,
+		refreshToken:          refreshToken,
+		accessTokenExpiresAt:  accessExpiresAt.AsTime(),
+		refreshTokenExpiresAt: refreshExpiresAt.AsTime(),
+	}, nil
+}
+
+func currentDesktopUser(ctx context.Context, client desktopv1.DesktopAuthServiceClient, accessToken string) (*AuthUser, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+accessToken)
+	response, err := client.GetCurrentUser(requestContext, &desktopv1.DesktopAuthServiceGetCurrentUserRequest{})
+	if err != nil {
+		return nil, err
+	}
+	user := authUserFromProto(response.GetUser())
+	if user == nil {
+		return nil, errors.New("服务器未返回登录用户")
+	}
+	return user, nil
+}
+
+func authUserFromProto(user *desktopv1.DesktopUser) *AuthUser {
+	if user == nil || user.GetUsername() == "" {
+		return nil
+	}
+	return &AuthUser{
+		ID:          user.GetId(),
+		Username:    user.GetUsername(),
+		DisplayName: user.GetDisplayName(),
+		Role:        user.GetRole(),
+	}
+}
+
+func (s *AuthService) applyTokenStateLocked(serverURL string, tokens tokenState) {
+	s.serverURL = serverURL
+	s.accessToken = tokens.accessToken
+	s.refreshToken = tokens.refreshToken
+	s.accessTokenExpiresAt = tokens.accessTokenExpiresAt
+	s.refreshTokenExpiresAt = tokens.refreshTokenExpiresAt
+}
+
+func (s *AuthService) sessionLocked(managedByEnvironment bool) *AuthSession {
+	if s.user == nil {
+		return nil
+	}
+	return &AuthSession{User: *s.user, ServerURL: s.serverURL, ManagedByEnvironment: managedByEnvironment}
+}
+
+func (s *AuthService) clearLocked() {
+	s.serverURL = ""
+	s.accessToken = ""
+	s.refreshToken = ""
+	s.accessTokenExpiresAt = time.Time{}
+	s.refreshTokenExpiresAt = time.Time{}
+	s.user = nil
+}
+
+func normalizeServerURL(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		value = defaultServerURL
+	}
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", errors.New("服务器地址必须是有效的 HTTP 或 HTTPS 地址")
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func desktopAuthError(err error, fallback string) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errors.New("用户名或密码错误，或者登录已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return errors.New(fallback)
+	}
+}
+
+func serverStatusError(err error) string {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeCanceled:
+		return "无法连接 SyncNest Server"
+	default:
+		return "服务器响应异常"
+	}
+}

@@ -1,0 +1,1541 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	pathpkg "path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/samber/do/v2"
+	"github.com/syncnest-io/syncnest-desktop/internal/drive"
+	drivedao "github.com/syncnest-io/syncnest-desktop/internal/drive/dao"
+	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+type Folder = model.Folder
+type DirectoryEntry = model.DirectoryEntry
+type DirectoryListing = model.DirectoryListing
+type FileDetails = model.FileDetails
+type MoveEntryResult = model.MoveEntryResult
+type UploadResult = model.UploadResult
+type DownloadResult = model.DownloadResult
+type remoteFolder = model.RemoteFolder
+type remoteDirectoryEntry = model.RemoteDirectoryEntry
+type entrySyncBaseline = model.EntrySyncBaseline
+type syncedUploadEntry = model.SyncedUploadEntry
+type folderRegistrar = drive.RemoteDAO
+
+type entryTransfer struct {
+	source string
+	target string
+}
+
+type downloadNode struct {
+	RelativePath string
+	Remote       remoteDirectoryEntry
+	children     []*downloadNode
+}
+
+type FolderService struct {
+	app             *application.App
+	store           *drivedao.FolderStore
+	watcher         *folderWatcher
+	remote          folderRegistrar
+	openFileManager func(string, bool) error
+	folderChanged   func(string)
+	mu              sync.Mutex
+}
+
+const (
+	dataDirectoryEnv           = "SYNCNEST_DATA_DIR"
+	folderContentsChangedEvent = "syncnest:folder-contents-changed"
+)
+
+func New(i do.Injector) (*FolderService, error) {
+	app, err := do.Invoke[*application.App](i)
+	if err != nil {
+		return nil, err
+	}
+	store, err := do.Invoke[*drivedao.FolderStore](i)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := do.Invoke[drive.RemoteDAO](i)
+	if err != nil {
+		return nil, err
+	}
+	service, err := newFolderServiceWithStore(app, store)
+	if err != nil {
+		return nil, err
+	}
+	service.remote = remote
+	return service, nil
+}
+
+func Init(i do.Injector) error {
+	dataDir, err := appDataDirectory()
+	if err != nil {
+		return err
+	}
+	do.ProvideValue(i, drive.StoreConfig{
+		DatabasePath:     filepath.Join(dataDir, "syncnest.db"),
+		LegacyConfigPath: filepath.Join(dataDir, "folders.json"),
+	})
+	drivedao.Init(i)
+	do.Provide(i, New)
+	return nil
+}
+
+func appDataDirectory() (string, error) {
+	if override := strings.TrimSpace(os.Getenv(dataDirectoryEnv)); override != "" {
+		absolutePath, err := filepath.Abs(override)
+		if err != nil {
+			return "", fmt.Errorf("解析数据目录: %w", err)
+		}
+		return filepath.Clean(absolutePath), nil
+	}
+
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("读取用户配置目录: %w", err)
+	}
+	return filepath.Join(configDir, "SyncNest"), nil
+}
+
+func newFolderService(app *application.App, databasePath, legacyConfigPath string) (*FolderService, error) {
+	store, err := drivedao.OpenFolderStore(databasePath)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.MigrateFoldersJSON(legacyConfigPath); err != nil {
+		store.Close()
+		return nil, err
+	}
+	return newFolderServiceWithStore(app, store)
+}
+
+func newFolderServiceWithStore(app *application.App, store *drivedao.FolderStore) (*FolderService, error) {
+	service := &FolderService{app: app, store: store}
+	if app != nil {
+		service.openFileManager = app.Env.OpenFileManager
+		service.folderChanged = func(rootPath string) {
+			app.Event.Emit(folderContentsChangedEvent, map[string]string{"rootPath": rootPath})
+		}
+		watcher, err := newFolderWatcher(service)
+		if err != nil {
+			store.Close()
+			return nil, err
+		}
+		service.watcher = watcher
+		app.OnShutdown(service.close)
+	}
+	return service, nil
+}
+
+func (s *FolderService) close() {
+	if s.watcher != nil {
+		s.watcher.close()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.store.Close()
+}
+
+// OpenInFileManager opens a registered root or one of its entries in the system file manager.
+func (s *FolderService) OpenInFileManager(rootPath, path string) error {
+	s.mu.Lock()
+	_, _, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		resolvedTarget, err := filepath.EvalSymlinks(resolvedPath)
+		if err != nil {
+			return fmt.Errorf("解析符号链接: %w", err)
+		}
+		if !pathWithinRoot(resolvedRoot, resolvedTarget) {
+			return errors.New("不能打开已添加文件夹之外的路径")
+		}
+	}
+	if s.openFileManager == nil {
+		return errors.New("当前环境无法打开本地文件管理器")
+	}
+	if err := s.openFileManager(resolvedPath, !info.IsDir()); err != nil {
+		return fmt.Errorf("打开本地文件管理器: %w", err)
+	}
+	return nil
+}
+
+// ListFolders returns folders in the order they were added, newest first.
+func (s *FolderService) ListFolders() ([]Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.store.ListFolders()
+}
+
+// RefreshFolders reconciles the local folder list with the server's authoritative roots.
+func (s *FolderService) RefreshFolders() ([]Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.remote == nil {
+		return s.store.ListFolders()
+	}
+	remoteFolders, err := s.remote.ListFolders(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	removed, err := s.store.ReconcileRemoteFolders(remoteFolders)
+	if err != nil {
+		return nil, err
+	}
+	if s.watcher != nil {
+		for _, folder := range removed {
+			s.watcher.removeRoot(folder.ID)
+		}
+	}
+	return s.store.ListFolders()
+}
+
+// RenameFolder updates the shared server name without renaming the directory on disk.
+func (s *FolderService) RenameFolder(remoteFolderID, name string) (*Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("文件夹名称不能为空")
+	}
+	if len([]rune(name)) > 100 {
+		return nil, errors.New("文件夹名称不能超过 100 个字符")
+	}
+	folder, folderID, err := s.store.FindFolderByRemoteID(remoteFolderID)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("同步文件夹不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.remote == nil {
+		return nil, errors.New("未配置 SyncNest Server")
+	}
+	renamed, err := s.remote.RenameFolder(
+		context.Background(),
+		folder.RemoteFolderID,
+		name,
+		folder.RemoteRevision,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.RenameFolder(folderID, renamed); err != nil {
+		return nil, err
+	}
+	folder.Name = renamed.Name
+	folder.RemoteRevision = renamed.Revision
+	folder.RemoteModifiedAt = renamed.ModifiedAt.Format(time.RFC3339Nano)
+	return &folder, nil
+}
+
+// RemoveFolder detaches a local path without deleting the shared server folder or local files.
+func (s *FolderService) RemoveFolder(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	folder, folderID, err := s.store.FindFolder(filepath.Clean(absolutePath))
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return err
+	}
+	if folder.RemoteFolderID == "" {
+		if err := s.store.DeleteFolder(folderID); err != nil {
+			return err
+		}
+	} else {
+		if err := s.store.DetachFolder(folderID); err != nil {
+			return err
+		}
+	}
+	if s.watcher != nil {
+		s.watcher.removeRoot(folderID)
+	}
+	return nil
+}
+
+// DeleteFolder deletes a shared server folder and removes its local mount metadata.
+// Files on disk are never deleted.
+func (s *FolderService) DeleteFolder(remoteFolderID string, expectedRevision uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.remote == nil {
+		return errors.New("未配置 SyncNest Server")
+	}
+	if err := s.remote.DeleteFolder(context.Background(), remoteFolderID, expectedRevision); err != nil {
+		return err
+	}
+	removed, err := s.store.DeleteFolderByRemoteID(remoteFolderID)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if s.watcher != nil {
+		s.watcher.removeRoot(removed.ID)
+	}
+	return nil
+}
+
+// ListDirectory returns the direct children of path. Both rootPath and path
+// must remain inside a folder that the user previously registered.
+func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rootPath = filepath.Clean(rootPath)
+	registeredFolder, folderID, err := s.store.FindFolder(rootPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return nil, err
+	}
+	registeredRoot := registeredFolder.Path
+
+	resolvedRoot, err := filepath.EvalSymlinks(registeredRoot)
+	if err != nil {
+		return nil, fmt.Errorf("读取根文件夹: %w", err)
+	}
+	requestedPath := path
+	if requestedPath == "" {
+		requestedPath = registeredRoot
+	}
+	resolvedPath, localDirectory, err := resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath)
+	if err != nil {
+		return nil, err
+	}
+	if !pathWithinRoot(resolvedRoot, resolvedPath) {
+		return nil, errors.New("不能浏览已添加文件夹之外的路径")
+	}
+
+	var items []os.DirEntry
+	if localDirectory {
+		items, err = os.ReadDir(resolvedPath)
+		if err != nil {
+			return nil, fmt.Errorf("读取目录内容: %w", err)
+		}
+		if err := s.store.RefreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
+			return nil, err
+		}
+	}
+	entries := make([]DirectoryEntry, 0, len(items))
+	for _, item := range items {
+		info, err := item.Info()
+		if err != nil {
+			continue
+		}
+		size := info.Size()
+		if item.IsDir() {
+			relativePath, err := filepath.Rel(resolvedRoot, filepath.Join(resolvedPath, item.Name()))
+			if err != nil {
+				return nil, fmt.Errorf("解析文件夹相对路径: %w", err)
+			}
+			size, err = s.store.DirectorySize(folderID, filepath.ToSlash(relativePath))
+			if err != nil {
+				return nil, err
+			}
+		}
+		entries = append(entries, DirectoryEntry{
+			Name:        item.Name(),
+			Path:        filepath.Join(resolvedPath, item.Name()),
+			IsDirectory: item.IsDir(),
+			Local:       true,
+			Size:        size,
+			ModifiedAt:  info.ModTime().Format(time.RFC3339Nano),
+		})
+	}
+	if s.remote != nil && registeredFolder.RemoteFolderID != "" {
+		relativePath, err := filepath.Rel(resolvedRoot, resolvedPath)
+		if err != nil {
+			return nil, fmt.Errorf("解析远端目录相对路径: %w", err)
+		}
+		if relativePath == "." {
+			relativePath = ""
+		}
+		remoteEntries, err := s.remote.ListDirectory(context.Background(), registeredFolder.RemoteFolderID, filepath.ToSlash(relativePath))
+		if err != nil {
+			return nil, err
+		}
+		entries, err = s.applySyncStatuses(folderID, resolvedRoot, resolvedPath, entries, remoteEntries)
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].IsDirectory != entries[j].IsDirectory {
+			return entries[i].IsDirectory
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	return &DirectoryListing{Path: resolvedPath, Local: localDirectory, Entries: entries}, nil
+}
+
+func resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath string) (string, bool, error) {
+	resolvedPath, err := filepath.EvalSymlinks(requestedPath)
+	if err == nil {
+		return resolvedPath, true, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", false, fmt.Errorf("读取目录: %w", err)
+	}
+
+	absPath, err := filepath.Abs(requestedPath)
+	if err != nil {
+		return "", false, fmt.Errorf("解析目录路径: %w", err)
+	}
+	absPath = filepath.Clean(absPath)
+	registeredAbs, err := filepath.Abs(registeredRoot)
+	if err != nil {
+		return "", false, fmt.Errorf("解析根目录路径: %w", err)
+	}
+	registeredAbs = filepath.Clean(registeredAbs)
+	if pathWithinRoot(registeredAbs, absPath) {
+		relativePath, relErr := filepath.Rel(registeredAbs, absPath)
+		if relErr != nil {
+			return "", false, fmt.Errorf("解析目录相对路径: %w", relErr)
+		}
+		absPath = filepath.Join(resolvedRoot, relativePath)
+	}
+	if !pathWithinRoot(resolvedRoot, absPath) {
+		return "", false, errors.New("不能浏览已添加文件夹之外的路径")
+	}
+
+	ancestor := absPath
+	for {
+		resolvedAncestor, ancestorErr := filepath.EvalSymlinks(ancestor)
+		if ancestorErr == nil {
+			if !pathWithinRoot(resolvedRoot, resolvedAncestor) {
+				return "", false, errors.New("不能浏览已添加文件夹之外的路径")
+			}
+			return absPath, false, nil
+		}
+		if !errors.Is(ancestorErr, os.ErrNotExist) {
+			return "", false, fmt.Errorf("读取目录: %w", ancestorErr)
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", false, fmt.Errorf("读取目录: %w", err)
+		}
+		ancestor = parent
+	}
+}
+
+func (s *FolderService) applySyncStatuses(
+	folderID int64,
+	resolvedRoot, resolvedPath string,
+	entries []DirectoryEntry,
+	remoteEntries []remoteDirectoryEntry,
+) ([]DirectoryEntry, error) {
+	remoteByName := make(map[string]remoteDirectoryEntry, len(remoteEntries))
+	for _, entry := range remoteEntries {
+		remoteByName[entry.Name] = entry
+	}
+	localNames := make(map[string]struct{}, len(entries))
+	for index := range entries {
+		localNames[entries[index].Name] = struct{}{}
+		relativePath, err := filepath.Rel(resolvedRoot, entries[index].Path)
+		if err != nil {
+			return nil, fmt.Errorf("解析同步条目相对路径: %w", err)
+		}
+		relativePath = filepath.ToSlash(relativePath)
+		baseline, hasBaseline, err := s.store.EntrySyncBaseline(folderID, relativePath)
+		if err != nil {
+			return nil, err
+		}
+		remoteEntry, exists := remoteByName[entries[index].Name]
+		if !exists {
+			status := "upload"
+			if hasBaseline {
+				if entries[index].IsDirectory {
+					status = "conflict"
+				} else {
+					contentHash, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, true)
+					if err != nil {
+						return nil, err
+					}
+					if contentHash == baseline.ContentHash {
+						status = "download"
+					} else {
+						status = "conflict"
+					}
+				}
+			}
+			entries[index].SyncStatus = status
+			if err := s.store.SetEntrySyncStatus(folderID, relativePath, status); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if remoteEntry.IsDirectory != entries[index].IsDirectory {
+			entries[index].SyncStatus = "conflict"
+			if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if entries[index].IsDirectory {
+			if hasBaseline && (baseline.RemoteEntryID != remoteEntry.ID || baseline.RemoteRevision != remoteEntry.Revision) {
+				entries[index].SyncStatus = "conflict"
+				if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if err := s.store.SaveEntrySyncBaseline(
+				folderID,
+				relativePath,
+				remoteEntry.ID,
+				remoteEntry.Revision,
+				"",
+				entries[index].Size,
+				entries[index].ModifiedAt,
+			); err != nil {
+				return nil, err
+			}
+			entries[index].SyncStatus = "synced"
+			continue
+		}
+
+		contentHash, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, hasBaseline)
+		if err != nil {
+			return nil, err
+		}
+		if remoteEntry.ContentHash == "" {
+			entries[index].SyncStatus = "conflict"
+			if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if !hasBaseline {
+			if contentHash != remoteEntry.ContentHash {
+				entries[index].SyncStatus = "conflict"
+				if err := s.store.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if err := s.store.SaveEntrySyncBaseline(
+				folderID,
+				relativePath,
+				remoteEntry.ID,
+				remoteEntry.Revision,
+				contentHash,
+				entries[index].Size,
+				entries[index].ModifiedAt,
+			); err != nil {
+				return nil, err
+			}
+			entries[index].SyncStatus = "synced"
+			continue
+		}
+
+		localChanged := contentHash != baseline.ContentHash
+		remoteChanged := remoteEntry.ID != baseline.RemoteEntryID ||
+			remoteEntry.Revision != baseline.RemoteRevision ||
+			remoteEntry.ContentHash != baseline.ContentHash
+		switch {
+		case localChanged && remoteChanged:
+			entries[index].SyncStatus = "conflict"
+		case localChanged:
+			entries[index].SyncStatus = "upload"
+		case remoteChanged:
+			entries[index].SyncStatus = "download"
+		default:
+			if err := s.store.SaveEntrySyncBaseline(
+				folderID,
+				relativePath,
+				remoteEntry.ID,
+				remoteEntry.Revision,
+				contentHash,
+				entries[index].Size,
+				entries[index].ModifiedAt,
+			); err != nil {
+				return nil, err
+			}
+			entries[index].SyncStatus = "synced"
+			continue
+		}
+		if err := s.store.SetEntrySyncStatus(folderID, relativePath, entries[index].SyncStatus); err != nil {
+			return nil, err
+		}
+	}
+
+	addedRemoteNames := make(map[string]struct{}, len(remoteEntries))
+	for _, remoteEntry := range remoteEntries {
+		if _, exists := localNames[remoteEntry.Name]; exists {
+			continue
+		}
+		if _, exists := addedRemoteNames[remoteEntry.Name]; exists {
+			continue
+		}
+		if remoteEntry.Name == "" || remoteEntry.Name == "." || remoteEntry.Name == ".." ||
+			filepath.Base(remoteEntry.Name) != remoteEntry.Name {
+			return nil, errors.New("SyncNest Server 返回了无效的目录条目")
+		}
+		modifiedAt := ""
+		if !remoteEntry.ModifiedAt.IsZero() {
+			modifiedAt = remoteEntry.ModifiedAt.Format(time.RFC3339Nano)
+		}
+		entries = append(entries, DirectoryEntry{
+			Name:        remoteEntry.Name,
+			Path:        filepath.Join(resolvedPath, remoteEntry.Name),
+			IsDirectory: remoteEntry.IsDirectory,
+			Local:       false,
+			Size:        remoteEntry.Size,
+			ModifiedAt:  modifiedAt,
+			SyncStatus:  "download",
+		})
+		addedRemoteNames[remoteEntry.Name] = struct{}{}
+	}
+	return entries, nil
+}
+
+func (s *FolderService) localEntryHash(
+	folderID int64,
+	relativePath string,
+	entry DirectoryEntry,
+	baseline entrySyncBaseline,
+	hasBaseline bool,
+) (string, error) {
+	if hasBaseline && entry.Size == baseline.SyncedSize && entry.ModifiedAt == baseline.SyncedModifiedAt {
+		return baseline.ContentHash, nil
+	}
+	contentHash, err := hashFile(entry.Path)
+	if err != nil {
+		return "", err
+	}
+	if err := s.store.UpdateEntryHash(folderID, relativePath, contentHash); err != nil {
+		return "", err
+	}
+	return contentHash, nil
+}
+
+// GetFileDetails returns current filesystem metadata and indexed sync state.
+func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	registeredRoot, folderID, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.refreshEntryParent(folderID, resolvedRoot, resolvedPath); err != nil {
+		return nil, err
+	}
+	relativePath, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件相对路径: %w", err)
+	}
+	indexed, err := s.store.EntryDetails(folderID, filepath.ToSlash(relativePath))
+	if err != nil {
+		return nil, err
+	}
+
+	contentHash := indexed.ContentHash
+	if info.Mode().IsRegular() && contentHash == "" {
+		contentHash, err = hashFile(resolvedPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.UpdateEntryHash(folderID, filepath.ToSlash(relativePath), contentHash); err != nil {
+			return nil, err
+		}
+	}
+
+	entryType := "file"
+	if info.Mode()&os.ModeSymlink != 0 {
+		entryType = "symlink"
+	} else if info.IsDir() {
+		entryType = "directory"
+	}
+	size := info.Size()
+	if entryType == "directory" {
+		size, err = s.store.DirectorySize(folderID, filepath.ToSlash(relativePath))
+		if err != nil {
+			return nil, err
+		}
+	}
+	createdAt := ""
+	if created, ok := fileCreationTime(info); ok {
+		createdAt = created.Format(time.RFC3339Nano)
+	}
+	return &FileDetails{
+		Name:        info.Name(),
+		Path:        filepath.Join(registeredRoot.Path, filepath.FromSlash(filepath.ToSlash(relativePath))),
+		EntryType:   entryType,
+		Size:        size,
+		ContentHash: contentHash,
+		SyncStatus:  indexed.SyncStatus,
+		CreatedAt:   createdAt,
+		ModifiedAt:  info.ModTime().Format(time.RFC3339Nano),
+		IndexedAt:   indexed.IndexedAt,
+		Permissions: info.Mode().Perm().String(),
+	}, nil
+}
+
+// UploadEntry uploads one file or directory tree below its registered server root.
+func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
+	s.mu.Lock()
+	registeredFolder, folderID, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, path)
+	remote := s.remote
+	var baselines map[string]entrySyncBaseline
+	var baselineErr error
+	if err == nil {
+		baselines, baselineErr = s.store.UploadBaselines(folderID)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if baselineErr != nil {
+		return nil, baselineErr
+	}
+	if remote == nil {
+		return nil, errors.New("未配置 SyncNest Server")
+	}
+	if registeredFolder.RemoteFolderID == "" {
+		return nil, errors.New("该根目录缺少服务器目录标识，请移除后重新添加")
+	}
+	relativePath, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析上传路径: %w", err)
+	}
+	relativeParentPath := ""
+	if relativePath != "." {
+		relativeParentPath = filepath.ToSlash(filepath.Dir(relativePath))
+		if relativeParentPath == "." {
+			relativeParentPath = ""
+		}
+	}
+
+	result, err := remote.UploadEntry(
+		context.Background(),
+		registeredFolder.RemoteFolderID,
+		relativeParentPath,
+		resolvedPath,
+		baselines,
+	)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, synced := range result.Synced {
+		localPath := filepath.Join(resolvedRoot, filepath.FromSlash(synced.RelativePath))
+		info, err := os.Stat(localPath)
+		if err != nil {
+			return nil, fmt.Errorf("读取已上传文件: %w", err)
+		}
+		if err := s.store.UpdateEntryHash(folderID, synced.RelativePath, synced.Remote.ContentHash); err != nil {
+			return nil, err
+		}
+		if err := s.store.SaveEntrySyncBaseline(
+			folderID,
+			synced.RelativePath,
+			synced.Remote.ID,
+			synced.Remote.Revision,
+			synced.Remote.ContentHash,
+			info.Size(),
+			info.ModTime().Format(time.RFC3339Nano),
+		); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+// DownloadEntry downloads one server-only file or directory tree into its mounted root.
+func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	registeredFolder, folderID, err := s.store.FindFolder(filepath.Clean(rootPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.remote == nil {
+		return nil, errors.New("未配置 SyncNest Server")
+	}
+	if registeredFolder.RemoteFolderID == "" {
+		return nil, errors.New("该根目录缺少服务器目录标识，请移除后重新添加")
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(registeredFolder.Path)
+	if err != nil {
+		return nil, fmt.Errorf("读取根文件夹: %w", err)
+	}
+	targetPath, relativePath, err := resolveDownloadTarget(registeredFolder.Path, resolvedRoot, path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(targetPath); err == nil {
+		return nil, errors.New("本地已存在同名项目")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("检查下载目标: %w", err)
+	}
+
+	root, err := buildDownloadNode(context.Background(), s.remote, registeredFolder.RemoteFolderID, relativePath)
+	if err != nil {
+		return nil, err
+	}
+	createdParents, err := ensureDownloadParents(resolvedRoot, filepath.Dir(targetPath))
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		for index := len(createdParents) - 1; index >= 0; index-- {
+			_ = os.Remove(createdParents[index])
+		}
+	}()
+
+	stagingDirectory, err := os.MkdirTemp(filepath.Dir(targetPath), ".syncnest-download-*")
+	if err != nil {
+		return nil, fmt.Errorf("创建下载临时目录: %w", err)
+	}
+	defer os.RemoveAll(stagingDirectory)
+	stagedPath := filepath.Join(stagingDirectory, root.Remote.Name)
+	result := &DownloadResult{}
+	if err := s.writeDownloadNode(context.Background(), registeredFolder.RemoteFolderID, root, stagedPath, result); err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(targetPath); err == nil {
+		return nil, errors.New("下载期间本地出现了同名项目")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("检查下载目标: %w", err)
+	}
+	if err := os.Rename(stagedPath, targetPath); err != nil {
+		return nil, fmt.Errorf("保存下载项目: %w", err)
+	}
+	committed = true
+
+	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+		return nil, err
+	}
+	if err := s.saveDownloadBaselines(folderID, resolvedRoot, root); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func resolveDownloadTarget(registeredRoot, resolvedRoot, requestedPath string) (string, string, error) {
+	registeredAbs, err := filepath.Abs(registeredRoot)
+	if err != nil {
+		return "", "", fmt.Errorf("解析根目录: %w", err)
+	}
+	requestedAbs, err := filepath.Abs(requestedPath)
+	if err != nil {
+		return "", "", fmt.Errorf("解析下载路径: %w", err)
+	}
+	requestedAbs = filepath.Clean(requestedAbs)
+	var relativePath string
+	switch {
+	case pathWithinRoot(registeredAbs, requestedAbs):
+		relativePath, err = filepath.Rel(registeredAbs, requestedAbs)
+	case pathWithinRoot(resolvedRoot, requestedAbs):
+		relativePath, err = filepath.Rel(resolvedRoot, requestedAbs)
+	default:
+		return "", "", errors.New("不能下载到已添加文件夹之外")
+	}
+	if err != nil || relativePath == "." || relativePath == "" || filepath.IsAbs(relativePath) {
+		return "", "", errors.New("下载路径无效")
+	}
+	targetPath := filepath.Join(resolvedRoot, relativePath)
+	if !pathWithinRoot(resolvedRoot, targetPath) {
+		return "", "", errors.New("不能下载到已添加文件夹之外")
+	}
+
+	ancestor := filepath.Dir(targetPath)
+	for {
+		resolvedAncestor, resolveErr := filepath.EvalSymlinks(ancestor)
+		if resolveErr == nil {
+			if !pathWithinRoot(resolvedRoot, resolvedAncestor) {
+				return "", "", errors.New("不能下载到已添加文件夹之外")
+			}
+			break
+		}
+		if !errors.Is(resolveErr, os.ErrNotExist) {
+			return "", "", fmt.Errorf("检查下载目录: %w", resolveErr)
+		}
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", "", errors.New("下载目录无效")
+		}
+		ancestor = parent
+	}
+	return targetPath, filepath.ToSlash(relativePath), nil
+}
+
+func buildDownloadNode(ctx context.Context, remote folderRegistrar, folderID, relativePath string) (*downloadNode, error) {
+	parentPath := pathpkg.Dir(relativePath)
+	if parentPath == "." {
+		parentPath = ""
+	}
+	name := pathpkg.Base(relativePath)
+	entries, err := remote.ListDirectory(ctx, folderID, parentPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.Name == name {
+			return buildDownloadNodeFromEntry(ctx, remote, folderID, relativePath, entry)
+		}
+	}
+	return nil, errors.New("服务器上的项目已不存在")
+}
+
+func buildDownloadNodeFromEntry(ctx context.Context, remote folderRegistrar, folderID, relativePath string, entry remoteDirectoryEntry) (*downloadNode, error) {
+	if entry.Name == "" || entry.Name == "." || entry.Name == ".." || filepath.Base(entry.Name) != entry.Name {
+		return nil, errors.New("SyncNest Server 返回了无效的目录条目")
+	}
+	node := &downloadNode{RelativePath: relativePath, Remote: entry}
+	if !entry.IsDirectory {
+		if entry.ContentHash == "" || entry.Size < 0 {
+			return nil, errors.New("SyncNest Server 返回了无效的文件信息")
+		}
+		return node, nil
+	}
+	children, err := remote.ListDirectory(ctx, folderID, relativePath)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(children))
+	for _, child := range children {
+		if _, exists := seen[child.Name]; exists {
+			return nil, errors.New("SyncNest Server 返回了重复的目录条目")
+		}
+		seen[child.Name] = struct{}{}
+		childPath := pathpkg.Join(relativePath, child.Name)
+		childNode, err := buildDownloadNodeFromEntry(ctx, remote, folderID, childPath, child)
+		if err != nil {
+			return nil, err
+		}
+		node.children = append(node.children, childNode)
+	}
+	return node, nil
+}
+
+func ensureDownloadParents(rootPath, parentPath string) ([]string, error) {
+	relativePath, err := filepath.Rel(rootPath, parentPath)
+	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
+		return nil, errors.New("下载目录无效")
+	}
+	created := make([]string, 0)
+	current := rootPath
+	if relativePath == "." {
+		return created, nil
+	}
+	for _, name := range strings.Split(relativePath, string(filepath.Separator)) {
+		current = filepath.Join(current, name)
+		info, statErr := os.Lstat(current)
+		if statErr == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return created, errors.New("下载路径的父项目不是本地文件夹")
+			}
+			continue
+		}
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return created, fmt.Errorf("检查下载目录: %w", statErr)
+		}
+		if err := os.Mkdir(current, 0o755); err != nil {
+			return created, fmt.Errorf("创建下载目录: %w", err)
+		}
+		created = append(created, current)
+	}
+	return created, nil
+}
+
+func (s *FolderService) writeDownloadNode(ctx context.Context, folderID string, node *downloadNode, destination string, result *DownloadResult) error {
+	if node.Remote.IsDirectory {
+		if err := os.Mkdir(destination, 0o755); err != nil {
+			return fmt.Errorf("创建下载文件夹 %q: %w", node.Remote.Name, err)
+		}
+		result.Folders++
+		for _, child := range node.children {
+			if err := s.writeDownloadNode(ctx, folderID, child, filepath.Join(destination, child.Remote.Name), result); err != nil {
+				return err
+			}
+		}
+		if !node.Remote.ModifiedAt.IsZero() {
+			if err := os.Chtimes(destination, node.Remote.ModifiedAt, node.Remote.ModifiedAt); err != nil {
+				return fmt.Errorf("设置下载文件夹时间: %w", err)
+			}
+		}
+		return nil
+	}
+
+	file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("创建下载文件 %q: %w", node.Remote.Name, err)
+	}
+	downloaded, downloadErr := s.remote.DownloadFile(ctx, folderID, node.RelativePath, file)
+	closeErr := file.Close()
+	if downloadErr != nil {
+		return downloadErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("保存下载文件 %q: %w", node.Remote.Name, closeErr)
+	}
+	if downloaded.ID != node.Remote.ID || downloaded.Revision != node.Remote.Revision || downloaded.Name != node.Remote.Name || downloaded.Size != node.Remote.Size || downloaded.ContentHash != node.Remote.ContentHash {
+		return errors.New("下载期间服务器文件已发生变化，请刷新后重试")
+	}
+	if !downloaded.ModifiedAt.IsZero() {
+		if err := os.Chtimes(destination, downloaded.ModifiedAt, downloaded.ModifiedAt); err != nil {
+			return fmt.Errorf("设置下载文件时间: %w", err)
+		}
+	}
+	result.Files++
+	result.Bytes += downloaded.Size
+	return nil
+}
+
+func (s *FolderService) saveDownloadBaselines(folderID int64, resolvedRoot string, node *downloadNode) error {
+	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(node.RelativePath))
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return fmt.Errorf("读取已下载项目: %w", err)
+	}
+	if !node.Remote.IsDirectory {
+		if err := s.store.UpdateEntryHash(folderID, node.RelativePath, node.Remote.ContentHash); err != nil {
+			return err
+		}
+	}
+	if err := s.store.SaveEntrySyncBaseline(
+		folderID,
+		node.RelativePath,
+		node.Remote.ID,
+		node.Remote.Revision,
+		node.Remote.ContentHash,
+		info.Size(),
+		info.ModTime().Format(time.RFC3339Nano),
+	); err != nil {
+		return err
+	}
+	for _, child := range node.children {
+		if err := s.saveDownloadBaselines(folderID, resolvedRoot, child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteEntry permanently deletes a file or child directory inside a registered folder.
+func (s *FolderService) DeleteEntry(rootPath, path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, folderID, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, path)
+	if err != nil {
+		return err
+	}
+	if resolvedPath == resolvedRoot {
+		return errors.New("不能删除已添加的根目录")
+	}
+	if err := os.RemoveAll(resolvedPath); err != nil {
+		return fmt.Errorf("删除文件: %w", err)
+	}
+	if err := s.refreshEntryParent(folderID, resolvedRoot, resolvedPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RenameEntry renames a file or child directory on disk and refreshes its index.
+func (s *FolderService) RenameEntry(rootPath, path, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("名称不能为空")
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\\`) || strings.ContainsRune(name, 0) {
+		return errors.New("名称不能包含路径分隔符")
+	}
+	if len([]rune(name)) > 255 {
+		return errors.New("名称不能超过 255 个字符")
+	}
+
+	_, folderID, resolvedRoot, resolvedPath, sourceInfo, err := s.resolveEntry(rootPath, path)
+	if err != nil {
+		return err
+	}
+	if resolvedPath == resolvedRoot {
+		return errors.New("不能重命名已添加的根目录")
+	}
+	if filepath.Base(resolvedPath) == name {
+		return nil
+	}
+
+	targetPath := filepath.Join(filepath.Dir(resolvedPath), name)
+	if targetInfo, err := os.Lstat(targetPath); err == nil {
+		if !os.SameFile(sourceInfo, targetInfo) {
+			return fmt.Errorf("同名项目 %q 已存在", name)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("检查新名称: %w", err)
+	}
+
+	if err := os.Rename(resolvedPath, targetPath); err != nil {
+		return fmt.Errorf("重命名项目: %w", err)
+	}
+	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+		if rollbackErr := os.Rename(targetPath, resolvedPath); rollbackErr != nil {
+			return fmt.Errorf("更新索引失败: %v; 回滚名称失败: %w", err, rollbackErr)
+		}
+		_ = s.store.ReplaceFolderIndex(folderID, resolvedRoot)
+		return fmt.Errorf("更新索引失败，名称已回滚: %w", err)
+	}
+	return nil
+}
+
+// MoveEntry moves a file or child directory into another directory in the same registered root.
+func (s *FolderService) MoveEntry(rootPath, sourcePath, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	return s.MoveEntries(rootPath, []string{sourcePath}, destinationDirectoryPath)
+}
+
+// MoveEntries moves files or child directories as one prevalidated operation.
+func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	folderID, resolvedRoot, moves, conflict, err := s.prepareEntryTransfer(rootPath, sourcePaths, destinationDirectoryPath)
+	if err != nil {
+		return nil, err
+	}
+	if conflict != nil {
+		return conflict, nil
+	}
+
+	moved := make([]entryTransfer, 0, len(moves))
+	rollback := func() error {
+		var rollbackErrors []string
+		for index := len(moved) - 1; index >= 0; index-- {
+			item := moved[index]
+			if err := os.Rename(item.target, item.source); err != nil {
+				rollbackErrors = append(rollbackErrors, err.Error())
+			}
+		}
+		if len(rollbackErrors) > 0 {
+			return errors.New(strings.Join(rollbackErrors, "; "))
+		}
+		return nil
+	}
+	for _, item := range moves {
+		if err := os.Rename(item.source, item.target); err != nil {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return nil, fmt.Errorf("移动文件: %v; 回滚失败: %w", err, rollbackErr)
+			}
+			return nil, fmt.Errorf("移动文件: %w", err)
+		}
+		moved = append(moved, item)
+	}
+	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+		if rollbackErr := rollback(); rollbackErr != nil {
+			return nil, fmt.Errorf("更新索引失败: %v; 回滚失败: %w", err, rollbackErr)
+		}
+		_ = s.store.ReplaceFolderIndex(folderID, resolvedRoot)
+		return nil, fmt.Errorf("更新索引失败，移动已回滚: %w", err)
+	}
+	return &MoveEntryResult{Moved: true}, nil
+}
+
+// CopyEntries copies files or child directories as one prevalidated operation.
+func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	folderID, resolvedRoot, copies, conflict, err := s.prepareEntryTransfer(rootPath, sourcePaths, destinationDirectoryPath)
+	if err != nil {
+		return nil, err
+	}
+	if conflict != nil {
+		return conflict, nil
+	}
+
+	copied := make([]entryTransfer, 0, len(copies))
+	cleanup := func() {
+		for index := len(copied) - 1; index >= 0; index-- {
+			_ = os.RemoveAll(copied[index].target)
+		}
+	}
+	for _, item := range copies {
+		if err := copyEntry(item.source, item.target); err != nil {
+			_ = os.RemoveAll(item.target)
+			cleanup()
+			return nil, fmt.Errorf("复制文件: %w", err)
+		}
+		copied = append(copied, item)
+	}
+	if err := s.store.ReplaceFolderIndex(folderID, resolvedRoot); err != nil {
+		cleanup()
+		_ = s.store.ReplaceFolderIndex(folderID, resolvedRoot)
+		return nil, fmt.Errorf("更新索引失败，复制已清理: %w", err)
+	}
+	return &MoveEntryResult{Moved: true}, nil
+}
+
+func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []string, destinationDirectoryPath string) (int64, string, []entryTransfer, *MoveEntryResult, error) {
+	if len(sourcePaths) == 0 {
+		return 0, "", nil, nil, errors.New("请选择要操作的项目")
+	}
+	_, folderID, resolvedRoot, resolvedDestination, destinationInfo, err := s.resolveEntry(rootPath, destinationDirectoryPath)
+	if err != nil {
+		return 0, "", nil, nil, err
+	}
+	if !destinationInfo.IsDir() {
+		return 0, "", nil, nil, errors.New("目标位置不是文件夹")
+	}
+
+	transfers := make([]entryTransfer, 0, len(sourcePaths))
+	seenSources := make(map[string]struct{}, len(sourcePaths))
+	seenTargets := make(map[string]struct{}, len(sourcePaths))
+	conflictSet := make(map[string]struct{})
+	conflicts := make([]string, 0)
+	addConflict := func(name string) {
+		if _, exists := conflictSet[name]; exists {
+			return
+		}
+		conflictSet[name] = struct{}{}
+		conflicts = append(conflicts, name)
+	}
+
+	for _, sourcePath := range sourcePaths {
+		_, sourceFolderID, sourceRoot, resolvedSource, sourceInfo, err := s.resolveEntry(rootPath, sourcePath)
+		if err != nil {
+			return 0, "", nil, nil, err
+		}
+		if sourceFolderID != folderID || sourceRoot != resolvedRoot {
+			return 0, "", nil, nil, errors.New("不能操作其他已添加目录中的项目")
+		}
+		if resolvedSource == resolvedRoot {
+			return 0, "", nil, nil, errors.New("不能操作已添加的根目录")
+		}
+		if sourceInfo.IsDir() && pathWithinRoot(resolvedSource, resolvedDestination) {
+			return 0, "", nil, nil, errors.New("不能将文件夹放入自身或其子目录")
+		}
+		if _, exists := seenSources[resolvedSource]; exists {
+			continue
+		}
+		seenSources[resolvedSource] = struct{}{}
+
+		targetPath := filepath.Join(resolvedDestination, filepath.Base(resolvedSource))
+		if _, exists := seenTargets[targetPath]; exists {
+			addConflict(filepath.Base(targetPath))
+		}
+		seenTargets[targetPath] = struct{}{}
+		if _, err := os.Lstat(targetPath); err == nil {
+			addConflict(filepath.Base(targetPath))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, "", nil, nil, fmt.Errorf("检查目标位置: %w", err)
+		}
+		transfers = append(transfers, entryTransfer{source: resolvedSource, target: targetPath})
+	}
+
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return folderID, resolvedRoot, nil, &MoveEntryResult{
+			Conflict:      true,
+			ExistingName:  conflicts[0],
+			ExistingNames: conflicts,
+		}, nil
+	}
+	return folderID, resolvedRoot, transfers, nil, nil
+}
+
+func copyEntry(sourcePath, targetPath string) error {
+	info, err := os.Lstat(sourcePath)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		linkTarget, err := os.Readlink(sourcePath)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(linkTarget, targetPath)
+	}
+	if info.IsDir() {
+		if err := os.Mkdir(targetPath, info.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(sourcePath)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := copyEntry(filepath.Join(sourcePath, entry.Name()), filepath.Join(targetPath, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return os.Chtimes(targetPath, info.ModTime(), info.ModTime())
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("不支持复制特殊文件 %q", info.Name())
+	}
+
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	target, err := os.OpenFile(targetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(target, source); err != nil {
+		target.Close()
+		return err
+	}
+	if err := target.Close(); err != nil {
+		return err
+	}
+	return os.Chtimes(targetPath, info.ModTime(), info.ModTime())
+}
+
+func (s *FolderService) resolveEntry(rootPath, path string) (Folder, int64, string, string, os.FileInfo, error) {
+	registeredFolder, folderID, err := s.store.FindFolder(filepath.Clean(rootPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return Folder{}, 0, "", "", nil, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return Folder{}, 0, "", "", nil, err
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(registeredFolder.Path)
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("读取根文件夹: %w", err)
+	}
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("解析文件路径: %w", err)
+	}
+	absolutePath = filepath.Clean(absolutePath)
+	if absolutePath == filepath.Clean(registeredFolder.Path) || absolutePath == filepath.Clean(resolvedRoot) {
+		info, err := os.Lstat(resolvedRoot)
+		if err != nil {
+			return Folder{}, 0, "", "", nil, fmt.Errorf("读取文件: %w", err)
+		}
+		return registeredFolder, folderID, resolvedRoot, resolvedRoot, info, nil
+	}
+	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(absolutePath))
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("读取文件目录: %w", err)
+	}
+	if !pathWithinRoot(resolvedRoot, resolvedParent) {
+		return Folder{}, 0, "", "", nil, errors.New("不能操作已添加文件夹之外的路径")
+	}
+	resolvedPath := filepath.Join(resolvedParent, filepath.Base(absolutePath))
+	info, err := os.Lstat(resolvedPath)
+	if err != nil {
+		return Folder{}, 0, "", "", nil, fmt.Errorf("读取文件: %w", err)
+	}
+	return registeredFolder, folderID, resolvedRoot, resolvedPath, info, nil
+}
+
+func (s *FolderService) refreshEntryParent(folderID int64, resolvedRoot, resolvedPath string) error {
+	parentPath := filepath.Dir(resolvedPath)
+	items, err := os.ReadDir(parentPath)
+	if err != nil {
+		return fmt.Errorf("读取文件目录: %w", err)
+	}
+	return s.store.RefreshDirectory(folderID, resolvedRoot, parentPath, items)
+}
+
+func hashFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("读取文件哈希: %w", err)
+	}
+	defer file.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", fmt.Errorf("计算文件哈希: %w", err)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
+// AddFolder opens the native folder picker and persists a new selection.
+// A nil result means the user cancelled the picker.
+func (s *FolderService) AddFolder() (*Folder, error) {
+	path, err := s.app.Dialog.OpenFile().
+		SetTitle("添加同步文件夹").
+		SetMessage("选择一个要添加到 SyncNest 的本地文件夹").
+		SetButtonText("添加").
+		CanChooseFiles(false).
+		CanChooseDirectories(true).
+		CanCreateDirectories(true).
+		PromptForSingleSelection()
+	if err != nil {
+		return nil, fmt.Errorf("选择文件夹: %w", err)
+	}
+	if path == "" {
+		return nil, nil
+	}
+
+	return s.addFolder(path)
+}
+
+// MountFolder associates an existing server folder with a local directory on this device.
+func (s *FolderService) MountFolder(remoteFolderID string) (*Folder, error) {
+	path, err := s.app.Dialog.OpenFile().
+		SetTitle("关联同步文件夹").
+		SetMessage("选择用于同步该文件夹的本地目录").
+		SetButtonText("关联").
+		CanChooseFiles(false).
+		CanChooseDirectories(true).
+		CanCreateDirectories(true).
+		PromptForSingleSelection()
+	if err != nil {
+		return nil, fmt.Errorf("选择文件夹: %w", err)
+	}
+	if path == "" {
+		return nil, nil
+	}
+	return s.mountFolder(remoteFolderID, path)
+}
+
+func (s *FolderService) mountFolder(remoteFolderID, path string) (*Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件夹: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, errors.New("所选路径不是文件夹")
+	}
+	resolvedPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	if existing, _, err := s.store.FindFolder(absPath); err == nil && existing.RemoteFolderID != remoteFolderID {
+		return nil, errors.New("该本地文件夹已关联到其他同步文件夹")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	folder, folderID, err := s.store.MountFolder(remoteFolderID, absPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("同步文件夹不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.ReplaceFolderIndex(folderID, resolvedPath); err != nil {
+		_ = s.store.DetachFolder(folderID)
+		return nil, err
+	}
+	if s.watcher != nil {
+		_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
+	}
+	return &folder, nil
+}
+
+func (s *FolderService) addFolder(path string) (*Folder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取文件夹: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, errors.New("所选路径不是文件夹")
+	}
+	resolvedPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析文件夹路径: %w", err)
+	}
+
+	if folder, folderID, err := s.store.FindFolder(absPath); err == nil {
+		if err := s.store.ReplaceFolderIndex(folderID, resolvedPath); err != nil {
+			return nil, err
+		}
+		if s.watcher != nil {
+			_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
+		}
+		return &folder, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	folder := Folder{
+		Name:    filepath.Base(absPath),
+		Path:    absPath,
+		AddedAt: time.Now().Format(time.RFC3339),
+		Mounted: true,
+	}
+	if s.remote != nil {
+		remoteFolder, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
+		if err != nil {
+			return nil, err
+		}
+		folder.RemoteFolderID = remoteFolder.ID
+		folder.RemoteRevision = remoteFolder.Revision
+		folder.RemoteModifiedAt = remoteFolder.ModifiedAt.Format(time.RFC3339Nano)
+	}
+	folderID, err := s.store.UpsertFolder(folder)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.ReplaceFolderIndex(folderID, resolvedPath); err != nil {
+		if rollbackErr := s.store.DeleteFolder(folderID); rollbackErr != nil {
+			return nil, fmt.Errorf("%v; %w", err, rollbackErr)
+		}
+		return nil, err
+	}
+	if s.watcher != nil {
+		_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
+	}
+	return &folder, nil
+}
+
+func pathWithinRoot(root, path string) bool {
+	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	return relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)))
+}

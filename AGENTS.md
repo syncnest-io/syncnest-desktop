@@ -12,8 +12,8 @@ do not present local-only behavior as completed cloud sync.
 
 - `main.go`: creates the Wails application, registers services, and configures
   the desktop window.
-- `internal/services/`: Go service APIs, SQLite persistence, filesystem
-  operations, watching, and update logic.
+- `internal/auth/`, `internal/drive/`, `internal/update/`: backend modules,
+  each organized into DAO, model, and service packages.
 - `proto/`: project-owned protocol directory. `proto/syncnest/` is the
   `syncnest-proto` Git submodule containing shared schemas. Change shared
   schemas in that repository, then update the submodule commit.
@@ -88,8 +88,9 @@ wails3 task common:generate:bindings
 - Format changed Go files with `gofmt`.
 - Wrap errors with operation context using `%w`; use direct validation errors
   for messages intended for the UI.
-- Keep exported Wails service methods and transport models in
-  `internal/services`. Keep persistence details private to the package.
+- Keep exported Wails service methods in each module's `service` package and
+  transport models in its `model` package. Keep persistence and remote data
+  access in the module's `dao` package.
 - Guard shared store and watcher state consistently with the existing mutex
   and shutdown patterns.
 - Use `t.TempDir()` and explicit data paths in tests. Never let tests read or

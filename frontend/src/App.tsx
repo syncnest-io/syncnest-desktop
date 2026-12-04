@@ -52,15 +52,21 @@ import {
   X,
 } from 'lucide-react'
 import { Browser, Events } from '@wailsio/runtime'
-import { AuthService, FolderService, UpdateService } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services'
-import type {
-  AuthSession,
-  DirectoryEntry,
-  FileDetails,
-  Folder as SyncedFolder,
-  ServerStatus,
-  UpdateStatus,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/services/models'
+import {
+  AuthService,
+  type AuthSession,
+  type ServerStatus,
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/auth/service'
+import type { DirectoryEntry } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/drive/model'
+import {
+  FolderService,
+  type FileDetails,
+  type Folder as SyncedFolder,
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/drive/service'
+import {
+  UpdateService,
+  type UpdateStatus,
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/update/service'
 
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'

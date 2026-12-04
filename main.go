@@ -4,7 +4,11 @@ import (
 	"embed"
 	"log"
 
-	"github.com/syncnest-io/syncnest-desktop/internal/services"
+	"github.com/samber/do/v2"
+	authservice "github.com/syncnest-io/syncnest-desktop/internal/auth/service"
+	"github.com/syncnest-io/syncnest-desktop/internal/drive"
+	driveservice "github.com/syncnest-io/syncnest-desktop/internal/drive/service"
+	updateservice "github.com/syncnest-io/syncnest-desktop/internal/update/service"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -22,12 +26,26 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
-	authService := services.NewAuthService()
-	folderService, err := services.NewFolderService(app, authService)
+	injector := do.New()
+	do.ProvideValue(injector, app)
+	authservice.Init(injector)
+	do.Provide(injector, func(i do.Injector) (drive.Credentials, error) {
+		return do.Invoke[*authservice.AuthService](i)
+	})
+	if err := driveservice.Init(injector); err != nil {
+		log.Fatalf("configure drive services: %v", err)
+	}
+	updateservice.Init(injector)
+
+	authService, err := do.Invoke[*authservice.AuthService](injector)
+	if err != nil {
+		log.Fatalf("configure auth service: %v", err)
+	}
+	folderService, err := do.Invoke[*driveservice.FolderService](injector)
 	if err != nil {
 		log.Fatalf("configure local database: %v", err)
 	}
-	updateService, err := services.NewUpdateService(app)
+	updateService, err := do.Invoke[*updateservice.UpdateService](injector)
 	if err != nil {
 		log.Fatalf("configure updater: %v", err)
 	}
