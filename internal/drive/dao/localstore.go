@@ -372,39 +372,38 @@ func (d *FolderDao) ListFolders() ([]Folder, error) {
 	}
 
 	folders := make([]Folder, 0, len(records))
-	for _, record := range records {
-		folders = append(folders, folderFromRecord(record))
+	for _, folder := range records {
+		folders = append(folders, *folder)
 	}
 	return folders, nil
 }
 
 func (d *FolderDao) FindFolder(path string) (Folder, int64, error) {
-	record, err := d.FindOne(context.Background(), &model.FolderRecordFilter{Path: dbkit.Eq(path)})
+	record, err := d.FindOne(context.Background(), &model.FolderFilter{Path: dbkit.Eq(path)})
 	if dbkit.IsRecordNotFound(err) {
 		return Folder{}, 0, os.ErrNotExist
 	}
 	if err != nil {
 		return Folder{}, 0, fmt.Errorf("读取文件夹: %w", err)
 	}
-	return folderFromRecord(record), record.ID, nil
+	return *record, record.ID, nil
 }
 
 func (d *FolderDao) FindFolderByRemoteID(remoteFolderID string) (Folder, int64, error) {
-	record, err := d.FindOne(context.Background(), &model.FolderRecordFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)})
+	record, err := d.FindOne(context.Background(), &model.FolderFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)})
 	if dbkit.IsRecordNotFound(err) {
 		return Folder{}, 0, os.ErrNotExist
 	}
 	if err != nil {
 		return Folder{}, 0, fmt.Errorf("读取远程文件夹: %w", err)
 	}
-	return folderFromRecord(record), record.ID, nil
+	return *record, record.ID, nil
 }
 
 func (d *FolderDao) UpsertFolder(folder Folder) (int64, error) {
-	record := folderRecord(folder)
 	err := d.Create(
 		context.Background(),
-		&record,
+		&folder,
 		dbkit.WithClauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "path"}},
 			DoNothing: true,
@@ -419,7 +418,7 @@ func (d *FolderDao) UpsertFolder(folder Folder) (int64, error) {
 }
 
 func (d *FolderDao) RenameFolder(id int64, folder remoteFolder) error {
-	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}, map[string]any{
+	updated, err := d.Update(context.Background(), &model.FolderFilter{ID: dbkit.Eq(id)}, map[string]any{
 		"name":               folder.Name,
 		"remote_revision":    folder.Revision,
 		"remote_modified_at": nullableTime(folder.ModifiedAt),
@@ -434,14 +433,14 @@ func (d *FolderDao) RenameFolder(id int64, folder remoteFolder) error {
 }
 
 func (d *FolderDao) DeleteFolder(id int64) error {
-	if _, err := d.Delete(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}); err != nil {
+	if _, err := d.Delete(context.Background(), &model.FolderFilter{ID: dbkit.Eq(id)}); err != nil {
 		return fmt.Errorf("删除文件夹记录: %w", err)
 	}
 	return nil
 }
 
 func (d *FolderDao) MountFolder(remoteFolderID, path string) (Folder, int64, error) {
-	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)}, map[string]any{
+	updated, err := d.Update(context.Background(), &model.FolderFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)}, map[string]any{
 		"path":       path,
 		"indexed_at": nil,
 	})
@@ -455,7 +454,7 @@ func (d *FolderDao) MountFolder(remoteFolderID, path string) (Folder, int64, err
 }
 
 func (d *FolderDao) DetachFolder(id int64) error {
-	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}, map[string]any{
+	updated, err := d.Update(context.Background(), &model.FolderFilter{ID: dbkit.Eq(id)}, map[string]any{
 		"path":       nil,
 		"indexed_at": nil,
 	})
@@ -469,7 +468,7 @@ func (d *FolderDao) DetachFolder(id int64) error {
 }
 
 func (d *FolderDao) SetIndexedAt(id int64, indexedAt string) error {
-	updated, err := d.Update(context.Background(), &model.FolderRecordFilter{ID: dbkit.Eq(id)}, map[string]any{
+	updated, err := d.Update(context.Background(), &model.FolderFilter{ID: dbkit.Eq(id)}, map[string]any{
 		"indexed_at": indexedAt,
 	})
 	if err != nil {
@@ -482,7 +481,7 @@ func (d *FolderDao) SetIndexedAt(id int64, indexedAt string) error {
 }
 
 func (d *FolderDao) DeleteFolderByRemoteID(remoteFolderID string) (folderMountChange, error) {
-	record, err := d.FindOne(context.Background(), &model.FolderRecordFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)})
+	record, err := d.FindOne(context.Background(), &model.FolderFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)})
 	if dbkit.IsRecordNotFound(err) {
 		return folderMountChange{}, os.ErrNotExist
 	}
@@ -492,30 +491,7 @@ func (d *FolderDao) DeleteFolderByRemoteID(remoteFolderID string) (folderMountCh
 	if err := d.DeleteFolder(record.ID); err != nil {
 		return folderMountChange{}, err
 	}
-	return folderMountChange{ID: record.ID, Path: record.Path.String}, nil
-}
-
-func folderFromRecord(record *model.FolderRecord) Folder {
-	return Folder{
-		Name:             record.Name,
-		Path:             record.Path.String,
-		AddedAt:          record.AddedAt,
-		RemoteFolderID:   record.RemoteFolderID,
-		RemoteRevision:   record.RemoteRevision,
-		RemoteModifiedAt: record.RemoteModifiedAt.String,
-		Mounted:          record.Path.Valid && record.Path.String != "",
-	}
-}
-
-func folderRecord(folder Folder) model.FolderRecord {
-	return model.FolderRecord{
-		Name:             folder.Name,
-		Path:             sql.NullString{String: folder.Path, Valid: folder.Path != ""},
-		AddedAt:          folder.AddedAt,
-		RemoteFolderID:   folder.RemoteFolderID,
-		RemoteRevision:   folder.RemoteRevision,
-		RemoteModifiedAt: sql.NullString{String: folder.RemoteModifiedAt, Valid: folder.RemoteModifiedAt != ""},
-	}
+	return folderMountChange{ID: record.ID, Path: record.Path}, nil
 }
 
 func (d *FolderDao) ReconcileRemoteFolders(remoteFolders []remoteFolder) ([]folderMountChange, error) {
@@ -705,7 +681,7 @@ func (d *FileEntryDao) SetEntrySyncStatus(folderID int64, relativePath, status s
 func (d *FileEntryDao) UploadBaselines(folderID int64) (map[string]EntrySyncBaseline, error) {
 	records, err := d.Find(
 		context.Background(),
-		&model.FileEntryRecordFilter{
+		&model.FileEntryFilter{
 			FolderID:       dbkit.Eq(folderID),
 			DeletedAt:      dbkit.NewF[string]([]string{"%s IS NULL"}),
 			RemoteEntryID:  dbkit.NotEq(""),
@@ -723,7 +699,7 @@ func (d *FileEntryDao) UploadBaselines(folderID int64) (map[string]EntrySyncBase
 	return baselines, nil
 }
 
-func entrySyncBaseline(record *model.FileEntryRecord) EntrySyncBaseline {
+func entrySyncBaseline(record *model.FileEntry) EntrySyncBaseline {
 	return EntrySyncBaseline{
 		RemoteEntryID:    record.RemoteEntryID,
 		RemoteRevision:   record.RemoteRevision,
@@ -734,7 +710,7 @@ func entrySyncBaseline(record *model.FileEntryRecord) EntrySyncBaseline {
 }
 
 func (d *FileEntryDao) DeleteFolderEntries(folderID int64) error {
-	if _, err := d.Delete(context.Background(), &model.FileEntryRecordFilter{FolderID: dbkit.Eq(folderID)}); err != nil {
+	if _, err := d.Delete(context.Background(), &model.FileEntryFilter{FolderID: dbkit.Eq(folderID)}); err != nil {
 		return fmt.Errorf("清理文件夹索引: %w", err)
 	}
 	return nil
@@ -752,14 +728,14 @@ func (d *FileEntryDao) MarkFolderEntriesDeleted(folderID int64) (string, error) 
 	return deletedAt, nil
 }
 
-func activeEntryFilter(folderID int64, relativePath string) *model.FileEntryRecordFilter {
+func activeEntryFilter(folderID int64, relativePath string) *model.FileEntryFilter {
 	filter := activeFolderEntriesFilter(folderID)
 	filter.RelativePath = dbkit.Eq(relativePath)
 	return filter
 }
 
-func activeFolderEntriesFilter(folderID int64) *model.FileEntryRecordFilter {
-	return &model.FileEntryRecordFilter{
+func activeFolderEntriesFilter(folderID int64) *model.FileEntryFilter {
+	return &model.FileEntryFilter{
 		FolderID:  dbkit.Eq(folderID),
 		DeletedAt: dbkit.NewF[string]([]string{"%s IS NULL"}),
 	}

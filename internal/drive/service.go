@@ -2,7 +2,7 @@ package drive
 
 import "github.com/syncnest-io/syncnest-desktop/internal/drive/model"
 
-// Service is the Wails-facing drive application contract.
+// Service is the drive application contract used by transport adapters.
 type Service interface {
 	OpenInFileManager(rootPath, path string) error
 	ListFolders() ([]model.Folder, error)

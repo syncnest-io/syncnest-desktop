@@ -16,6 +16,8 @@ do not present local-only behavior as completed cloud sync.
   Only SQLite persistence is placed in a `dao` package; small modules stay flat.
 - `internal/drive/dao.go`, `internal/drive/service.go`: drive contracts. Concrete
   implementations live in the matching `dao/` and `service/` subpackages.
+- `internal/transport/`: Wails-facing adapters and response-model conversions.
+  The drive service is registered with Wails through this boundary.
 - `pkg/db/`: shared GORM helpers copied from the server, plus the desktop
   pure-Go SQLite connection factory.
 - `proto/`: project-owned protocol directory. `proto/syncnest/` is the
@@ -97,6 +99,9 @@ wails3 task common:generate:bindings
   implementation per table. Implementation packages depend on those contracts.
   Do not introduce DAO layers for keyring, RPC clients, updater providers, or
   modules without a database.
+- Keep module models inside their owning module. Put Wails response models and
+  conversions in `internal/transport` when the external shape differs. Register
+  the adapted service with Wails instead of its module implementation.
 - Guard shared store and watcher state consistently with the existing mutex
   and shutdown patterns.
 - Use `t.TempDir()` and explicit data paths in tests. Never let tests read or

@@ -8,7 +8,7 @@ import (
 )
 
 type FileEntryDao struct {
-	*db.BaseDAO[model.FileEntryRecord, model.FileEntryRecordFilter]
+	*db.BaseDAO[model.FileEntry, model.FileEntryFilter]
 	store *localStore
 }
 
@@ -24,7 +24,7 @@ func NewFileEntryDao(i do.Injector) (drive.FileEntryDAO, error) {
 
 func newFileEntryDao(store *localStore) *FileEntryDao {
 	return &FileEntryDao{
-		BaseDAO: db.NewBaseDAO[model.FileEntryRecord, model.FileEntryRecordFilter](store.db.db),
+		BaseDAO: db.NewBaseDAO[model.FileEntry, model.FileEntryFilter](store.db.db),
 		store:   store,
 	}
 }

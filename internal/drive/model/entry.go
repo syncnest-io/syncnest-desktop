@@ -52,7 +52,7 @@ type IndexedEntryDetails struct {
 	IndexedAt   string
 }
 
-type FileEntryRecord struct {
+type FileEntry struct {
 	ID                int64          `gorm:"column:id;primaryKey;autoIncrement"`
 	FolderID          int64          `gorm:"column:folder_id"`
 	RelativePath      string         `gorm:"column:relative_path"`
@@ -72,9 +72,9 @@ type FileEntryRecord struct {
 	SyncedModifiedAt  sql.NullString `gorm:"column:synced_modified_at"`
 }
 
-func (FileEntryRecord) TableName() string { return "file_entries" }
+func (FileEntry) TableName() string { return "file_entries" }
 
-type FileEntryRecordFilter struct {
+type FileEntryFilter struct {
 	ID             db.F[int64]
 	FolderID       db.F[int64]  `gorm:"column:folder_id"`
 	RelativePath   db.F[string] `gorm:"column:relative_path"`

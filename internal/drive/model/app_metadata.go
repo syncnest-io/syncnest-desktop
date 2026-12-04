@@ -2,13 +2,13 @@ package model
 
 import "github.com/syncnest-io/syncnest-desktop/pkg/db"
 
-type AppMetadataRecord struct {
+type AppMetadata struct {
 	Key   string `gorm:"column:key;primaryKey"`
 	Value string `gorm:"column:value"`
 }
 
-func (AppMetadataRecord) TableName() string { return "app_metadata" }
+func (AppMetadata) TableName() string { return "app_metadata" }
 
-type AppMetadataRecordFilter struct {
+type AppMetadataFilter struct {
 	Key db.F[string]
 }

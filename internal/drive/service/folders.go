@@ -1562,7 +1562,6 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		Name:    filepath.Base(absPath),
 		Path:    absPath,
 		AddedAt: time.Now().Format(time.RFC3339),
-		Mounted: true,
 	}
 	if s.remote != nil {
 		remoteFolder, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())

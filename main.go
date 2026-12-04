@@ -8,6 +8,7 @@ import (
 	"github.com/syncnest-io/syncnest-desktop/internal/auth"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive"
 	driveservice "github.com/syncnest-io/syncnest-desktop/internal/drive/service"
+	"github.com/syncnest-io/syncnest-desktop/internal/transport"
 	"github.com/syncnest-io/syncnest-desktop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -35,13 +36,14 @@ func main() {
 	if err := driveservice.Init(injector); err != nil {
 		log.Fatalf("configure drive services: %v", err)
 	}
+	transport.Init(injector)
 	update.Init(injector)
 
 	authService, err := do.Invoke[*auth.AuthService](injector)
 	if err != nil {
 		log.Fatalf("configure auth service: %v", err)
 	}
-	folderService, err := do.Invoke[*driveservice.FolderService](injector)
+	folderService, err := do.Invoke[*transport.FolderService](injector)
 	if err != nil {
 		log.Fatalf("configure local database: %v", err)
 	}

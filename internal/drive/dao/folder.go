@@ -10,7 +10,7 @@ import (
 )
 
 type FolderDao struct {
-	*db.BaseDAO[model.FolderRecord, model.FolderRecordFilter]
+	*db.BaseDAO[model.Folder, model.FolderFilter]
 	store *localStore
 }
 
@@ -26,7 +26,7 @@ func NewFolderDao(i do.Injector) (drive.FolderDAO, error) {
 
 func newFolderDao(store *localStore) *FolderDao {
 	return &FolderDao{
-		BaseDAO: db.NewBaseDAO[model.FolderRecord, model.FolderRecordFilter](store.db.db),
+		BaseDAO: db.NewBaseDAO[model.Folder, model.FolderFilter](store.db.db),
 		store:   store,
 	}
 }

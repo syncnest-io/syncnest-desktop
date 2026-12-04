@@ -11,7 +11,7 @@ import (
 )
 
 type AppMetadataDao struct {
-	*db.BaseDAO[model.AppMetadataRecord, model.AppMetadataRecordFilter]
+	*db.BaseDAO[model.AppMetadata, model.AppMetadataFilter]
 }
 
 var _ drive.AppMetadataDAO = (*AppMetadataDao)(nil)
@@ -26,12 +26,12 @@ func NewAppMetadataDao(i do.Injector) (drive.AppMetadataDAO, error) {
 
 func newAppMetadataDao(dbConn *gorm.DB) *AppMetadataDao {
 	return &AppMetadataDao{
-		BaseDAO: db.NewBaseDAO[model.AppMetadataRecord, model.AppMetadataRecordFilter](dbConn),
+		BaseDAO: db.NewBaseDAO[model.AppMetadata, model.AppMetadataFilter](dbConn),
 	}
 }
 
 func (d *AppMetadataDao) Value(key string) (string, bool, error) {
-	record, err := d.FindOne(context.Background(), &model.AppMetadataRecordFilter{Key: db.Eq(key)})
+	record, err := d.FindOne(context.Background(), &model.AppMetadataFilter{Key: db.Eq(key)})
 	if db.IsRecordNotFound(err) {
 		return "", false, nil
 	}
@@ -42,5 +42,5 @@ func (d *AppMetadataDao) Value(key string) (string, bool, error) {
 }
 
 func (d *AppMetadataDao) Set(key, value string) error {
-	return d.Save(context.Background(), &model.AppMetadataRecord{Key: key, Value: value})
+	return d.Save(context.Background(), &model.AppMetadata{Key: key, Value: value})
 }

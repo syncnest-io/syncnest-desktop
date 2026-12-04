@@ -50,7 +50,7 @@ func newFolderWatcher(service *FolderService) (*folderWatcher, error) {
 		return nil, err
 	}
 	for _, folder := range folders {
-		if !folder.Mounted {
+		if !folder.IsMounted() {
 			continue
 		}
 		_, folderID, err := service.folders.FindFolder(folder.Path)

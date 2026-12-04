@@ -57,12 +57,14 @@ import {
   type AuthSession,
   type ServerStatus,
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/auth'
-import type { DirectoryEntry } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/drive/model'
+import type {
+  DirectoryEntry,
+  FileDetails,
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/drive/model'
 import {
   FolderService,
-  type FileDetails,
   type Folder as SyncedFolder,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/drive/service'
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
 import {
   UpdateService,
   type UpdateStatus,

@@ -551,14 +551,14 @@ func TestRefreshFoldersAddsMountsRenamesAndRemovesRemoteFolders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refresh folders: %v", err)
 	}
-	if len(folders) != 1 || folders[0].Mounted || folders[0].RemoteFolderID != "remote-projects" {
+	if len(folders) != 1 || folders[0].IsMounted() || folders[0].RemoteFolderID != "remote-projects" {
 		t.Fatalf("remote folders = %#v", folders)
 	}
 	mounted, err := service.mountFolder("remote-projects", localPath)
 	if err != nil {
 		t.Fatalf("mount folder: %v", err)
 	}
-	if !mounted.Mounted || mounted.Path != localPath {
+	if !mounted.IsMounted() || mounted.Path != localPath {
 		t.Fatalf("mounted folder = %#v", mounted)
 	}
 
@@ -605,7 +605,7 @@ func TestRemoveFolderDetachesDeviceWithoutDeletingRemoteFolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list folders: %v", err)
 	}
-	if len(folders) != 1 || folders[0].Mounted || folders[0].Path != "" {
+	if len(folders) != 1 || folders[0].IsMounted() || folders[0].Path != "" {
 		t.Fatalf("detached folders = %#v", folders)
 	}
 	if len(remote.deletions) != 0 {

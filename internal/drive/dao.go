@@ -1,24 +1,13 @@
 package drive
 
 import (
-	"context"
 	"os"
 
 	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
-	"github.com/syncnest-io/syncnest-desktop/pkg/db"
 )
 
 // FolderDAO owns persistence for the folders table.
 type FolderDAO interface {
-	Create(ctx context.Context, record *model.FolderRecord, opts ...db.Option) error
-	Update(ctx context.Context, filter *model.FolderRecordFilter, update map[string]any) (int64, error)
-	UpdateOne(ctx context.Context, record *model.FolderRecord, update map[string]any) error
-	Count(ctx context.Context, filter *model.FolderRecordFilter, opts ...db.Option) (int64, error)
-	Find(ctx context.Context, filter *model.FolderRecordFilter, opts ...db.Option) ([]*model.FolderRecord, error)
-	FindOneByID(ctx context.Context, id int64) (*model.FolderRecord, error)
-	FindOne(ctx context.Context, filter *model.FolderRecordFilter, opts ...db.Option) (*model.FolderRecord, error)
-	Delete(ctx context.Context, filter *model.FolderRecordFilter) (int64, error)
-	DeleteOne(ctx context.Context, record *model.FolderRecord) error
 	Close() error
 	ListFolders() ([]model.Folder, error)
 	FindFolder(path string) (model.Folder, int64, error)
@@ -35,15 +24,6 @@ type FolderDAO interface {
 
 // FileEntryDAO owns persistence for the file_entries table.
 type FileEntryDAO interface {
-	Create(ctx context.Context, record *model.FileEntryRecord, opts ...db.Option) error
-	Update(ctx context.Context, filter *model.FileEntryRecordFilter, update map[string]any) (int64, error)
-	UpdateOne(ctx context.Context, record *model.FileEntryRecord, update map[string]any) error
-	Count(ctx context.Context, filter *model.FileEntryRecordFilter, opts ...db.Option) (int64, error)
-	Find(ctx context.Context, filter *model.FileEntryRecordFilter, opts ...db.Option) ([]*model.FileEntryRecord, error)
-	FindOneByID(ctx context.Context, id int64) (*model.FileEntryRecord, error)
-	FindOne(ctx context.Context, filter *model.FileEntryRecordFilter, opts ...db.Option) (*model.FileEntryRecord, error)
-	Delete(ctx context.Context, filter *model.FileEntryRecordFilter) (int64, error)
-	DeleteOne(ctx context.Context, record *model.FileEntryRecord) error
 	EntryDetails(folderID int64, relativePath string) (model.IndexedEntryDetails, error)
 	DirectorySize(folderID int64, relativePath string) (int64, error)
 	UpdateEntryHash(folderID int64, relativePath, contentHash string) error
@@ -59,14 +39,6 @@ type FileEntryDAO interface {
 
 // AppMetadataDAO owns persistence for the app_metadata table.
 type AppMetadataDAO interface {
-	Create(ctx context.Context, record *model.AppMetadataRecord, opts ...db.Option) error
-	Update(ctx context.Context, filter *model.AppMetadataRecordFilter, update map[string]any) (int64, error)
-	UpdateOne(ctx context.Context, record *model.AppMetadataRecord, update map[string]any) error
-	Count(ctx context.Context, filter *model.AppMetadataRecordFilter, opts ...db.Option) (int64, error)
-	Find(ctx context.Context, filter *model.AppMetadataRecordFilter, opts ...db.Option) ([]*model.AppMetadataRecord, error)
-	FindOne(ctx context.Context, filter *model.AppMetadataRecordFilter, opts ...db.Option) (*model.AppMetadataRecord, error)
-	Delete(ctx context.Context, filter *model.AppMetadataRecordFilter) (int64, error)
-	DeleteOne(ctx context.Context, record *model.AppMetadataRecord) error
 	Value(key string) (string, bool, error)
 	Set(key, value string) error
 }

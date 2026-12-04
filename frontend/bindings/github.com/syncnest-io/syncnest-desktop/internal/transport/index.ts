@@ -7,10 +7,5 @@ export {
 };
 
 export type {
-    DirectoryListing,
-    DownloadResult,
-    FileDetails,
-    Folder,
-    MoveEntryResult,
-    UploadResult
+    Folder
 } from "./models.js";

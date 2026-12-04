@@ -36,19 +36,6 @@ export interface FileDetails {
     "permissions": string;
 }
 
-/**
- * Folder is a local folder registered with SyncNest.
- */
-export interface Folder {
-    "name": string;
-    "path": string;
-    "addedAt": string;
-    "remoteFolderId": string;
-    "remoteRevision": number;
-    "remoteModifiedAt": string;
-    "mounted": boolean;
-}
-
 export interface MoveEntryResult {
     "moved": boolean;
     "conflict": boolean;
