@@ -12,17 +12,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as model$0 from "../drive/model/models.js";
-
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 export function AddFolder(): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(2652052411);
 }
 
-export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<model$0.MoveEntryResult | null> {
+export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
     return $Call.ByID(2492004783, rootPath, sourcePaths, destinationDirectoryPath);
 }
 
@@ -34,15 +30,15 @@ export function DeleteFolder(remoteFolderID: string, expectedRevision: number): 
     return $Call.ByID(1309456267, remoteFolderID, expectedRevision);
 }
 
-export function DownloadEntry(rootPath: string, path: string): $CancellablePromise<model$0.DownloadResult | null> {
+export function DownloadEntry(rootPath: string, path: string): $CancellablePromise<$models.DownloadResult | null> {
     return $Call.ByID(85758864, rootPath, path);
 }
 
-export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<model$0.FileDetails | null> {
+export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<$models.FileDetails | null> {
     return $Call.ByID(15628348, rootPath, path);
 }
 
-export function ListDirectory(rootPath: string, path: string): $CancellablePromise<model$0.DirectoryListing | null> {
+export function ListDirectory(rootPath: string, path: string): $CancellablePromise<$models.DirectoryListing | null> {
     return $Call.ByID(1589735815, rootPath, path);
 }
 
@@ -54,11 +50,11 @@ export function MountFolder(remoteFolderID: string): $CancellablePromise<$models
     return $Call.ByID(4162694929, remoteFolderID);
 }
 
-export function MoveEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<model$0.MoveEntryResult | null> {
+export function MoveEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
     return $Call.ByID(3822132679, rootPath, sourcePaths, destinationDirectoryPath);
 }
 
-export function MoveEntry(rootPath: string, sourcePath: string, destinationDirectoryPath: string): $CancellablePromise<model$0.MoveEntryResult | null> {
+export function MoveEntry(rootPath: string, sourcePath: string, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
     return $Call.ByID(773081679, rootPath, sourcePath, destinationDirectoryPath);
 }
 
@@ -82,6 +78,6 @@ export function RenameFolder(remoteFolderID: string, name: string): $Cancellable
     return $Call.ByID(1198749094, remoteFolderID, name);
 }
 
-export function UploadEntry(rootPath: string, path: string): $CancellablePromise<model$0.UploadResult | null> {
+export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {
     return $Call.ByID(3083113315, rootPath, path);
 }

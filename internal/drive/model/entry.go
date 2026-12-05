@@ -8,32 +8,32 @@ import (
 )
 
 type DirectoryEntry struct {
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	IsDirectory bool   `json:"isDirectory"`
-	Local       bool   `json:"local"`
-	Size        int64  `json:"size"`
-	ModifiedAt  string `json:"modifiedAt"`
-	SyncStatus  string `json:"syncStatus"`
+	Name        string
+	Path        string
+	IsDirectory bool
+	Local       bool
+	Size        int64
+	ModifiedAt  string
+	SyncStatus  string
 }
 
 type DirectoryListing struct {
-	Path    string           `json:"path"`
-	Local   bool             `json:"local"`
-	Entries []DirectoryEntry `json:"entries"`
+	Path    string
+	Local   bool
+	Entries []DirectoryEntry
 }
 
 type FileDetails struct {
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	EntryType   string `json:"entryType"`
-	Size        int64  `json:"size"`
-	ContentHash string `json:"contentHash"`
-	SyncStatus  string `json:"syncStatus"`
-	CreatedAt   string `json:"createdAt"`
-	ModifiedAt  string `json:"modifiedAt"`
-	IndexedAt   string `json:"indexedAt"`
-	Permissions string `json:"permissions"`
+	Name        string
+	Path        string
+	EntryType   string
+	Size        int64
+	ContentHash string
+	SyncStatus  string
+	CreatedAt   string
+	ModifiedAt  string
+	IndexedAt   string
+	Permissions string
 }
 
 type RemoteDirectoryEntry struct {

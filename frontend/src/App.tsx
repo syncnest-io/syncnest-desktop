@@ -55,20 +55,14 @@ import { Browser, Events } from '@wailsio/runtime'
 import {
   AuthService,
   type AuthSession,
-  type ServerStatus,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/auth'
-import type {
-  DirectoryEntry,
-  FileDetails,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/drive/model'
-import {
+  type DirectoryEntry,
+  type FileDetails,
   FolderService,
   type Folder as SyncedFolder,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
-import {
+  type ServerStatus,
   UpdateService,
   type UpdateStatus,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/update'
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
 
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'

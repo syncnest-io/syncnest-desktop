@@ -1,24 +1,24 @@
 package model
 
 type MoveEntryResult struct {
-	Moved         bool     `json:"moved"`
-	Conflict      bool     `json:"conflict"`
-	ExistingName  string   `json:"existingName"`
-	ExistingNames []string `json:"existingNames"`
+	Moved         bool
+	Conflict      bool
+	ExistingName  string
+	ExistingNames []string
 }
 
 type UploadResult struct {
-	Files    int                 `json:"files"`
-	Folders  int                 `json:"folders"`
-	Existing int                 `json:"existing"`
-	Bytes    int64               `json:"bytes"`
-	Synced   []SyncedUploadEntry `json:"-"`
+	Files    int
+	Folders  int
+	Existing int
+	Bytes    int64
+	Synced   []SyncedUploadEntry
 }
 
 type DownloadResult struct {
-	Files   int   `json:"files"`
-	Folders int   `json:"folders"`
-	Bytes   int64 `json:"bytes"`
+	Files   int
+	Folders int
+	Bytes   int64
 }
 
 type SyncedUploadEntry struct {

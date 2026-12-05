@@ -42,10 +42,10 @@ func main() {
 		return do.Invoke[*auth.AuthService](i)
 	})
 	driveservice.Init(injector)
-	transport.Init(injector)
 	update.Init(injector)
+	transport.Init(injector)
 
-	authService, err := do.Invoke[*auth.AuthService](injector)
+	authService, err := do.Invoke[*transport.AuthService](injector)
 	if err != nil {
 		log.Fatalf("configure auth service: %v", err)
 	}
@@ -53,7 +53,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("configure local database: %v", err)
 	}
-	updateService, err := do.Invoke[*update.UpdateService](injector)
+	updateService, err := do.Invoke[*transport.UpdateService](injector)
 	if err != nil {
 		log.Fatalf("configure updater: %v", err)
 	}

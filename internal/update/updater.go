@@ -17,11 +17,11 @@ import (
 var Version = "0.1.0"
 
 type UpdateStatus struct {
-	CurrentVersion  string `json:"currentVersion"`
-	LatestVersion   string `json:"latestVersion"`
-	State           string `json:"state"`
-	Automatic       bool   `json:"automatic"`
-	UpdateAvailable bool   `json:"updateAvailable"`
+	CurrentVersion  string
+	LatestVersion   string
+	State           string
+	Automatic       bool
+	UpdateAvailable bool
 }
 
 type UpdateService struct {
