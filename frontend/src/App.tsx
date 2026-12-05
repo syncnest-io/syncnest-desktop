@@ -217,6 +217,12 @@ function entryLocationLabel(entry: DirectoryEntry) {
     : '本地和服务端'
 }
 
+function canUploadEntries(entries: DirectoryEntry[]) {
+  return entries.length > 0 && entries.every((entry) => (
+    entry.local && entry.syncStatus !== 'download'
+  ))
+}
+
 function fileExtension(name: string) {
   const dot = name.lastIndexOf('.')
   return dot > 0 ? name.slice(dot + 1).toLocaleLowerCase() : ''
@@ -453,7 +459,7 @@ function App() {
   const [detailsLoading, setDetailsLoading] = useState(false)
   const [detailsError, setDetailsError] = useState('')
   const [downloadingEntryPaths, setDownloadingEntryPaths] = useState<string[]>([])
-  const [entryPendingDeletion, setEntryPendingDeletion] = useState<DirectoryEntry | null>(null)
+  const [entriesPendingDeletion, setEntriesPendingDeletion] = useState<DirectoryEntry[]>([])
   const [deletingEntry, setDeletingEntry] = useState(false)
   const [deleteEntryError, setDeleteEntryError] = useState('')
   const [entryPendingRename, setEntryPendingRename] = useState<DirectoryEntry | null>(null)
@@ -774,16 +780,16 @@ function App() {
   }, [entryContextMenu, folderContextMenu, browserContextMenu])
 
   useEffect(() => {
-    if (!detailsTarget && !entryPendingDeletion && !entryPendingRename) return
+    if (!detailsTarget && entriesPendingDeletion.length === 0 && !entryPendingRename) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       if (detailsTarget) setDetailsTarget(null)
-      if (entryPendingDeletion && !deletingEntry) setEntryPendingDeletion(null)
+      if (entriesPendingDeletion.length > 0 && !deletingEntry) setEntriesPendingDeletion([])
       if (entryPendingRename && !renamingEntry) setEntryPendingRename(null)
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [detailsTarget, entryPendingDeletion, entryPendingRename, deletingEntry, renamingEntry])
+  }, [detailsTarget, entriesPendingDeletion, entryPendingRename, deletingEntry, renamingEntry])
 
   useEffect(() => {
     if (!moveConflict) return
@@ -1142,7 +1148,7 @@ function App() {
   }
 
   const uploadEntries = async (entriesToUpload: DirectoryEntry[]) => {
-    if (entriesToUpload.length === 0 || entriesToUpload.some((entry) => !entry.local) || uploadQueueActive) return
+    if (!canUploadEntries(entriesToUpload) || uploadQueueActive) return
     setEntryContextMenu(null)
     const rootPath = selectedRoot
     const batchID = Date.now()
@@ -1196,8 +1202,13 @@ function App() {
     selectionAnchorPath.current = ''
     setBrowserContextMenu({
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 49)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 80)),
     })
+  }
+
+  const refreshCurrentDirectory = () => {
+    setBrowserContextMenu(null)
+    setReloadKey((key) => key + 1)
   }
 
   const showFileDetails = async (entry: DirectoryEntry) => {
@@ -1277,10 +1288,10 @@ function App() {
     }
   }
 
-  const requestEntryDeletion = (entry: DirectoryEntry) => {
+  const requestEntryDeletion = (entriesToDelete: DirectoryEntry[]) => {
     setEntryContextMenu(null)
     setDeleteEntryError('')
-    setEntryPendingDeletion(entry)
+    setEntriesPendingDeletion(entriesToDelete)
   }
 
   const requestEntryRename = (entry: DirectoryEntry) => {
@@ -1333,20 +1344,37 @@ function App() {
   }
 
   const deleteEntry = async () => {
-    if (!entryPendingDeletion) return
+    if (entriesPendingDeletion.length === 0) return
     setDeletingEntry(true)
     setDeleteEntryError('')
-    try {
-      await FolderService.DeleteEntry(selectedRoot, entryPendingDeletion.path)
-      setEntries((current) => current.filter((entry) => entry.path !== entryPendingDeletion.path))
-      setSelectedEntryPaths((current) => current.filter((path) => path !== entryPendingDeletion.path))
-      setEntryPendingDeletion(null)
-      setReloadKey((key) => key + 1)
-    } catch (reason) {
-      setDeleteEntryError(reason instanceof Error ? reason.message : '删除文件失败')
-    } finally {
-      setDeletingEntry(false)
+    const deletedPaths = new Set<string>()
+    const failures: Array<{ entry: DirectoryEntry; message: string }> = []
+    for (const entry of entriesPendingDeletion) {
+      try {
+        await FolderService.DeleteEntry(selectedRoot, entry.path)
+        deletedPaths.add(entry.path)
+      } catch (reason) {
+        failures.push({
+          entry,
+          message: reason instanceof Error ? reason.message : '删除文件失败',
+        })
+      }
     }
+    if (deletedPaths.size > 0) {
+      setEntries((current) => current.filter((entry) => !deletedPaths.has(entry.path)))
+      setSelectedEntryPaths((current) => current.filter((path) => !deletedPaths.has(path)))
+      if (deletedPaths.has(selectionAnchorPath.current)) selectionAnchorPath.current = ''
+      setReloadKey((key) => key + 1)
+    }
+    if (failures.length === 0) {
+      setEntriesPendingDeletion([])
+    } else {
+      setEntriesPendingDeletion(failures.map(({ entry }) => entry))
+      setDeleteEntryError(failures.length === 1
+        ? `“${failures[0].entry.name}”：${failures[0].message}`
+        : `${failures.length} 个项目删除失败：“${failures[0].entry.name}”：${failures[0].message}`)
+    }
+    setDeletingEntry(false)
   }
 
   const setClipboardEntries = async (selected: DirectoryEntry[], mode: 'copy' | 'move') => {
@@ -1697,6 +1725,7 @@ function App() {
       : [entryContextMenu.entry]
     : []
   const contextDownloadEntries = contextMenuEntries.filter((entry) => entry.syncStatus === 'download')
+  const contextCanUpload = canUploadEntries(contextMenuEntries)
   const hasFilteredEntries = visibleEntries.length !== entries.length
   const canGoUp = breadcrumbs.length > 1
 
@@ -2305,7 +2334,7 @@ function App() {
                 <p title={currentPath}>{compactPath(currentPath)}</p>
               </div>
               <div className="directory-actions">
-                {selectedEntries.length > 0 && selectedEntries.every((entry) => entry.local) && (
+                {canUploadEntries(selectedEntries) && (
                   <button
                     className="upload-selection-button"
                     type="button"
@@ -2574,6 +2603,15 @@ function App() {
           <button
             type="button"
             role="menuitem"
+            onClick={refreshCurrentDirectory}
+            disabled={browserLoading}
+          >
+            <RefreshCw className={browserLoading ? 'spin' : undefined} size={15} />
+            {browserLoading ? '正在刷新' : '刷新'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
             onClick={() => void pasteFromSystemClipboard(
               currentPath,
               breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name ?? '当前目录',
@@ -2721,24 +2759,24 @@ function App() {
         >
           {entryContextMenu.entry.local && (
             <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void uploadEntries(
-                  selectedEntryPaths.includes(entryContextMenu.entry.path)
-                    ? entries.filter((entry) => selectedEntryPaths.includes(entry.path))
-                    : [entryContextMenu.entry],
-                )}
-                disabled={uploadQueueActive}
-              >
-                {uploadQueueActive
-                  ? <RefreshCw className="spin" size={15} />
-                  : <CloudUpload size={15} />}
-                上传{selectedEntryPaths.includes(entryContextMenu.entry.path) && selectedEntryPaths.length > 1
-                  ? ` ${selectedEntryPaths.length} 个项目`
-                  : ''}
-              </button>
-              <div className="context-separator" />
+              {contextCanUpload && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void uploadEntries(contextMenuEntries)}
+                    disabled={uploadQueueActive}
+                  >
+                    {uploadQueueActive
+                      ? <RefreshCw className="spin" size={15} />
+                      : <CloudUpload size={15} />}
+                    上传{contextMenuEntries.length > 1
+                      ? ` ${contextMenuEntries.length} 个项目`
+                      : ''}
+                  </button>
+                  <div className="context-separator" />
+                </>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -2801,17 +2839,17 @@ function App() {
             <Info size={15} />
             查看详情
           </button>
-          {entryContextMenu.entry.local && (
+          {contextMenuEntries.length > 0 && contextMenuEntries.every((entry) => entry.local) && (
             <>
               <div className="context-separator" />
               <button
                 className="danger"
                 type="button"
                 role="menuitem"
-                onClick={() => requestEntryDeletion(entryContextMenu.entry)}
+                onClick={() => requestEntryDeletion(contextMenuEntries)}
               >
                 <Trash2 size={15} />
-                删除
+                删除{contextMenuEntries.length > 1 ? ` ${contextMenuEntries.length} 个项目` : ''}
               </button>
             </>
           )}
@@ -2869,11 +2907,11 @@ function App() {
         </div>
       )}
 
-      {entryPendingDeletion && (
+      {entriesPendingDeletion.length > 0 && (
         <div
           className="dialog-backdrop"
           onMouseDown={() => {
-            if (!deletingEntry) setEntryPendingDeletion(null)
+            if (!deletingEntry) setEntriesPendingDeletion([])
           }}
         >
           <section
@@ -2887,7 +2925,7 @@ function App() {
             <button
               className="dialog-close"
               type="button"
-              onClick={() => setEntryPendingDeletion(null)}
+              onClick={() => setEntriesPendingDeletion([])}
               disabled={deletingEntry}
               title="关闭"
               aria-label="关闭"
@@ -2896,20 +2934,30 @@ function App() {
             </button>
             <div className="dialog-icon"><Trash2 size={20} /></div>
             <div className="dialog-copy">
-              <h2 id="delete-entry-title">删除“{entryPendingDeletion.name}”？</h2>
+              <h2 id="delete-entry-title">
+                {entriesPendingDeletion.length === 1
+                  ? `删除“${entriesPendingDeletion[0].name}”？`
+                  : `删除 ${entriesPendingDeletion.length} 个项目？`}
+              </h2>
               <p id="delete-entry-description">
-                {entryPendingDeletion.isDirectory
-                  ? '该文件夹及其中的所有内容将从磁盘永久删除，此操作无法撤销。'
-                  : '该文件将从磁盘永久删除，此操作无法撤销。'}
+                {entriesPendingDeletion.length > 1
+                  ? '所选文件和文件夹将从磁盘永久删除，此操作无法撤销。'
+                  : entriesPendingDeletion[0].isDirectory
+                    ? '该文件夹及其中的所有内容将从磁盘永久删除，此操作无法撤销。'
+                    : '该文件将从磁盘永久删除，此操作无法撤销。'}
               </p>
-              <span title={entryPendingDeletion.path}>{compactPath(entryPendingDeletion.path)}</span>
+              <span title={entriesPendingDeletion.map((entry) => entry.path).join('\n')}>
+                {entriesPendingDeletion.length === 1
+                  ? compactPath(entriesPendingDeletion[0].path)
+                  : entriesPendingDeletion.map((entry) => entry.name).join('、')}
+              </span>
             </div>
             {deleteEntryError && <p className="dialog-error" role="alert">{deleteEntryError}</p>}
             <div className="dialog-actions">
               <button
                 className="dialog-button"
                 type="button"
-                onClick={() => setEntryPendingDeletion(null)}
+                onClick={() => setEntriesPendingDeletion([])}
                 disabled={deletingEntry}
               >
                 取消
