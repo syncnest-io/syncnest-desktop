@@ -64,23 +64,34 @@ static int syncnestStartFileDrag(void *windowPointer, const char *value) {
 			index++;
 		}
 
-		NSEvent *event = [NSApp currentEvent];
-		if (event == nil || ([event type] != NSEventTypeLeftMouseDragged && [event type] != NSEventTypeLeftMouseDown)) {
-			event = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
-				location:location
-				modifierFlags:0
-				timestamp:[NSProcessInfo processInfo].systemUptime
-				windowNumber:[window windowNumber]
-				context:nil
-				eventNumber:0
-				clickCount:1
-				pressure:1.0];
+		if (([NSEvent pressedMouseButtons] & 1) == 0) {
+			return -1;
 		}
+
+		// AppKit requires the event that starts a dragging session to be a
+		// left-mouse-down event. The Wails call reaches this code through the
+		// webview bridge, so NSApp.currentEvent is usually the bridge event
+		// rather than the original mouse event. Recreate the initiating event
+		// at the current pointer position while the physical button is held.
+		NSEvent *event = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+			location:location
+			modifierFlags:[NSEvent modifierFlags]
+			timestamp:[NSProcessInfo processInfo].systemUptime
+			windowNumber:[window windowNumber]
+			context:nil
+			eventNumber:0
+			clickCount:1
+			pressure:1.0];
 		if (event == nil) {
 			return 0;
 		}
 
-		[view beginDraggingSessionWithItems:items event:event source:syncnestDraggingSource()];
+		NSDraggingSession *session = [view beginDraggingSessionWithItems:items
+			event:event
+			source:syncnestDraggingSource()];
+		if (session == nil) {
+			return 0;
+		}
 		return 1;
 	}
 }
@@ -99,14 +110,6 @@ func (s *FolderService) startFileDrag(paths []string) error {
 	if s.app == nil {
 		return errors.New("无法访问应用窗口")
 	}
-	window := s.app.Window.Current()
-	if window == nil {
-		return errors.New("无法访问应用窗口")
-	}
-	nativeWindow := window.NativeWindow()
-	if nativeWindow == nil {
-		return errors.New("无法访问应用窗口")
-	}
 	value, err := json.Marshal(paths)
 	if err != nil {
 		return err
@@ -115,9 +118,30 @@ func (s *FolderService) startFileDrag(paths []string) error {
 	defer C.free(unsafe.Pointer(encoded))
 
 	return application.InvokeSyncWithError(func() error {
-		if C.syncnestStartFileDrag(nativeWindow, encoded) == 0 {
+		window := s.app.Window.Current()
+		if window == nil {
+			for _, candidate := range s.app.Window.GetAll() {
+				if candidate.NativeWindow() != nil {
+					window = candidate
+					break
+				}
+			}
+		}
+		if window == nil {
+			return errors.New("无法访问应用窗口")
+		}
+		nativeWindow := window.NativeWindow()
+		if nativeWindow == nil {
+			return errors.New("无法访问应用窗口")
+		}
+
+		switch C.syncnestStartFileDrag(nativeWindow, encoded) {
+		case 1:
+			return nil
+		case -1:
+			return errors.New("请按住鼠标左键拖动文件")
+		default:
 			return errors.New("无法启动系统文件拖拽")
 		}
-		return nil
 	})
 }
