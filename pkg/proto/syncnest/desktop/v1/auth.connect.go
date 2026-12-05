@@ -31,6 +31,9 @@ const (
 	// DesktopAuthServiceGetCurrentUserProcedure is the procedure name of the DesktopAuthService's
 	// GetCurrentUser RPC.
 	DesktopAuthServiceGetCurrentUserProcedure = "/syncnest.desktop.v1.DesktopAuthService/GetCurrentUser"
+	// DesktopAuthServiceChangePasswordProcedure is the procedure name of the DesktopAuthService's
+	// ChangePassword RPC.
+	DesktopAuthServiceChangePasswordProcedure = "/syncnest.desktop.v1.DesktopAuthService/ChangePassword"
 	// DesktopAuthServiceLogoutProcedure is the procedure name of the DesktopAuthService's Logout RPC.
 	DesktopAuthServiceLogoutProcedure = "/syncnest.desktop.v1.DesktopAuthService/Logout"
 )
@@ -57,6 +60,13 @@ var (
 			Procedure:  DesktopAuthServiceGetCurrentUserProcedure,
 		}
 	})
+	desktopAuthServiceChangePasswordSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("ChangePassword"),
+			Procedure:  DesktopAuthServiceChangePasswordProcedure,
+		}
+	})
 	desktopAuthServiceLogoutSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -71,6 +81,7 @@ type DesktopAuthServiceClient interface {
 	Login(context.Context, *DesktopAuthServiceLoginRequest) (*DesktopAuthServiceLoginResponse, error)
 	RefreshToken(context.Context, *DesktopAuthServiceRefreshTokenRequest) (*DesktopAuthServiceRefreshTokenResponse, error)
 	GetCurrentUser(context.Context, *DesktopAuthServiceGetCurrentUserRequest) (*DesktopAuthServiceGetCurrentUserResponse, error)
+	ChangePassword(context.Context, *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error)
 	Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error)
 }
 
@@ -86,6 +97,7 @@ type DesktopAuthServiceHandler interface {
 	Login(context.Context, *DesktopAuthServiceLoginRequest) (*DesktopAuthServiceLoginResponse, error)
 	RefreshToken(context.Context, *DesktopAuthServiceRefreshTokenRequest) (*DesktopAuthServiceRefreshTokenResponse, error)
 	GetCurrentUser(context.Context, *DesktopAuthServiceGetCurrentUserRequest) (*DesktopAuthServiceGetCurrentUserResponse, error)
+	ChangePassword(context.Context, *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error)
 	Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error)
 }
 
@@ -97,6 +109,7 @@ func RegisterDesktopAuthServiceHandler(server *connect.Server, svc DesktopAuthSe
 		connect.Method{Spec: desktopAuthServiceLoginSpec(), Handler: adapter.login},
 		connect.Method{Spec: desktopAuthServiceRefreshTokenSpec(), Handler: adapter.refreshToken},
 		connect.Method{Spec: desktopAuthServiceGetCurrentUserSpec(), Handler: adapter.getCurrentUser},
+		connect.Method{Spec: desktopAuthServiceChangePasswordSpec(), Handler: adapter.changePassword},
 		connect.Method{Spec: desktopAuthServiceLogoutSpec(), Handler: adapter.logout},
 	)
 }
@@ -114,6 +127,10 @@ func (UnimplementedDesktopAuthServiceHandler) RefreshToken(context.Context, *Des
 
 func (UnimplementedDesktopAuthServiceHandler) GetCurrentUser(context.Context, *DesktopAuthServiceGetCurrentUserRequest) (*DesktopAuthServiceGetCurrentUserResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.GetCurrentUser is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) ChangePassword(context.Context, *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.ChangePassword is not implemented")
 }
 
 func (UnimplementedDesktopAuthServiceHandler) Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error) {
@@ -143,6 +160,14 @@ func (c *desktopAuthServiceClient) RefreshToken(ctx context.Context, req *Deskto
 func (c *desktopAuthServiceClient) GetCurrentUser(ctx context.Context, req *DesktopAuthServiceGetCurrentUserRequest) (*DesktopAuthServiceGetCurrentUserResponse, error) {
 	var res DesktopAuthServiceGetCurrentUserResponse
 	if err := c.client.CallUnary(ctx, desktopAuthServiceGetCurrentUserSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) ChangePassword(ctx context.Context, req *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error) {
+	var res DesktopAuthServiceChangePasswordResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceChangePasswordSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -188,6 +213,18 @@ func (h desktopAuthServiceHandler) getCurrentUser(ctx context.Context, _ connect
 		return err
 	}
 	res, err := h.svc.GetCurrentUser(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) changePassword(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req DesktopAuthServiceChangePasswordRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ChangePassword(ctx, &req)
 	if err != nil {
 		return err
 	}

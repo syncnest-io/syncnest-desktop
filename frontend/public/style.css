@@ -71,8 +71,11 @@ button { border: 0; }
 }
 
 .window-drag-region { position: absolute; inset: 0 0 auto 0; height: 52px; --wails-draggable: drag; }
-.brand-row { display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 9px; margin-bottom: 18px; color: #20242a; font-size: 15px; font-weight: 700; }
+.brand-row { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 9px; margin-bottom: 15px; color: #20242a; }
 .brand-mark { display: grid; flex: 0 0 28px; place-items: center; width: 28px; height: 28px; color: white; background: #1675e5; border-radius: 7px; box-shadow: 0 2px 8px rgba(20, 105, 205, 0.22); }
+.brand-copy { display: grid; min-width: 0; grid-template-rows: 17px 12px; row-gap: 2px; align-content: center; }
+.brand-name { display: block; overflow: hidden; color: #20242a; font-size: 15px; line-height: 17px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.brand-version { display: block; overflow: hidden; color: #7f8790; font-size: 9px; line-height: 12px; font-weight: 500; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 
 .source-heading { display: flex; align-items: center; justify-content: space-between; height: 30px; padding: 0 6px 0 10px; color: #757b84; font-size: 11px; font-weight: 650; }
 .source-list { flex: 1; min-height: 0; overflow: auto; }
@@ -170,6 +173,9 @@ button { border: 0; }
 .update-links button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 31px; padding: 0 11px; color: #5f676e; background: #fff; border: 1px solid #d7dcdf; border-radius: 6px; cursor: pointer; font-size: 10px; font-weight: 600; }
 .update-links button:hover { color: #23766f; background: #f7faf9; border-color: #b8c9c6; }
 .account-state { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; color: #287c50; font-size: 10px; font-weight: 650; }
+.account-action { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 10px; }
+.settings-success { display: flex; align-items: center; gap: 6px; margin: 9px 2px 0; color: #287c50; font-size: 10px; font-weight: 650; }
+.settings-success > svg { flex: 0 0 auto; }
 .account-logout { flex: 0 0 auto; color: #9b3a34; border-color: #e4c0bc; }
 .account-logout:hover:not(:disabled) { color: #8d312c; background: #fff3f1; border-color: #d9a8a2; }
 .browser-toolbar { display: flex; flex: 0 0 58px; align-items: center; gap: 9px; min-width: 0; padding: 10px 18px 0; background: #f8f9fa; border-bottom: 1px solid #dadee3; --wails-draggable: drag; }
@@ -265,7 +271,7 @@ button { border: 0; }
 .file-row > span:not(.entry-name) { overflow: hidden; padding-left: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .sync-status { display: flex; min-height: 20px; align-items: center; color: transparent; }
 .sync-status.upload { color: #2479bd; }
-.sync-status.download { color: #2d8258; }
+.sync-status.download { color: #2479bd; }
 .sync-status.synced { color: #34815a; }
 .sync-status.conflict { color: #b3483f; }
 .sync-status > svg { flex: 0 0 auto; }
@@ -283,7 +289,7 @@ button { border: 0; }
 .tile-icon { position: relative; display: grid; flex: 0 0 48px; place-items: center; color: #758494; }
 .tile-icon.directory { color: #58a4e9; }
 .tile-sync-status { position: absolute; right: -2px; bottom: -1px; display: grid; place-items: center; width: 20px; height: 20px; color: white; background: #2479bd; border: 2px solid white; border-radius: 50%; box-shadow: 0 1px 3px rgba(32, 43, 54, 0.22); }
-.tile-sync-status.download { background: #2d8258; }
+.tile-sync-status.download { background: #2479bd; }
 .tile-sync-status.synced { background: #34815a; }
 .tile-sync-status.conflict { background: #b3483f; }
 .tile-sync-status > svg { flex: 0 0 auto; }
@@ -321,6 +327,7 @@ button { border: 0; }
 .dialog-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(24, 28, 34, 0.34); backdrop-filter: blur(2px); --wails-draggable: no-drag; }
 .confirm-dialog { position: relative; width: min(390px, calc(100vw - 48px)); padding: 22px; color: #30353b; background: #fff; border: 1px solid rgba(32, 38, 45, 0.14); border-radius: 8px; box-shadow: 0 18px 48px rgba(20, 25, 31, 0.24); }
 .rename-dialog { position: relative; width: min(410px, calc(100vw - 48px)); padding: 22px; color: #30353b; background: #fff; border: 1px solid rgba(32, 38, 45, 0.14); border-radius: 8px; box-shadow: 0 18px 48px rgba(20, 25, 31, 0.24); }
+.password-dialog { position: relative; width: min(430px, calc(100vw - 48px)); padding: 22px; color: #30353b; background: #fff; border: 1px solid rgba(32, 38, 45, 0.14); border-radius: 8px; box-shadow: 0 18px 48px rgba(20, 25, 31, 0.24); }
 .details-dialog { position: relative; width: min(500px, calc(100vw - 48px)); max-height: calc(100vh - 48px); padding: 22px; overflow: auto; color: #30353b; background: #fff; border: 1px solid rgba(32, 38, 45, 0.14); border-radius: 8px; box-shadow: 0 18px 48px rgba(20, 25, 31, 0.24); }
 .dialog-close { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; color: #777d85; background: transparent; border-radius: 5px; cursor: pointer; }
 .dialog-close:hover:not(:disabled) { color: #34393f; background: #f0f2f4; }
@@ -341,6 +348,9 @@ button { border: 0; }
 .dialog-button.primary:hover:not(:disabled) { background: #0869d7; }
 .dialog-button:disabled { opacity: 0.6; cursor: default; }
 .rename-icon { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 14px; color: #1769b7; background: #edf5fd; border-radius: 7px; }
+.password-icon { display: grid; place-items: center; width: 38px; height: 38px; margin-bottom: 14px; color: #23766f; background: #edf7f5; border-radius: 7px; }
+.password-fields { display: grid; gap: 11px; margin-top: 17px; }
+.password-fields .rename-field { margin-top: 0; }
 .rename-field { display: block; margin-top: 17px; }
 .rename-field > span { display: block; margin-bottom: 6px; color: #626973; font-size: 10px; font-weight: 650; }
 .rename-field input { width: 100%; height: 34px; padding: 0 10px; color: #30353b; background: #fff; border: 1px solid #cfd4da; border-radius: 6px; outline: 0; font-size: 12px; user-select: text; -webkit-user-select: text; }

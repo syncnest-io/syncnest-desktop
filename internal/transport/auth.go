@@ -38,6 +38,14 @@ func (s *AuthService) RestoreSession(serverURL string) (*AuthSession, error) {
 	return authSessionFromModel(session), nil
 }
 
+func (s *AuthService) ChangePassword(currentPassword, newPassword string) (*AuthSession, error) {
+	session, err := s.service.ChangePassword(currentPassword, newPassword)
+	if err != nil {
+		return nil, err
+	}
+	return authSessionFromModel(session), nil
+}
+
 func (s *AuthService) Logout() error {
 	return s.service.Logout()
 }

@@ -210,6 +210,13 @@ function syncStatusLabel(status: string) {
   return labels[status] ?? status
 }
 
+function entryLocationLabel(entry: DirectoryEntry) {
+  if (!entry.local) return '仅服务端'
+  return entry.syncStatus === 'pending' || entry.syncStatus === 'upload'
+    ? '仅本地'
+    : '本地和服务端'
+}
+
 function fileExtension(name: string) {
   const dot = name.lastIndexOf('.')
   return dot > 0 ? name.slice(dot + 1).toLocaleLowerCase() : ''
@@ -381,6 +388,13 @@ function App() {
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
   const [authError, setAuthError] = useState('')
   const [signingOut, setSigningOut] = useState(false)
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmedPassword, setConfirmedPassword] = useState('')
+  const [changingPassword, setChangingPassword] = useState(false)
+  const [changePasswordError, setChangePasswordError] = useState('')
+  const [changePasswordNotice, setChangePasswordNotice] = useState('')
   const [serverConnection, setServerConnection] = useState<ServerConnectionState>('checking')
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
   const [serverWakeRequest, setServerWakeRequest] = useState(0)
@@ -438,6 +452,7 @@ function App() {
   const [fileDetails, setFileDetails] = useState<FileDetails | null>(null)
   const [detailsLoading, setDetailsLoading] = useState(false)
   const [detailsError, setDetailsError] = useState('')
+  const [downloadingEntryPaths, setDownloadingEntryPaths] = useState<string[]>([])
   const [entryPendingDeletion, setEntryPendingDeletion] = useState<DirectoryEntry | null>(null)
   const [deletingEntry, setDeletingEntry] = useState(false)
   const [deleteEntryError, setDeleteEntryError] = useState('')
@@ -780,6 +795,15 @@ function App() {
   }, [moveConflict])
 
   useEffect(() => {
+    if (!changePasswordOpen) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !changingPassword) setChangePasswordOpen(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [changePasswordOpen, changingPassword])
+
+  useEffect(() => {
     if (!selectedRoot || !currentPath) {
       loadedDirectory.current = ''
       setCurrentDirectoryLocal(false)
@@ -908,6 +932,47 @@ function App() {
       setAuthError(reason instanceof Error ? reason.message : '退出登录失败')
     } finally {
       setSigningOut(false)
+    }
+  }
+
+  const openChangePassword = () => {
+    setCurrentPassword('')
+    setNewPassword('')
+    setConfirmedPassword('')
+    setChangePasswordError('')
+    setChangePasswordNotice('')
+    setChangePasswordOpen(true)
+  }
+
+  const changePassword = async () => {
+    if (!currentPassword || !newPassword || !confirmedPassword) {
+      setChangePasswordError('请填写全部密码字段')
+      return
+    }
+    if (newPassword === currentPassword) {
+      setChangePasswordError('新密码不能与当前密码相同')
+      return
+    }
+    if (newPassword !== confirmedPassword) {
+      setChangePasswordError('两次输入的新密码不一致')
+      return
+    }
+
+    setChangingPassword(true)
+    setChangePasswordError('')
+    try {
+      const session = await AuthService.ChangePassword(currentPassword, newPassword)
+      if (!session) throw new Error('服务器未返回新的登录会话')
+      setAuthSession(session)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmedPassword('')
+      setChangePasswordOpen(false)
+      setChangePasswordNotice('密码已更新，其他登录会话已失效')
+    } catch (reason) {
+      setChangePasswordError(reason instanceof Error ? reason.message : '修改密码失败')
+    } finally {
+      setChangingPassword(false)
     }
   }
 
@@ -1062,14 +1127,17 @@ function App() {
       setSelectedEntryPaths([entry.path])
       selectionAnchorPath.current = entry.path
     }
-    if (!entry.local) {
-      setEntryContextMenu(null)
-      return
-    }
+    const contextEntries = selectedEntryPaths.includes(entry.path)
+      ? entries.filter((item) => selectedEntryPaths.includes(item.path))
+      : [entry]
+    const hasDownloadAction = contextEntries.some((item) => item.syncStatus === 'download')
     setEntryContextMenu({
       entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - 330)),
+      y: Math.max(8, Math.min(
+        event.clientY,
+        window.innerHeight - (entry.local ? 330 : 49) - (hasDownloadAction ? 31 : 0),
+      )),
     })
   }
 
@@ -1138,6 +1206,22 @@ function App() {
     setDetailsTarget(entry)
     setFileDetails(null)
     setDetailsError('')
+    if (!entry.local) {
+      setFileDetails({
+        name: entry.name,
+        path: entry.path,
+        entryType: entry.isDirectory ? 'directory' : 'file',
+        size: entry.size,
+        contentHash: '',
+        syncStatus: entry.syncStatus,
+        createdAt: '',
+        modifiedAt: entry.modifiedAt,
+        indexedAt: '',
+        permissions: '',
+      })
+      setDetailsLoading(false)
+      return
+    }
     setDetailsLoading(true)
     try {
       const details = await FolderService.GetFileDetails(selectedRoot, entry.path)
@@ -1149,6 +1233,38 @@ function App() {
     } finally {
       if (detailsRequest.current === request) setDetailsLoading(false)
     }
+  }
+
+  const downloadEntries = async (entriesToDownload: DirectoryEntry[]) => {
+    const downloadableEntries = entriesToDownload.filter((entry) => entry.syncStatus === 'download')
+    if (downloadableEntries.length === 0 || downloadingEntryPaths.length > 0) return
+    setDownloadingEntryPaths(downloadableEntries.map((entry) => entry.path))
+    setBrowserError('')
+    const downloadedPaths = new Set<string>()
+    const failures: string[] = []
+    for (const entry of downloadableEntries) {
+      try {
+        const result = await FolderService.DownloadEntry(selectedRoot, entry.path)
+        if (!result) throw new Error('SyncNest Server 未返回下载结果')
+        downloadedPaths.add(entry.path)
+      } catch (reason) {
+        const message = reason instanceof Error ? reason.message : '下载失败'
+        failures.push(`“${entry.name}”：${message}`)
+      }
+    }
+    if (downloadedPaths.size > 0) {
+      setEntries((current) => current.map((item) => (
+        downloadedPaths.has(item.path) ? { ...item, local: true, syncStatus: 'synced' } : item
+      )))
+      setReloadKey((key) => key + 1)
+    }
+    if (failures.length > 0) {
+      setBrowserError(failures.length === 1
+        ? failures[0]
+        : `${failures.length} 个项目下载失败：${failures[0]}`)
+    }
+    setEntryContextMenu(null)
+    setDownloadingEntryPaths([])
   }
 
   const openEntryInFileManager = async (entry: DirectoryEntry) => {
@@ -1575,6 +1691,12 @@ function App() {
   }, [entries, query, showHiddenFiles, sortDirection, sortField])
   const selectedEntries = visibleEntries.filter((entry) => selectedEntryPaths.includes(entry.path))
   const selectedEntry = selectedEntries.length === 1 ? selectedEntries[0] : undefined
+  const contextMenuEntries = entryContextMenu
+    ? selectedEntryPaths.includes(entryContextMenu.entry.path)
+      ? entries.filter((entry) => selectedEntryPaths.includes(entry.path))
+      : [entryContextMenu.entry]
+    : []
+  const contextDownloadEntries = contextMenuEntries.filter((entry) => entry.syncStatus === 'download')
   const hasFilteredEntries = visibleEntries.length !== entries.length
   const canGoUp = breadcrumbs.length > 1
 
@@ -1748,7 +1870,12 @@ function App() {
         <div className="window-drag-region" aria-hidden="true" />
         <div className="brand-row">
           <div className="brand-mark"><Cloud size={17} strokeWidth={2.4} /></div>
-          <span>SyncNest</span>
+          <div className="brand-copy">
+            <strong className="brand-name">SyncNest</strong>
+            <span className="brand-version">
+              {updateStatus ? `客户端 v${updateStatus.currentVersion}` : '正在读取版本'}
+            </span>
+          </div>
         </div>
 
         <div className="source-heading">
@@ -1872,6 +1999,26 @@ function App() {
                     </div>
                     <div className="settings-row">
                       <div className="settings-label">
+                        <LockKeyhole size={17} />
+                        <div>
+                          <strong>登录密码</strong>
+                          <span>{authSession.managedByEnvironment ? '当前会话由开发环境配置提供' : '修改后其他登录会话将自动失效'}</span>
+                        </div>
+                      </div>
+                      <div className="account-action">
+                        <button
+                          className="secondary-button"
+                          type="button"
+                          onClick={openChangePassword}
+                          disabled={authSession.managedByEnvironment}
+                        >
+                          <LockKeyhole size={14} />
+                          修改密码
+                        </button>
+                      </div>
+                    </div>
+                    <div className="settings-row">
+                      <div className="settings-label">
                         <LogOut size={17} />
                         <div>
                           <strong>{authSession.managedByEnvironment ? '环境变量托管' : '退出登录'}</strong>
@@ -1889,6 +2036,9 @@ function App() {
                       </button>
                     </div>
                   </div>
+                  {changePasswordNotice && (
+                    <p className="settings-success" role="status"><CheckCircle2 size={14} />{changePasswordNotice}</p>
+                  )}
                 </section>
 
                 <section className="settings-section" aria-labelledby="browser-settings-title">
@@ -2569,79 +2719,102 @@ function App() {
           style={{ left: entryContextMenu.x, top: entryContextMenu.y }}
           onMouseDown={(event) => event.stopPropagation()}
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void uploadEntries(
-              selectedEntryPaths.includes(entryContextMenu.entry.path)
-                ? entries.filter((entry) => selectedEntryPaths.includes(entry.path))
-                : [entryContextMenu.entry],
-            )}
-            disabled={uploadQueueActive}
-          >
-            {uploadQueueActive
-              ? <RefreshCw className="spin" size={15} />
-              : <CloudUpload size={15} />}
-            上传{selectedEntryPaths.includes(entryContextMenu.entry.path) && selectedEntryPaths.length > 1
-              ? ` ${selectedEntryPaths.length} 个项目`
-              : ''}
-          </button>
-          <div className="context-separator" />
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => setClipboardFromEntry(entryContextMenu.entry, 'copy')}
-          >
-            <Copy size={15} />
-            复制{selectedEntryPaths.length > 1 ? ` ${selectedEntryPaths.length} 个项目` : ''}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => setClipboardFromEntry(entryContextMenu.entry, 'move')}
-          >
-            <Scissors size={15} />
-            剪切{selectedEntryPaths.length > 1 ? ` ${selectedEntryPaths.length} 个项目` : ''}
-          </button>
-          {entryContextMenu.entry.isDirectory && entryContextMenu.entry.local && (
+          {entryContextMenu.entry.local && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void uploadEntries(
+                  selectedEntryPaths.includes(entryContextMenu.entry.path)
+                    ? entries.filter((entry) => selectedEntryPaths.includes(entry.path))
+                    : [entryContextMenu.entry],
+                )}
+                disabled={uploadQueueActive}
+              >
+                {uploadQueueActive
+                  ? <RefreshCw className="spin" size={15} />
+                  : <CloudUpload size={15} />}
+                上传{selectedEntryPaths.includes(entryContextMenu.entry.path) && selectedEntryPaths.length > 1
+                  ? ` ${selectedEntryPaths.length} 个项目`
+                  : ''}
+              </button>
+              <div className="context-separator" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setClipboardFromEntry(entryContextMenu.entry, 'copy')}
+              >
+                <Copy size={15} />
+                复制{selectedEntryPaths.length > 1 ? ` ${selectedEntryPaths.length} 个项目` : ''}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setClipboardFromEntry(entryContextMenu.entry, 'move')}
+              >
+                <Scissors size={15} />
+                剪切{selectedEntryPaths.length > 1 ? ` ${selectedEntryPaths.length} 个项目` : ''}
+              </button>
+              {entryContextMenu.entry.isDirectory && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void pasteFromSystemClipboard(entryContextMenu.entry.path, entryContextMenu.entry.name)}
+                  disabled={movingEntry}
+                >
+                  <ClipboardPaste size={15} />
+                  粘贴到此文件夹
+                </button>
+              )}
+              <div className="context-separator" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void openEntryInFileManager(entryContextMenu.entry)}
+              >
+                <FolderOpen size={15} />
+                在文件管理器中打开
+              </button>
+              <div className="context-separator" />
+              <button type="button" role="menuitem" onClick={() => requestEntryRename(entryContextMenu.entry)}>
+                <Pencil size={15} />
+                重命名
+              </button>
+            </>
+          )}
+          {contextDownloadEntries.length > 0 && (
             <button
               type="button"
               role="menuitem"
-              onClick={() => void pasteFromSystemClipboard(entryContextMenu.entry.path, entryContextMenu.entry.name)}
-              disabled={movingEntry}
+              onClick={() => void downloadEntries(contextDownloadEntries)}
+              disabled={downloadingEntryPaths.length > 0 || serverConnection !== 'online'}
+              title={serverConnection === 'online' ? undefined : '服务器当前不可用'}
             >
-              <ClipboardPaste size={15} />
-              粘贴到此文件夹
+              {downloadingEntryPaths.length > 0
+                ? <RefreshCw className="spin" size={15} />
+                : <Download size={15} />}
+              {downloadingEntryPaths.length > 0 ? '正在下载' : '下载'}
+              {contextDownloadEntries.length > 1 ? ` ${contextDownloadEntries.length} 个项目` : ''}
             </button>
           )}
-          <div className="context-separator" />
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void openEntryInFileManager(entryContextMenu.entry)}
-          >
-            <FolderOpen size={15} />
-            在文件管理器中打开
-          </button>
-          <div className="context-separator" />
-          <button type="button" role="menuitem" onClick={() => requestEntryRename(entryContextMenu.entry)}>
-            <Pencil size={15} />
-            重命名
-          </button>
           <button type="button" role="menuitem" onClick={() => void showFileDetails(entryContextMenu.entry)}>
             <Info size={15} />
             查看详情
           </button>
-          <div className="context-separator" />
-          <button
-            className="danger"
-            type="button"
-            role="menuitem"
-            onClick={() => requestEntryDeletion(entryContextMenu.entry)}
-          >
-            <Trash2 size={15} />
-            删除
-          </button>
+          {entryContextMenu.entry.local && (
+            <>
+              <div className="context-separator" />
+              <button
+                className="danger"
+                type="button"
+                role="menuitem"
+                onClick={() => requestEntryDeletion(entryContextMenu.entry)}
+              >
+                <Trash2 size={15} />
+                删除
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -2680,6 +2853,7 @@ function App() {
                 <div><dt>名称</dt><dd>{fileDetails.name}</dd></div>
                 <div><dt>类型</dt><dd>{fileDetails.entryType === 'directory' ? '文件夹' : fileDetails.entryType === 'symlink' ? '符号链接' : fileKind(detailsTarget)}</dd></div>
                 <div><dt>大小</dt><dd>{formatSize(fileDetails.size)}</dd></div>
+                <div><dt>位置</dt><dd>{entryLocationLabel(detailsTarget)}</dd></div>
                 <div><dt>同步状态</dt><dd><span className={`sync-badge ${fileDetails.syncStatus}`}>{syncStatusLabel(fileDetails.syncStatus)}</span></dd></div>
                 <div><dt>创建时间</dt><dd>{formatFullDate(fileDetails.createdAt)}</dd></div>
                 <div><dt>修改时间</dt><dd>{formatFullDate(fileDetails.modifiedAt)}</dd></div>
@@ -3005,6 +3179,95 @@ function App() {
               >
                 {renamingEntry ? <RefreshCw className="spin" size={14} /> : <Pencil size={14} />}
                 {renamingEntry ? '正在重命名' : '重命名'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {changePasswordOpen && (
+        <div
+          className="dialog-backdrop"
+          onMouseDown={() => {
+            if (!changingPassword) setChangePasswordOpen(false)
+          }}
+        >
+          <form
+            className="password-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="change-password-title"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void changePassword()
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              className="dialog-close"
+              type="button"
+              onClick={() => setChangePasswordOpen(false)}
+              disabled={changingPassword}
+              title="关闭"
+              aria-label="关闭"
+            >
+              <X size={16} />
+            </button>
+            <div className="password-icon"><LockKeyhole size={19} /></div>
+            <div className="dialog-copy">
+              <h2 id="change-password-title">修改登录密码</h2>
+              <p>保存后会更新当前设备的登录信息，并让其他设备上的会话失效。</p>
+            </div>
+            <div className="password-fields">
+              <label className="rename-field">
+                <span>当前密码</span>
+                <input
+                  type="password"
+                  value={currentPassword}
+                  onChange={(event) => setCurrentPassword(event.target.value)}
+                  disabled={changingPassword}
+                  autoComplete="current-password"
+                  autoFocus
+                />
+              </label>
+              <label className="rename-field">
+                <span>新密码</span>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  disabled={changingPassword}
+                  autoComplete="new-password"
+                />
+              </label>
+              <label className="rename-field">
+                <span>确认新密码</span>
+                <input
+                  type="password"
+                  value={confirmedPassword}
+                  onChange={(event) => setConfirmedPassword(event.target.value)}
+                  disabled={changingPassword}
+                  autoComplete="new-password"
+                />
+              </label>
+            </div>
+            {changePasswordError && <p className="dialog-error" role="alert">{changePasswordError}</p>}
+            <div className="dialog-actions">
+              <button
+                className="dialog-button"
+                type="button"
+                onClick={() => setChangePasswordOpen(false)}
+                disabled={changingPassword}
+              >
+                取消
+              </button>
+              <button
+                className="dialog-button primary"
+                type="submit"
+                disabled={changingPassword || !currentPassword || !newPassword || !confirmedPassword}
+              >
+                {changingPassword ? <RefreshCw className="spin" size={14} /> : <Check size={14} />}
+                {changingPassword ? '正在保存' : '保存密码'}
               </button>
             </div>
           </form>

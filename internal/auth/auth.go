@@ -234,6 +234,61 @@ func (s *AuthService) Logout() error {
 	return nil
 }
 
+// ChangePassword verifies the current password and replaces every active server session,
+// including the desktop session held in memory and the refresh token in the OS keyring.
+func (s *AuthService) ChangePassword(currentPassword, newPassword string) (*AuthSession, error) {
+	if s.serverConfig.AccessToken != "" {
+		return nil, errors.New("环境变量托管的会话不能修改密码")
+	}
+	if currentPassword == "" || newPassword == "" {
+		return nil, errors.New("请输入当前密码和新密码")
+	}
+	if currentPassword == newPassword {
+		return nil, errors.New("新密码不能与当前密码相同")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
+	defer cancel()
+	accessToken, err := s.AccessToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	serverURL := s.serverURL
+	s.mu.Unlock()
+	if serverURL == "" {
+		return nil, errNotAuthenticated
+	}
+
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+accessToken)
+	response, err := s.newClient(serverURL).ChangePassword(requestContext, &desktopv1.DesktopAuthServiceChangePasswordRequest{
+		CurrentPassword: currentPassword,
+		NewPassword:     newPassword,
+	})
+	if err != nil {
+		return nil, changePasswordError(err)
+	}
+	user := authUserFromProto(response.GetUser())
+	if user == nil {
+		return nil, errors.New("服务器未返回登录用户")
+	}
+	tokens, err := tokenStateFromChangePassword(response)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.applyTokenStateLocked(serverURL, tokens)
+	s.user = user
+	session := s.sessionLocked(false)
+	s.mu.Unlock()
+	if err := s.tokens.Set(serverURL, tokens.refreshToken); err != nil {
+		return nil, errors.New("密码已修改，但无法将新的登录信息保存到系统安全存储")
+	}
+	return session, nil
+}
+
 func (s *AuthService) ServerURL() string {
 	if s.serverConfig.AccessToken != "" {
 		serverURL, err := normalizeServerURL(s.serverConfig.URL)
@@ -359,6 +414,18 @@ func tokenStateFromRefresh(response *desktopv1.DesktopAuthServiceRefreshTokenRes
 	)
 }
 
+func tokenStateFromChangePassword(response *desktopv1.DesktopAuthServiceChangePasswordResponse) (tokenState, error) {
+	if response == nil {
+		return tokenState{}, errors.New("服务器未返回修改密码后的登录信息")
+	}
+	return validatedTokenState(
+		response.GetAccessToken(),
+		response.GetRefreshToken(),
+		response.GetAccessTokenExpiresAt(),
+		response.GetRefreshTokenExpiresAt(),
+	)
+}
+
 func validatedTokenState(accessToken, refreshToken string, accessExpiresAt, refreshExpiresAt *timestamppb.Timestamp) (tokenState, error) {
 	if accessToken == "" || refreshToken == "" || accessExpiresAt == nil || refreshExpiresAt == nil {
 		return tokenState{}, errors.New("服务器返回的登录信息不完整")
@@ -450,6 +517,21 @@ func desktopAuthError(err error, fallback string) error {
 		return errors.New("无法连接 SyncNest Server")
 	default:
 		return errors.New(fallback)
+	}
+}
+
+func changePasswordError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errors.New("当前密码不正确，或者登录已过期")
+	case connect.CodeInvalidArgument:
+		return errors.New("新密码无效")
+	case connect.CodeUnimplemented:
+		return errors.New("当前服务器版本不支持修改密码")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return errors.New("修改密码失败")
 	}
 }
 

@@ -46,6 +46,9 @@ type testDesktopAuthService struct {
 	currentToken string
 	logoutToken  string
 	invalidLogin bool
+	changeToken  string
+	oldPassword  string
+	newPassword  string
 }
 
 type testDesktopPingService struct {
@@ -93,6 +96,23 @@ func (s *testDesktopAuthService) GetCurrentUser(ctx context.Context, _ *desktopv
 	return &desktopv1.DesktopAuthServiceGetCurrentUserResponse{User: testAuthUser()}, nil
 }
 
+func (s *testDesktopAuthService) ChangePassword(ctx context.Context, request *desktopv1.DesktopAuthServiceChangePasswordRequest) (*desktopv1.DesktopAuthServiceChangePasswordResponse, error) {
+	callInfo, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		s.t.Fatal("ChangePassword() missing call info")
+	}
+	s.changeToken = callInfo.RequestHeader().Get("Authorization")
+	s.oldPassword = request.GetCurrentPassword()
+	s.newPassword = request.GetNewPassword()
+	return &desktopv1.DesktopAuthServiceChangePasswordResponse{
+		User:                  testAuthUser(),
+		AccessToken:           "access-2",
+		RefreshToken:          "refresh-2",
+		AccessTokenExpiresAt:  timestamppb.New(s.now.Add(2 * time.Hour)),
+		RefreshTokenExpiresAt: timestamppb.New(s.now.Add(48 * time.Hour)),
+	}, nil
+}
+
 func (s *testDesktopAuthService) Logout(_ context.Context, request *desktopv1.DesktopAuthServiceLogoutRequest) (*desktopv1.DesktopAuthServiceLogoutResponse, error) {
 	s.logoutToken = request.GetRefreshToken()
 	return &desktopv1.DesktopAuthServiceLogoutResponse{}, nil
@@ -121,6 +141,33 @@ func TestAuthServiceLoginStoresRefreshTokenAndKeepsAccessTokenInMemory(t *testin
 	}
 	accessToken, err := service.AccessToken(context.Background())
 	if err != nil || accessToken != "access-1" {
+		t.Fatalf("AccessToken() = %q, %v", accessToken, err)
+	}
+}
+
+func TestAuthServiceChangesPasswordAndStoresReplacementSession(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	remote := &testDesktopAuthService{t: t, now: now}
+	tokens := newMemoryRefreshTokenStore()
+	service := newTestAuthService(tokens, remote)
+	service.now = func() time.Time { return now }
+	if _, err := service.Login("http://localhost:8081", "alice", "secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	session, err := service.ChangePassword("secret", "new-secret")
+	if err != nil {
+		t.Fatalf("ChangePassword() error = %v", err)
+	}
+	if session.User.Username != "alice" || remote.changeToken != "Bearer access-1" ||
+		remote.oldPassword != "secret" || remote.newPassword != "new-secret" {
+		t.Fatalf("ChangePassword() session = %#v, remote = %#v", session, remote)
+	}
+	if tokens.tokens[session.ServerURL] != "refresh-2" {
+		t.Fatalf("stored refresh token = %q", tokens.tokens[session.ServerURL])
+	}
+	accessToken, err := service.AccessToken(context.Background())
+	if err != nil || accessToken != "access-2" {
 		t.Fatalf("AccessToken() = %q, %v", accessToken, err)
 	}
 }

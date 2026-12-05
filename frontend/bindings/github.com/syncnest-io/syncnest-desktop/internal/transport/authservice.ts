@@ -14,6 +14,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function ChangePassword(currentPassword: string, newPassword: string): $CancellablePromise<$models.AuthSession | null> {
+    return $Call.ByID(4254415127, currentPassword, newPassword);
+}
+
 export function CheckServerStatus(): $CancellablePromise<$models.ServerStatus> {
     return $Call.ByID(3946835355);
 }
