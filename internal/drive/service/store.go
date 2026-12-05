@@ -336,6 +336,41 @@ func (s *fileEntryStore) EntrySyncBaseline(folderID int64, relativePath string) 
 	return baseline, true, nil
 }
 
+func (s *fileEntryStore) DeletedEntrySyncBaseline(folderID int64, relativePath string) (entrySyncBaseline, string, bool, error) {
+	record, err := s.dao.FindOne(context.Background(), &model.FileEntryFilter{
+		FolderID:     dbkit.Eq(folderID),
+		RelativePath: dbkit.Eq(relativePath),
+		DeletedAt:    dbkit.NewF[string]([]string{"%s IS NOT NULL"}),
+	})
+	if dbkit.IsRecordNotFound(err) {
+		return entrySyncBaseline{}, "", false, nil
+	}
+	if err != nil {
+		return entrySyncBaseline{}, "", false, fmt.Errorf("读取已删除条目同步基线: %w", err)
+	}
+	baseline := syncBaseline(record)
+	if baseline.RemoteEntryID == "" || baseline.RemoteRevision == 0 {
+		return entrySyncBaseline{}, record.EntryType, false, nil
+	}
+	return baseline, record.EntryType, true, nil
+}
+
+func (s *fileEntryStore) AcknowledgeEntryDeletion(folderID int64, relativePath string, directory bool) error {
+	return s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		query := tx.Where("folder_id = ? AND relative_path = ? AND deleted_at IS NOT NULL", folderID, relativePath)
+		if directory {
+			query = tx.Where(
+				"folder_id = ? AND deleted_at IS NOT NULL AND (relative_path = ? OR substr(relative_path, 1, length(?) + 1) = ? || '/')",
+				folderID, relativePath, relativePath, relativePath,
+			)
+		}
+		if err := query.Delete(&model.FileEntry{}).Error; err != nil {
+			return fmt.Errorf("清理已同步删除条目: %w", err)
+		}
+		return nil
+	})
+}
+
 func (s *fileEntryStore) SaveEntrySyncBaseline(
 	folderID int64,
 	relativePath string,

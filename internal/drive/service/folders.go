@@ -40,6 +40,7 @@ type folderRegistrar interface {
 	ListFolders(ctx context.Context) ([]remoteFolder, error)
 	RenameFolder(ctx context.Context, folderID, name string, expectedRevision uint64) (remoteFolder, error)
 	DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error
+	DeleteEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64) error
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
 	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error)
@@ -435,7 +436,7 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		if err != nil {
 			return nil, err
 		}
-		entries, err = s.applySyncStatuses(folderID, resolvedRoot, resolvedPath, entries, remoteEntries)
+		entries, err = s.applySyncStatuses(folderID, registeredFolder.RemoteFolderID, resolvedRoot, resolvedPath, entries, remoteEntries)
 		if err != nil {
 			return nil, err
 		}
@@ -502,6 +503,7 @@ func resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath strin
 
 func (s *FolderService) applySyncStatuses(
 	folderID int64,
+	remoteFolderID string,
 	resolvedRoot, resolvedPath string,
 	entries []DirectoryEntry,
 	remoteEntries []remoteDirectoryEntry,
@@ -646,6 +648,30 @@ func (s *FolderService) applySyncStatuses(
 			filepath.Base(remoteEntry.Name) != remoteEntry.Name {
 			return nil, errors.New("SyncNest Server 返回了无效的目录条目")
 		}
+		relativePath, err := filepath.Rel(resolvedRoot, filepath.Join(resolvedPath, remoteEntry.Name))
+		if err != nil {
+			return nil, fmt.Errorf("解析已删除条目相对路径: %w", err)
+		}
+		relativePath = filepath.ToSlash(relativePath)
+		baseline, entryType, deletedLocally, err := s.entries.DeletedEntrySyncBaseline(folderID, relativePath)
+		if err != nil {
+			return nil, err
+		}
+		if deletedLocally {
+			kindMatches := (entryType == "directory") == remoteEntry.IsDirectory
+			remoteUnchanged := baseline.RemoteEntryID == remoteEntry.ID &&
+				baseline.RemoteRevision == remoteEntry.Revision &&
+				(remoteEntry.IsDirectory || baseline.ContentHash == remoteEntry.ContentHash)
+			if kindMatches && remoteUnchanged {
+				if err := s.remote.DeleteEntry(context.Background(), remoteFolderID, remoteEntry.ID, remoteEntry.Revision); err != nil {
+					return nil, err
+				}
+				if err := s.entries.AcknowledgeEntryDeletion(folderID, relativePath, remoteEntry.IsDirectory); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		modifiedAt := ""
 		if !remoteEntry.ModifiedAt.IsZero() {
 			modifiedAt = remoteEntry.ModifiedAt.Format(time.RFC3339Nano)
@@ -657,7 +683,12 @@ func (s *FolderService) applySyncStatuses(
 			Local:       false,
 			Size:        remoteEntry.Size,
 			ModifiedAt:  modifiedAt,
-			SyncStatus:  "download",
+			SyncStatus: func() string {
+				if deletedLocally {
+					return "conflict"
+				}
+				return "download"
+			}(),
 		})
 		addedRemoteNames[remoteEntry.Name] = struct{}{}
 	}
@@ -1345,6 +1376,30 @@ func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, des
 	return &MoveEntryResult{Moved: true}, nil
 }
 
+// DropEntries moves entries already inside the registered root and imports
+// entries originating elsewhere on the local filesystem.
+func (s *FolderService) DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	if len(sourcePaths) == 0 {
+		return nil, errors.New("拖放内容中没有文件")
+	}
+
+	s.mu.Lock()
+	internal := true
+	for _, sourcePath := range sourcePaths {
+		_, _, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, sourcePath)
+		if err != nil || resolvedPath == resolvedRoot {
+			internal = false
+			break
+		}
+	}
+	s.mu.Unlock()
+
+	if internal {
+		return s.MoveEntries(rootPath, sourcePaths, destinationDirectoryPath)
+	}
+	return s.ImportEntries(rootPath, sourcePaths, destinationDirectoryPath)
+}
+
 func (s *FolderService) prepareEntryImport(rootPath string, sourcePaths []string, destinationDirectoryPath string) (int64, string, []entryTransfer, *MoveEntryResult, error) {
 	if len(sourcePaths) == 0 {
 		return 0, "", nil, nil, errors.New("剪贴板或拖放内容中没有文件")
@@ -1440,6 +1495,55 @@ func validateImportEntry(sourcePath string) error {
 		}
 		return nil
 	})
+}
+
+// SetClipboardFiles exposes registered local entries to the operating system
+// as files, allowing them to be pasted into Finder or another file manager.
+func (s *FolderService) SetClipboardFiles(rootPath string, paths []string) error {
+	resolvedPaths, err := s.resolveExportPaths(rootPath, paths)
+	if err != nil {
+		return err
+	}
+
+	return s.writeClipboardFiles(resolvedPaths)
+}
+
+func (s *FolderService) StartFileDrag(rootPath string, paths []string) error {
+	resolvedPaths, err := s.resolveExportPaths(rootPath, paths)
+	if err != nil {
+		return err
+	}
+	return s.startFileDrag(resolvedPaths)
+}
+
+func (s *FolderService) resolveExportPaths(rootPath string, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, errors.New("请选择要操作的项目")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	resolved := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		_, _, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
+		if err != nil {
+			return nil, err
+		}
+		if resolvedPath == resolvedRoot {
+			return nil, errors.New("不能操作已添加的根目录")
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("不支持操作符号链接 %q", info.Name())
+		}
+		if _, exists := seen[resolvedPath]; exists {
+			continue
+		}
+		seen[resolvedPath] = struct{}{}
+		resolved = append(resolved, resolvedPath)
+	}
+	return resolved, nil
 }
 
 func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []string, destinationDirectoryPath string) (int64, string, []entryTransfer, *MoveEntryResult, error) {

@@ -244,6 +244,40 @@ func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID strin
 	}
 }
 
+func (r *serverFolderRegistrar) DeleteEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64) error {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &desktopv1.DeleteEntryRequest{
+		FolderId: folderID, EntryId: entryID, ExpectedRevision: expectedRevision,
+	}
+	_, err = callDeleteEntry(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return refreshErr
+		}
+		_, err = callDeleteEntry(requestContext, client, token, request)
+	}
+	if err == nil || connect.CodeOf(err) == connect.CodeNotFound {
+		return nil
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	case connect.CodeAborted:
+		return errors.New("服务器项目已被其他客户端修改，请刷新后处理冲突")
+	default:
+		return errors.New("SyncNest Server 删除项目失败")
+	}
+}
+
 func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
@@ -849,6 +883,12 @@ func callDeleteFolder(ctx context.Context, client desktopv1.DesktopServiceClient
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.DeleteFolder(requestContext, request)
+}
+
+func callDeleteEntry(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.DeleteEntryRequest) (*desktopv1.DeleteEntryResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.DeleteEntry(requestContext, request)
 }
 
 func inspectUploadFile(node *uploadNode) (string, string, error) {

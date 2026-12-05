@@ -1,6 +1,7 @@
 import {
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   useEffect,
   useMemo,
   useRef,
@@ -51,7 +52,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { Browser, Events } from '@wailsio/runtime'
+import { Browser, Events, System } from '@wailsio/runtime'
 import {
   AuthService,
   type AuthSession,
@@ -93,6 +94,14 @@ type EntryClipboard = {
   mode: 'copy' | 'move'
   rootPath: string
   entries: Array<{ path: string; name: string }>
+}
+type NativeDragGesture = {
+  pointerId: number
+  startX: number
+  startY: number
+  rootPath: string
+  paths: string[]
+  selectPath: string | null
 }
 
 const preferences = {
@@ -148,6 +157,15 @@ function compactPath(path: string) {
 function fileNameFromPath(path: string) {
   const segments = path.split(/[\\/]/).filter(Boolean)
   return segments[segments.length - 1] ?? path
+}
+
+function fileURLFromPath(path: string) {
+  const normalized = path.replace(/\\/g, '/')
+  const absolutePath = normalized.startsWith('/') ? normalized : `/${normalized}`
+  const encodedPath = absolutePath.split('/').map((segment) => (
+    /^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)
+  )).join('/')
+  return `file://${encodedPath}`
 }
 
 function formatSize(size: number) {
@@ -353,6 +371,7 @@ function createBreadcrumbs(root: SyncedFolder | undefined, currentPath: string) 
 function App() {
   const detailsRequest = useRef(0)
   const selectionAnchorPath = useRef('')
+  const nativeDragGesture = useRef<NativeDragGesture | null>(null)
   const loadedDirectory = useRef('')
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
@@ -1214,15 +1233,27 @@ function App() {
     }
   }
 
-  const setClipboardFromEntry = (entry: DirectoryEntry, mode: 'copy' | 'move') => {
-    const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
-    const selected = entries.filter((item) => paths.includes(item.path))
+  const setClipboardEntries = async (selected: DirectoryEntry[], mode: 'copy' | 'move') => {
+    if (selected.length === 0 || selected.some((item) => !item.local)) return
+    const paths = selected.map((item) => item.path)
     setEntryClipboard({
       mode,
       rootPath: selectedRoot,
       entries: selected.map((item) => ({ path: item.path, name: item.name })),
     })
     setEntryContextMenu(null)
+    if (mode !== 'copy') return
+    try {
+      await FolderService.SetClipboardFiles(selectedRoot, paths)
+    } catch (reason) {
+      setBrowserError(reason instanceof Error ? reason.message : '无法将文件复制到系统剪贴板')
+    }
+  }
+
+  const setClipboardFromEntry = (entry: DirectoryEntry, mode: 'copy' | 'move') => {
+    const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
+    const selected = entries.filter((item) => paths.includes(item.path))
+    void setClipboardEntries(selected, mode)
   }
 
   const pasteClipboard = async (destinationPath: string, destinationName: string) => {
@@ -1280,7 +1311,7 @@ function App() {
     setMovingEntry(true)
     setBrowserError('')
     try {
-      const result = await FolderService.ImportEntries(rootPath, sourcePaths, destinationPath)
+      const result = await FolderService.DropEntries(rootPath, sourcePaths, destinationPath)
       if (result?.conflict) {
         setMoveConflict({
           operation: '导入',
@@ -1332,11 +1363,7 @@ function App() {
         const selected = entries.filter((entry) => selectedEntryPaths.includes(entry.path))
         if (selected.length === 0 || selected.some((entry) => !entry.local)) return
         event.preventDefault()
-        setEntryClipboard({
-          mode: key === 'c' ? 'copy' : 'move',
-          rootPath: selectedRoot,
-          entries: selected.map((entry) => ({ path: entry.path, name: entry.name })),
-        })
+        void setClipboardEntries(selected, key === 'c' ? 'copy' : 'move')
       } else if (key === 'v' && currentPath && currentDirectoryLocal && !movingEntry) {
         event.preventDefault()
         const segments = currentPath.split(/[\\/]/).filter(Boolean)
@@ -1346,6 +1373,62 @@ function App() {
     window.addEventListener('keydown', handleClipboardShortcut)
     return () => window.removeEventListener('keydown', handleClipboardShortcut)
   }, [appView, currentDirectoryLocal, currentPath, entries, entryClipboard, movingEntry, selectedEntryPaths, selectedRoot])
+
+  const prepareNativeEntryDrag = (event: ReactPointerEvent, entry: DirectoryEntry) => {
+    if (!System.IsMac() || event.button !== 0 || !event.isPrimary || movingEntry || !entry.local) return
+    const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
+    const draggedEntries = entries.filter((item) => paths.includes(item.path))
+    if (draggedEntries.length !== paths.length || draggedEntries.some((item) => !item.local)) return
+    nativeDragGesture.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      rootPath: selectedRoot,
+      paths,
+      selectPath: selectedEntryPaths.includes(entry.path) ? null : entry.path,
+    }
+  }
+
+  useEffect(() => {
+    const clearNativeDragGesture = (event: PointerEvent) => {
+      if (nativeDragGesture.current?.pointerId === event.pointerId) {
+        nativeDragGesture.current = null
+      }
+    }
+    const startNativeDrag = (event: PointerEvent) => {
+      const gesture = nativeDragGesture.current
+      if (!gesture || gesture.pointerId !== event.pointerId) return
+      if ((event.buttons & 1) === 0) {
+        nativeDragGesture.current = null
+        return
+      }
+      if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < 6) return
+
+      nativeDragGesture.current = null
+      event.preventDefault()
+      event.stopPropagation()
+      setDraggedEntryPaths(gesture.paths)
+      if (gesture.selectPath) {
+        setSelectedEntryPaths([gesture.selectPath])
+        selectionAnchorPath.current = gesture.selectPath
+      }
+      void FolderService.StartFileDrag(gesture.rootPath, gesture.paths).catch((reason) => {
+        setBrowserError(reason instanceof Error ? reason.message : '无法启动系统文件拖拽')
+      }).finally(() => {
+        setDraggedEntryPaths([])
+        setDropTargetPath('')
+      })
+    }
+
+    window.addEventListener('pointermove', startNativeDrag, true)
+    window.addEventListener('pointerup', clearNativeDragGesture, true)
+    window.addEventListener('pointercancel', clearNativeDragGesture, true)
+    return () => {
+      window.removeEventListener('pointermove', startNativeDrag, true)
+      window.removeEventListener('pointerup', clearNativeDragGesture, true)
+      window.removeEventListener('pointercancel', clearNativeDragGesture, true)
+    }
+  }, [])
 
   const startEntryDrag = (event: ReactDragEvent, entry: DirectoryEntry) => {
     const paths = selectedEntryPaths.includes(entry.path) ? selectedEntryPaths : [entry.path]
@@ -1359,8 +1442,19 @@ function App() {
       setSelectedEntryPaths([entry.path])
       selectionAnchorPath.current = entry.path
     }
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', JSON.stringify(paths))
+    const fileURLs = paths.map(fileURLFromPath)
+    event.dataTransfer.clearData()
+    event.dataTransfer.effectAllowed = 'copyMove'
+    event.dataTransfer.setData('text/uri-list', fileURLs.join('\r\n'))
+    if (paths.length === 1) {
+      event.dataTransfer.setData(
+        'DownloadURL',
+        `application/octet-stream:${fileNameFromPath(paths[0])}:${fileURLs[0]}`,
+      )
+    }
+    void FolderService.SetClipboardFiles(selectedRoot, paths).catch((reason) => {
+      setBrowserError(reason instanceof Error ? reason.message : '无法准备文件拖拽')
+    })
   }
 
   const allowFolderDrop = (event: ReactDragEvent, destination: DirectoryEntry) => {
@@ -2233,7 +2327,8 @@ function App() {
                       data-file-drop-target={entry.local && entry.isDirectory ? '' : undefined}
                       data-root-path={entry.local && entry.isDirectory ? selectedRoot : undefined}
                       data-destination-path={entry.local && entry.isDirectory ? entry.path : undefined}
-                      draggable={!movingEntry && entry.local}
+                      draggable={!System.IsMac() && !movingEntry && entry.local}
+                      onPointerDown={(event) => prepareNativeEntryDrag(event, entry)}
                       onClick={(event) => selectEntry(event, entry)}
                       onDoubleClick={() => openEntry(entry)}
                       onContextMenu={(event) => showEntryMenu(event, entry)}
@@ -2267,7 +2362,8 @@ function App() {
                     data-file-drop-target={entry.local && entry.isDirectory ? '' : undefined}
                     data-root-path={entry.local && entry.isDirectory ? selectedRoot : undefined}
                     data-destination-path={entry.local && entry.isDirectory ? entry.path : undefined}
-                    draggable={!movingEntry && entry.local}
+                    draggable={!System.IsMac() && !movingEntry && entry.local}
+                    onPointerDown={(event) => prepareNativeEntryDrag(event, entry)}
                     onClick={(event) => selectEntry(event, entry)}
                     onDoubleClick={() => openEntry(entry)}
                     onContextMenu={(event) => showEntryMenu(event, entry)}

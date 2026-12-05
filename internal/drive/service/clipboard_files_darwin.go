@@ -37,11 +37,32 @@ static char* syncnestClipboardFilePaths(void) {
 		return value;
 	}
 }
+
+static int syncnestSetClipboardFilePaths(const char* value) {
+	@autoreleasepool {
+		NSData *json = [NSData dataWithBytes:value length:strlen(value)];
+		NSArray<NSString *> *paths = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+		if (![paths isKindOfClass:[NSArray class]] || [paths count] == 0) {
+			return 0;
+		}
+		NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:[paths count]];
+		for (NSString *path in paths) {
+			if (![path isKindOfClass:[NSString class]] || [path length] == 0) {
+				return 0;
+			}
+			[urls addObject:[NSURL fileURLWithPath:path]];
+		}
+		NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+		[pasteboard clearContents];
+		return [pasteboard writeObjects:urls] ? 1 : 0;
+	}
+}
 */
 import "C"
 
 import (
 	"encoding/json"
+	"errors"
 	"unsafe"
 )
 
@@ -56,4 +77,17 @@ func (s *FolderService) ClipboardFiles() ([]string, error) {
 		return nil, err
 	}
 	return paths, nil
+}
+
+func (s *FolderService) writeClipboardFiles(paths []string) error {
+	value, err := json.Marshal(paths)
+	if err != nil {
+		return err
+	}
+	encoded := C.CString(string(value))
+	defer C.free(unsafe.Pointer(encoded))
+	if C.syncnestSetClipboardFilePaths(encoded) == 0 {
+		return errors.New("无法将文件写入系统剪贴板")
+	}
+	return nil
 }

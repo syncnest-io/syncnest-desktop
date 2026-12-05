@@ -33,6 +33,9 @@ type recordingFolderRegistrar struct {
 	registrations          []folderRegistration
 	deletions              []string
 	deletionRevisions      []uint64
+	entryDeletions         []string
+	entryDeletionFolders   []string
+	entryDeletionRevisions []uint64
 	renames                []remoteFolder
 	remoteFolders          []remoteFolder
 	uploads                []string
@@ -76,6 +79,13 @@ func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, rel
 func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string, expectedRevision uint64) error {
 	r.deletions = append(r.deletions, folderID)
 	r.deletionRevisions = append(r.deletionRevisions, expectedRevision)
+	return r.err
+}
+
+func (r *recordingFolderRegistrar) DeleteEntry(_ context.Context, folderID, entryID string, expectedRevision uint64) error {
+	r.entryDeletionFolders = append(r.entryDeletionFolders, folderID)
+	r.entryDeletions = append(r.entryDeletions, entryID)
+	r.entryDeletionRevisions = append(r.entryDeletionRevisions, expectedRevision)
 	return r.err
 }
 
@@ -241,6 +251,102 @@ func TestSyncStatusesUseHashAndRevisionInsteadOfTimestamps(t *testing.T) {
 	}
 	if listing.Entries[0].SyncStatus != "conflict" {
 		t.Fatalf("two-sided change status = %q, want conflict", listing.Entries[0].SyncStatus)
+	}
+}
+
+func TestListDirectoryPropagatesLocalDeletionToUnchangedRemoteEntry(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	contents := []byte("same content")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contentHash := fmt.Sprintf("%x", sha256.Sum256(contents))
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntries: []remoteDirectoryEntry{{
+			ID: "entry-1", Name: "notes.txt", Revision: 3, ContentHash: contentHash,
+		}},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+	if err := service.DeleteEntry(rootPath, filePath); err != nil {
+		t.Fatalf("delete local entry: %v", err)
+	}
+
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("synchronize deletion: %v", err)
+	}
+	if len(listing.Entries) != 0 {
+		t.Fatalf("listing entries = %#v, want deleted entry omitted", listing.Entries)
+	}
+	if len(remote.entryDeletions) != 1 || remote.entryDeletionFolders[0] != "remote-root" ||
+		remote.entryDeletions[0] != "entry-1" || remote.entryDeletionRevisions[0] != 3 {
+		t.Fatalf("remote deletions = folders %#v entries %#v revisions %#v", remote.entryDeletionFolders, remote.entryDeletions, remote.entryDeletionRevisions)
+	}
+	var tombstones int
+	if err := testStoreDB(t, service).QueryRow(
+		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'notes.txt' AND deleted_at IS NOT NULL`,
+	).Scan(&tombstones); err != nil {
+		t.Fatal(err)
+	}
+	if tombstones != 0 {
+		t.Fatalf("remaining deletion tombstones = %d, want 0", tombstones)
+	}
+}
+
+func TestListDirectoryKeepsDeletionConflictWhenRemoteEntryChanged(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	contents := []byte("original")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntries: []remoteDirectoryEntry{{
+			ID: "entry-1", Name: "notes.txt", Revision: 1,
+			ContentHash: fmt.Sprintf("%x", sha256.Sum256(contents)),
+		}},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+	if err := service.DeleteEntry(rootPath, filePath); err != nil {
+		t.Fatalf("delete local entry: %v", err)
+	}
+	remote.directoryEntries[0].Revision = 2
+	remote.directoryEntries[0].ContentHash = fmt.Sprintf("%x", sha256.Sum256([]byte("remote update")))
+
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("list conflict: %v", err)
+	}
+	if len(listing.Entries) != 1 || listing.Entries[0].SyncStatus != "conflict" {
+		t.Fatalf("listing entries = %#v, want deletion conflict", listing.Entries)
+	}
+	if len(remote.entryDeletions) != 0 {
+		t.Fatalf("remote deletions = %#v, want none", remote.entryDeletions)
 	}
 }
 
@@ -539,6 +645,105 @@ func TestOpenInFileManagerRejectsSymlinkOutsideRegisteredFolder(t *testing.T) {
 	}
 	if called {
 		t.Fatal("file manager was opened for a symlink outside the registered folder")
+	}
+}
+
+func TestSetClipboardFilesRejectsInvalidSelections(t *testing.T) {
+	tempDir := t.TempDir()
+	folderPath := filepath.Join(tempDir, "Documents")
+	outsidePath := filepath.Join(tempDir, "outside.txt")
+	symlinkPath := filepath.Join(folderPath, "outside-link")
+	if err := os.Mkdir(folderPath, 0o755); err != nil {
+		t.Fatalf("create folder: %v", err)
+	}
+	if err := os.WriteFile(outsidePath, []byte("outside"), 0o644); err != nil {
+		t.Fatalf("create outside file: %v", err)
+	}
+	if err := os.Symlink(outsidePath, symlinkPath); err != nil {
+		t.Skipf("create symlink: %v", err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(folderPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	tests := []struct {
+		name  string
+		paths []string
+	}{
+		{name: "empty selection"},
+		{name: "registered root", paths: []string{folderPath}},
+		{name: "outside registered root", paths: []string{outsidePath}},
+		{name: "symlink", paths: []string{symlinkPath}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := service.SetClipboardFiles(folderPath, test.paths); err == nil {
+				t.Fatal("expected invalid clipboard selection to be rejected")
+			}
+		})
+	}
+}
+
+func TestDropEntriesMovesRegisteredSources(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Destination")
+	sourcePath := filepath.Join(rootPath, "notes.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourcePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	result, err := service.DropEntries(rootPath, []string{sourcePath}, destinationPath)
+	if err != nil {
+		t.Fatalf("drop registered entry: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("drop result = %#v, want moved", result)
+	}
+	if _, err := os.Stat(sourcePath); !os.IsNotExist(err) {
+		t.Fatalf("source still exists after move: %v", err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(destinationPath, "notes.txt")); err != nil || string(contents) != "notes" {
+		t.Fatalf("moved contents = %q, err = %v", contents, err)
+	}
+}
+
+func TestDropEntriesImportsExternalSources(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Destination")
+	sourcePath := filepath.Join(tempDir, "notes.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sourcePath, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	result, err := service.DropEntries(rootPath, []string{sourcePath}, destinationPath)
+	if err != nil {
+		t.Fatalf("drop external entry: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("drop result = %#v, want imported", result)
+	}
+	if contents, err := os.ReadFile(sourcePath); err != nil || string(contents) != "notes" {
+		t.Fatalf("external source contents = %q, err = %v", contents, err)
+	}
+	if contents, err := os.ReadFile(filepath.Join(destinationPath, "notes.txt")); err != nil || string(contents) != "notes" {
+		t.Fatalf("imported contents = %q, err = %v", contents, err)
 	}
 }
 

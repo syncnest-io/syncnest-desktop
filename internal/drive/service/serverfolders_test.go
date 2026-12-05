@@ -28,6 +28,7 @@ type testDesktopService struct {
 	wantModified     time.Time
 	wantDeleteID     string
 	wantDeleteRev    uint64
+	wantEntryID      string
 	wantListFolderID string
 	wantListPath     string
 	responseErr      error
@@ -273,6 +274,20 @@ func (s *testDesktopService) DeleteFolder(ctx context.Context, request *desktopv
 	return &desktopv1.DeleteFolderResponse{}, nil
 }
 
+func (s *testDesktopService) DeleteEntry(ctx context.Context, request *desktopv1.DeleteEntryRequest) (*desktopv1.DeleteEntryResponse, error) {
+	s.t.Helper()
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	if request.GetFolderId() != s.wantDeleteID || request.GetEntryId() != s.wantEntryID || request.GetExpectedRevision() != s.wantDeleteRev {
+		s.t.Fatalf("DeleteEntry request = %#v", request)
+	}
+	if s.responseErr != nil {
+		return nil, s.responseErr
+	}
+	return &desktopv1.DeleteEntryResponse{}, nil
+}
+
 func (s *testDesktopService) ListDirectory(ctx context.Context, request *desktopv1.ListDirectoryRequest) (*desktopv1.ListDirectoryResponse, error) {
 	s.t.Helper()
 	if err := requireTestBearer(ctx, s.wantToken); err != nil {
@@ -319,6 +334,16 @@ func TestServerFolderRegistrarDeletesFolderWithBearerToken(t *testing.T) {
 	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
 	if err := registrar.DeleteFolder(context.Background(), "42", 2); err != nil {
 		t.Fatalf("delete server folder: %v", err)
+	}
+}
+
+func TestServerFolderRegistrarDeletesEntryWithBearerToken(t *testing.T) {
+	transport := newTestDesktopTransport(t, &testDesktopService{
+		t: t, wantToken: "access-token", wantDeleteID: "42", wantEntryID: "84", wantDeleteRev: 3,
+	})
+	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
+	if err := registrar.DeleteEntry(context.Background(), "42", "84", 3); err != nil {
+		t.Fatalf("delete server entry: %v", err)
 	}
 }
 

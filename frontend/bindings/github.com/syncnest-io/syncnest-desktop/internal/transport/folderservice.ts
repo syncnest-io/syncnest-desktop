@@ -38,6 +38,10 @@ export function DownloadEntry(rootPath: string, path: string): $CancellablePromi
     return $Call.ByID(85758864, rootPath, path);
 }
 
+export function DropEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(1637574439, rootPath, sourcePaths, destinationDirectoryPath);
+}
+
 export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<$models.FileDetails | null> {
     return $Call.ByID(15628348, rootPath, path);
 }
@@ -84,6 +88,14 @@ export function RenameEntry(rootPath: string, path: string, name: string): $Canc
 
 export function RenameFolder(remoteFolderID: string, name: string): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(1198749094, remoteFolderID, name);
+}
+
+export function SetClipboardFiles(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(3117211197, rootPath, paths);
+}
+
+export function StartFileDrag(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
+    return $Call.ByID(54969832, rootPath, paths);
 }
 
 export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {

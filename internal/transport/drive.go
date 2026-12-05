@@ -133,8 +133,24 @@ func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, des
 	return moveEntryResultFromModel(result), nil
 }
 
+func (s *FolderService) DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	result, err := s.service.DropEntries(rootPath, sourcePaths, destinationDirectoryPath)
+	if err != nil {
+		return nil, err
+	}
+	return moveEntryResultFromModel(result), nil
+}
+
 func (s *FolderService) ClipboardFiles() ([]string, error) {
 	return s.service.ClipboardFiles()
+}
+
+func (s *FolderService) SetClipboardFiles(rootPath string, paths []string) error {
+	return s.service.SetClipboardFiles(rootPath, paths)
+}
+
+func (s *FolderService) StartFileDrag(rootPath string, paths []string) error {
+	return s.service.StartFileDrag(rootPath, paths)
 }
 
 func (s *FolderService) AddFolder() (*Folder, error) {

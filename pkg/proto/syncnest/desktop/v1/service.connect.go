@@ -33,6 +33,8 @@ const (
 	// DesktopServiceListDirectoryProcedure is the procedure name of the DesktopService's ListDirectory
 	// RPC.
 	DesktopServiceListDirectoryProcedure = "/syncnest.desktop.v1.DesktopService/ListDirectory"
+	// DesktopServiceDeleteEntryProcedure is the procedure name of the DesktopService's DeleteEntry RPC.
+	DesktopServiceDeleteEntryProcedure = "/syncnest.desktop.v1.DesktopService/DeleteEntry"
 	// DesktopServiceDeleteFolderProcedure is the procedure name of the DesktopService's DeleteFolder
 	// RPC.
 	DesktopServiceDeleteFolderProcedure = "/syncnest.desktop.v1.DesktopService/DeleteFolder"
@@ -78,6 +80,13 @@ var (
 			Procedure:  DesktopServiceListDirectoryProcedure,
 		}
 	})
+	desktopServiceDeleteEntrySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("DeleteEntry"),
+			Procedure:  DesktopServiceDeleteEntryProcedure,
+		}
+	})
 	desktopServiceDeleteFolderSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -121,6 +130,7 @@ type DesktopServiceClient interface {
 	AddFolder(context.Context, *AddFolderRequest) (*AddFolderResponse, error)
 	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
+	DeleteEntry(context.Context, *DeleteEntryRequest) (*DeleteEntryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	PrepareUpload(context.Context, *PrepareUploadRequest) (*PrepareUploadResponse, error)
 	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
@@ -140,6 +150,7 @@ type DesktopServiceHandler interface {
 	AddFolder(context.Context, *AddFolderRequest) (*AddFolderResponse, error)
 	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
+	DeleteEntry(context.Context, *DeleteEntryRequest) (*DeleteEntryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	PrepareUpload(context.Context, *PrepareUploadRequest) (*PrepareUploadResponse, error)
 	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
@@ -156,6 +167,7 @@ func RegisterDesktopServiceHandler(server *connect.Server, svc DesktopServiceHan
 		connect.Method{Spec: desktopServiceAddFolderSpec(), Handler: adapter.addFolder},
 		connect.Method{Spec: desktopServiceAddDirectorySpec(), Handler: adapter.addDirectory},
 		connect.Method{Spec: desktopServiceListDirectorySpec(), Handler: adapter.listDirectory},
+		connect.Method{Spec: desktopServiceDeleteEntrySpec(), Handler: adapter.deleteEntry},
 		connect.Method{Spec: desktopServiceDeleteFolderSpec(), Handler: adapter.deleteFolder},
 		connect.Method{Spec: desktopServicePrepareUploadSpec(), Handler: adapter.prepareUpload},
 		connect.Method{Spec: desktopServiceCompleteUploadSpec(), Handler: adapter.completeUpload},
@@ -181,6 +193,10 @@ func (UnimplementedDesktopServiceHandler) AddDirectory(context.Context, *AddDire
 
 func (UnimplementedDesktopServiceHandler) ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.ListDirectory is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) DeleteEntry(context.Context, *DeleteEntryRequest) (*DeleteEntryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.DeleteEntry is not implemented")
 }
 
 func (UnimplementedDesktopServiceHandler) DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error) {
@@ -234,6 +250,14 @@ func (c *desktopServiceClient) AddDirectory(ctx context.Context, req *AddDirecto
 func (c *desktopServiceClient) ListDirectory(ctx context.Context, req *ListDirectoryRequest) (*ListDirectoryResponse, error) {
 	var res ListDirectoryResponse
 	if err := c.client.CallUnary(ctx, desktopServiceListDirectorySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) DeleteEntry(ctx context.Context, req *DeleteEntryRequest) (*DeleteEntryResponse, error) {
+	var res DeleteEntryResponse
+	if err := c.client.CallUnary(ctx, desktopServiceDeleteEntrySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -323,6 +347,18 @@ func (h desktopServiceHandler) listDirectory(ctx context.Context, _ connect.Spec
 		return err
 	}
 	res, err := h.svc.ListDirectory(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) deleteEntry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req DeleteEntryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeleteEntry(ctx, &req)
 	if err != nil {
 		return err
 	}
