@@ -18,6 +18,10 @@ export function AddFolder(): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(2652052411);
 }
 
+export function ClipboardFiles(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(4262149701);
+}
+
 export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
     return $Call.ByID(2492004783, rootPath, sourcePaths, destinationDirectoryPath);
 }
@@ -36,6 +40,10 @@ export function DownloadEntry(rootPath: string, path: string): $CancellablePromi
 
 export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<$models.FileDetails | null> {
     return $Call.ByID(15628348, rootPath, path);
+}
+
+export function ImportEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(1508950703, rootPath, sourcePaths, destinationDirectoryPath);
 }
 
 export function ListDirectory(rootPath: string, path: string): $CancellablePromise<$models.DirectoryListing | null> {

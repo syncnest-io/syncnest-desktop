@@ -67,6 +67,8 @@ import {
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
 type ServerConnectionState = 'checking' | 'online' | 'offline'
+type SortField = 'name' | 'kind' | 'size' | 'modifiedAt' | 'syncStatus'
+type SortDirection = 'ascending' | 'descending'
 type UpdateNotice = { tone: 'success' | 'available' | 'error'; message: string }
 type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
@@ -82,7 +84,7 @@ type UploadQueueItem = {
   detail: string
 }
 type MoveConflict = {
-  operation: '复制' | '移动'
+  operation: '复制' | '移动' | '导入'
   sourceNames: string[]
   destinationName: string
   existingNames: string[]
@@ -97,6 +99,9 @@ const preferences = {
   viewMode: 'syncnest.viewMode',
   showHiddenFiles: 'syncnest.showHiddenFiles',
   compactList: 'syncnest.compactList',
+  autoSync: 'syncnest.autoSync',
+  sortField: 'syncnest.sortField',
+  sortDirection: 'syncnest.sortDirection',
   serverURL: 'syncnest.serverUrl',
 } as const
 
@@ -104,9 +109,31 @@ const defaultServerURL = 'http://127.0.0.1:8081'
 const projectURL = 'https://github.com/syncnest-io/syncnest-desktop'
 const releasesURL = `${projectURL}/releases`
 const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
+const externalFilesDroppedEvent = 'syncnest:external-files-dropped'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
 const serverCheckMaxAttempts = 2
+const autoSyncIntervalMS = 30_000
+const autoSyncChangeDelayMS = 500
+const sortFields: Array<{ value: SortField; label: string }> = [
+  { value: 'name', label: '名称' },
+  { value: 'kind', label: '种类' },
+  { value: 'size', label: '大小' },
+  { value: 'modifiedAt', label: '修改日期' },
+  { value: 'syncStatus', label: '同步状态' },
+]
+const nameCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+
+function storedSortField(): SortField {
+  const value = window.localStorage.getItem(preferences.sortField)
+  return sortFields.some((field) => field.value === value) ? value as SortField : 'name'
+}
+
+function storedSortDirection(): SortDirection {
+  return window.localStorage.getItem(preferences.sortDirection) === 'descending'
+    ? 'descending'
+    : 'ascending'
+}
 
 function storedBoolean(key: string, fallback: boolean) {
   const value = window.localStorage.getItem(key)
@@ -116,6 +143,11 @@ function storedBoolean(key: string, fallback: boolean) {
 function compactPath(path: string) {
   const homeMatch = path.match(/^\/Users\/[^/]+/)
   return homeMatch ? path.replace(homeMatch[0], '~') : path
+}
+
+function fileNameFromPath(path: string) {
+  const segments = path.split(/[\\/]/).filter(Boolean)
+  return segments[segments.length - 1] ?? path
 }
 
 function formatSize(size: number) {
@@ -324,6 +356,7 @@ function App() {
   const loadedDirectory = useRef('')
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
+  const autoSyncActive = useRef(false)
   const [appView, setAppView] = useState<AppView>('browser')
   const [authLoading, setAuthLoading] = useState(true)
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
@@ -349,6 +382,14 @@ function App() {
   const [compactList, setCompactList] = useState(() => (
     storedBoolean(preferences.compactList, false)
   ))
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(() => (
+    storedBoolean(preferences.autoSync, false)
+  ))
+  const [sortField, setSortField] = useState<SortField>(storedSortField)
+  const [sortDirection, setSortDirection] = useState<SortDirection>(storedSortDirection)
+  const [autoSyncMessage, setAutoSyncMessage] = useState('已关闭')
+  const [autoSyncError, setAutoSyncError] = useState('')
+  const [autoSyncing, setAutoSyncing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [browserLoading, setBrowserLoading] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -396,6 +437,8 @@ function App() {
   const uploadQueueActive = uploadQueue.some((item) => item.state === 'pending' || item.state === 'uploading')
   const uploadQueueCompleted = uploadQueue.filter((item) => item.state === 'success' || item.state === 'error').length
   const uploadQueueErrors = uploadQueue.filter((item) => item.state === 'error').length
+  const mountedFolderPaths = folders.filter((folder) => folder.mounted).map((folder) => folder.path)
+  const mountedFolderPathsKey = mountedFolderPaths.join('\0')
 
   const loadFolders = async () => {
     try {
@@ -528,10 +571,27 @@ function App() {
     window.localStorage.setItem(preferences.compactList, String(compactList))
   }, [compactList])
 
+  useEffect(() => {
+    window.localStorage.setItem(preferences.autoSync, String(autoSyncEnabled))
+  }, [autoSyncEnabled])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.sortField, sortField)
+  }, [sortField])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.sortDirection, sortDirection)
+  }, [sortDirection])
+
   useEffect(() => () => marqueeCleanupRef.current?.(), [])
 
   useEffect(() => {
-    if (!selectedRoot) return
+    const clearInternalClipboard = () => setEntryClipboard(null)
+    window.addEventListener('blur', clearInternalClipboard)
+    return () => window.removeEventListener('blur', clearInternalClipboard)
+  }, [])
+
+  useEffect(() => {
     return Events.On(folderContentsChangedEvent, (event) => {
       const change = event.data as { rootPath?: unknown } | null
       if (change?.rootPath === selectedRoot) {
@@ -539,6 +599,109 @@ function App() {
       }
     })
   }, [selectedRoot])
+
+  useEffect(() => {
+    if (!autoSyncEnabled) {
+      setAutoSyncMessage('已关闭')
+      setAutoSyncError('')
+      setAutoSyncing(false)
+      return
+    }
+    if (!authSession || serverConnection !== 'online') {
+      setAutoSyncMessage('等待服务器')
+      setAutoSyncing(false)
+      return
+    }
+
+    if (mountedFolderPaths.length === 0) {
+      setAutoSyncMessage('等待关联文件夹')
+      setAutoSyncError('')
+      setAutoSyncing(false)
+      return
+    }
+
+    let cancelled = false
+    const synchronize = async () => {
+      if (autoSyncActive.current) return
+      autoSyncActive.current = true
+      setAutoSyncing(true)
+      setAutoSyncMessage('正在同步')
+      setAutoSyncError('')
+      let changed = 0
+      let conflicts = 0
+      const failures: string[] = []
+      const visited = new Set<string>()
+
+      const synchronizeDirectory = async (rootPath: string, path: string): Promise<void> => {
+        const directoryKey = `${rootPath}\0${path}`
+        if (cancelled || visited.has(directoryKey)) return
+        visited.add(directoryKey)
+
+        let directoryEntries: DirectoryEntry[] = []
+        try {
+          directoryEntries = (await FolderService.ListDirectory(rootPath, path))?.entries ?? []
+        } catch (reason) {
+          failures.push(reason instanceof Error ? reason.message : '读取同步目录失败')
+          return
+        }
+        for (const entry of directoryEntries) {
+          if (cancelled) return
+          try {
+            if (entry.syncStatus === 'upload' && entry.local) {
+              await FolderService.UploadEntry(rootPath, entry.path)
+              changed += 1
+            } else if (entry.syncStatus === 'download') {
+              await FolderService.DownloadEntry(rootPath, entry.path)
+              changed += 1
+            } else if (entry.syncStatus === 'conflict') {
+              conflicts += 1
+            } else if (entry.isDirectory) {
+              await synchronizeDirectory(rootPath, entry.path)
+            }
+          } catch (reason) {
+            failures.push(reason instanceof Error ? reason.message : `同步“${entry.name}”失败`)
+          }
+        }
+      }
+
+      try {
+        for (const rootPath of mountedFolderPaths) {
+          if (cancelled) break
+          await synchronizeDirectory(rootPath, rootPath)
+        }
+        if (cancelled) return
+        if (failures.length > 0) {
+          setAutoSyncMessage('同步失败')
+          setAutoSyncError(failures[0])
+        } else if (conflicts > 0) {
+          setAutoSyncMessage(`${conflicts} 项冲突`)
+          setAutoSyncError('冲突项目需要手动处理')
+        } else if (changed > 0) {
+          setAutoSyncMessage(`已同步 ${changed} 项`)
+          setReloadKey((key) => key + 1)
+        } else {
+          setAutoSyncMessage('已是最新')
+        }
+      } finally {
+        autoSyncActive.current = false
+        if (!cancelled) setAutoSyncing(false)
+      }
+    }
+
+    void synchronize()
+    const interval = window.setInterval(() => void synchronize(), autoSyncIntervalMS)
+    let changeTimer: number | undefined
+    const stopWatchingChanges = Events.On(folderContentsChangedEvent, () => {
+      window.clearTimeout(changeTimer)
+      changeTimer = window.setTimeout(() => void synchronize(), autoSyncChangeDelayMS)
+    })
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+      window.clearTimeout(changeTimer)
+      stopWatchingChanges()
+    }
+  }, [authSession, autoSyncEnabled, mountedFolderPathsKey, serverConnection])
 
   useEffect(() => {
     if (!folderPendingRemoval && !folderPendingDeletion && !folderPendingRename) return
@@ -1105,6 +1268,60 @@ function App() {
     }
   }
 
+  const importExternalEntries = async (
+    rootPath: string,
+    sourcePaths: string[],
+    destinationPath: string,
+    destinationName: string,
+  ) => {
+    if (movingEntry || rootPath !== selectedRoot || sourcePaths.length === 0) return
+    setEntryContextMenu(null)
+    setBrowserContextMenu(null)
+    setMovingEntry(true)
+    setBrowserError('')
+    try {
+      const result = await FolderService.ImportEntries(rootPath, sourcePaths, destinationPath)
+      if (result?.conflict) {
+        setMoveConflict({
+          operation: '导入',
+          sourceNames: sourcePaths.map(fileNameFromPath),
+          destinationName,
+          existingNames: result.existingNames?.length
+            ? result.existingNames
+            : [result.existingName || fileNameFromPath(sourcePaths[0])],
+        })
+        return
+      }
+      if (!result?.moved) throw new Error('导入文件失败')
+      setSelectedEntryPaths([])
+      selectionAnchorPath.current = ''
+      setReloadKey((key) => key + 1)
+    } catch (reason) {
+      setBrowserError(reason instanceof Error ? reason.message : '导入文件失败')
+    } finally {
+      setMovingEntry(false)
+    }
+  }
+
+  const pasteFromSystemClipboard = async (destinationPath: string, destinationName: string) => {
+    if (movingEntry) return
+    if (entryClipboard) {
+      await pasteClipboard(destinationPath, destinationName)
+      return
+    }
+    try {
+      const externalPaths = (await FolderService.ClipboardFiles()) ?? []
+      if (externalPaths.length > 0) {
+        await importExternalEntries(selectedRoot, externalPaths, destinationPath, destinationName)
+        return
+      }
+    } catch (reason) {
+      setBrowserError(reason instanceof Error ? reason.message : '无法读取系统剪贴板')
+      return
+    }
+    setBrowserError('剪贴板中没有可粘贴的文件')
+  }
+
   useEffect(() => {
     if (appView !== 'browser') return
     const handleClipboardShortcut = (event: KeyboardEvent) => {
@@ -1120,10 +1337,10 @@ function App() {
           rootPath: selectedRoot,
           entries: selected.map((entry) => ({ path: entry.path, name: entry.name })),
         })
-      } else if (key === 'v' && entryClipboard && currentPath && currentDirectoryLocal && !movingEntry) {
+      } else if (key === 'v' && currentPath && currentDirectoryLocal && !movingEntry) {
         event.preventDefault()
         const segments = currentPath.split(/[\\/]/).filter(Boolean)
-        void pasteClipboard(currentPath, segments[segments.length - 1] ?? '当前目录')
+        void pasteFromSystemClipboard(currentPath, segments[segments.length - 1] ?? '当前目录')
       }
     }
     window.addEventListener('keydown', handleClipboardShortcut)
@@ -1161,6 +1378,7 @@ function App() {
   }
 
   const moveEntry = async (event: ReactDragEvent, destination: DirectoryEntry) => {
+    if (Array.from(event.dataTransfer.types).includes('Files')) return
     event.preventDefault()
     event.stopPropagation()
     const sources = entries.filter((entry) => draggedEntryPaths.includes(entry.path))
@@ -1205,6 +1423,26 @@ function App() {
     setDropTargetPath('')
   }
 
+  useEffect(() => Events.On(externalFilesDroppedEvent, (event) => {
+    const payload = event.data as {
+      rootPath?: unknown
+      destinationPath?: unknown
+      files?: unknown
+    } | null
+    if (
+      typeof payload?.rootPath !== 'string'
+      || typeof payload.destinationPath !== 'string'
+      || !Array.isArray(payload.files)
+      || !payload.files.every((path) => typeof path === 'string')
+    ) return
+    void importExternalEntries(
+      payload.rootPath,
+      payload.files,
+      payload.destinationPath,
+      fileNameFromPath(payload.destinationPath),
+    )
+  }), [movingEntry, selectedRoot])
+
   const selectedFolder = folders.find((folder) => folder.path === selectedRoot)
   const breadcrumbs = useMemo(
     () => createBreadcrumbs(selectedFolder, currentPath),
@@ -1212,15 +1450,48 @@ function App() {
   )
   const visibleEntries = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase()
-    return entries.filter((entry) => {
+    const filtered = entries.filter((entry) => {
       if (!showHiddenFiles && entry.name.startsWith('.')) return false
       return !keyword || entry.name.toLocaleLowerCase().includes(keyword)
     })
-  }, [entries, query, showHiddenFiles])
+    const compare = (left: DirectoryEntry, right: DirectoryEntry) => {
+      let result = 0
+      switch (sortField) {
+        case 'kind':
+          result = nameCollator.compare(fileKind(left), fileKind(right))
+          break
+        case 'size':
+          result = left.size - right.size
+          break
+        case 'modifiedAt':
+          result = (Date.parse(left.modifiedAt) || 0) - (Date.parse(right.modifiedAt) || 0)
+          break
+        case 'syncStatus':
+          result = nameCollator.compare(syncStatusLabel(left.syncStatus), syncStatusLabel(right.syncStatus))
+          break
+        default:
+          result = nameCollator.compare(left.name, right.name)
+      }
+      if (result === 0 && sortField !== 'name') {
+        result = nameCollator.compare(left.name, right.name)
+      }
+      return sortDirection === 'ascending' ? result : -result
+    }
+    return [...filtered].sort(compare)
+  }, [entries, query, showHiddenFiles, sortDirection, sortField])
   const selectedEntries = visibleEntries.filter((entry) => selectedEntryPaths.includes(entry.path))
   const selectedEntry = selectedEntries.length === 1 ? selectedEntries[0] : undefined
   const hasFilteredEntries = visibleEntries.length !== entries.length
   const canGoUp = breadcrumbs.length > 1
+
+  const changeSortField = (field: SortField) => {
+    if (field === sortField) {
+      setSortDirection((direction) => direction === 'ascending' ? 'descending' : 'ascending')
+      return
+    }
+    setSortField(field)
+    setSortDirection('ascending')
+  }
 
   const selectEntry = (event: ReactMouseEvent, entry: DirectoryEntry) => {
     if (event.shiftKey && selectionAnchorPath.current) {
@@ -1438,6 +1709,25 @@ function App() {
               {serverConnectionContent}
             </div>
           )}
+          <div className="auto-sync-control" title={autoSyncError || autoSyncMessage}>
+            <div className="auto-sync-copy">
+              {autoSyncing ? <RefreshCw className="spin" size={16} /> : <Cloud size={16} />}
+              <div>
+                <strong>自动同步</strong>
+                <span>{autoSyncMessage}</span>
+              </div>
+            </div>
+            <button
+              className={`toggle${autoSyncEnabled ? ' active' : ''}`}
+              type="button"
+              role="switch"
+              aria-checked={autoSyncEnabled}
+              aria-label="自动同步"
+              onClick={() => setAutoSyncEnabled((enabled) => !enabled)}
+            >
+              <span />
+            </button>
+          </div>
           <button
             className={`settings-menu-item${appView === 'settings' ? ' active' : ''}`}
             type="button"
@@ -1759,6 +2049,9 @@ function App() {
             ref={fileBrowserRef}
             className="file-browser"
             aria-label="目录内容"
+            data-file-drop-target={currentDirectoryLocal ? '' : undefined}
+            data-root-path={currentDirectoryLocal ? selectedRoot : undefined}
+            data-destination-path={currentDirectoryLocal ? currentPath : undefined}
             onMouseDown={startMarqueeSelection}
             onContextMenu={showBrowserMenu}
           >
@@ -1794,6 +2087,31 @@ function App() {
                     <span>{uploadQueueCompleted}/{uploadQueue.length}</span>
                   </button>
                 )}
+                <div className="sort-control">
+                  <select
+                    value={sortField}
+                    onChange={(event) => {
+                      setSortField(event.target.value as SortField)
+                      setSortDirection('ascending')
+                    }}
+                    aria-label="排序字段"
+                    title="排序字段"
+                  >
+                    {sortFields.map((field) => (
+                      <option value={field.value} key={field.value}>{field.label}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setSortDirection((direction) => (
+                      direction === 'ascending' ? 'descending' : 'ascending'
+                    ))}
+                    title={sortDirection === 'ascending' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
+                    aria-label={sortDirection === 'ascending' ? '升序排列' : '降序排列'}
+                  >
+                    {sortDirection === 'ascending' ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
+                  </button>
+                </div>
                 <span className="directory-item-count">{visibleEntries.length} 个项目</span>
               </div>
             </div>
@@ -1887,11 +2205,22 @@ function App() {
             ) : viewMode === 'list' ? (
               <div className={`file-table${compactList ? ' compact' : ''}`}>
                 <div className="file-table-header" role="row">
-                  <span>名称</span>
-                  <span>种类</span>
-                  <span>大小</span>
-                  <span>修改日期</span>
-                  <span>同步状态</span>
+                  {sortFields.map((field) => (
+                    <button
+                      className={sortField === field.value ? 'active' : ''}
+                      type="button"
+                      role="columnheader"
+                      key={field.value}
+                      onClick={() => changeSortField(field.value)}
+                      aria-sort={sortField === field.value ? sortDirection : undefined}
+                      title={`按${field.label}${sortField === field.value && sortDirection === 'ascending' ? '降序' : '升序'}排列`}
+                    >
+                      <span>{field.label}</span>
+                      {sortField === field.value && (
+                        sortDirection === 'ascending' ? <ArrowUp size={11} /> : <ArrowDown size={11} />
+                      )}
+                    </button>
+                  ))}
                 </div>
                 <div className="file-table-body">
                   {visibleEntries.map((entry) => (
@@ -1901,6 +2230,9 @@ function App() {
                       role="row"
                       key={entry.path}
                       data-entry-path={entry.path}
+                      data-file-drop-target={entry.local && entry.isDirectory ? '' : undefined}
+                      data-root-path={entry.local && entry.isDirectory ? selectedRoot : undefined}
+                      data-destination-path={entry.local && entry.isDirectory ? entry.path : undefined}
                       draggable={!movingEntry && entry.local}
                       onClick={(event) => selectEntry(event, entry)}
                       onDoubleClick={() => openEntry(entry)}
@@ -1932,6 +2264,9 @@ function App() {
                     type="button"
                     key={entry.path}
                     data-entry-path={entry.path}
+                    data-file-drop-target={entry.local && entry.isDirectory ? '' : undefined}
+                    data-root-path={entry.local && entry.isDirectory ? selectedRoot : undefined}
+                    data-destination-path={entry.local && entry.isDirectory ? entry.path : undefined}
                     draggable={!movingEntry && entry.local}
                     onClick={(event) => selectEntry(event, entry)}
                     onDoubleClick={() => openEntry(entry)}
@@ -1993,11 +2328,11 @@ function App() {
           <button
             type="button"
             role="menuitem"
-            onClick={() => void pasteClipboard(
+            onClick={() => void pasteFromSystemClipboard(
               currentPath,
               breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name ?? '当前目录',
             )}
-            disabled={!currentDirectoryLocal || !entryClipboard || movingEntry || entryClipboard.rootPath !== selectedRoot}
+            disabled={!currentDirectoryLocal || movingEntry}
           >
             <ClipboardPaste size={15} />
             粘贴到当前文件夹
@@ -2172,12 +2507,12 @@ function App() {
             <Scissors size={15} />
             剪切{selectedEntryPaths.length > 1 ? ` ${selectedEntryPaths.length} 个项目` : ''}
           </button>
-          {entryContextMenu.entry.isDirectory && entryClipboard && (
+          {entryContextMenu.entry.isDirectory && entryContextMenu.entry.local && (
             <button
               type="button"
               role="menuitem"
-              onClick={() => void pasteClipboard(entryContextMenu.entry.path, entryContextMenu.entry.name)}
-              disabled={entryClipboard.rootPath !== selectedRoot}
+              onClick={() => void pasteFromSystemClipboard(entryContextMenu.entry.path, entryContextMenu.entry.name)}
+              disabled={movingEntry}
             >
               <ClipboardPaste size={15} />
               粘贴到此文件夹

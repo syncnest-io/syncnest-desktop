@@ -19,6 +19,8 @@ type Service interface {
 	MoveEntry(rootPath, sourcePath, destinationDirectoryPath string) (*model.MoveEntryResult, error)
 	MoveEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
 	CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
+	ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
+	ClipboardFiles() ([]string, error)
 	AddFolder() (*model.Folder, error)
 	MountFolder(remoteFolderID string) (*model.Folder, error)
 }

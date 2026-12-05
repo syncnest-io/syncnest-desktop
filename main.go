@@ -12,6 +12,7 @@ import (
 	"github.com/syncnest-io/syncnest-desktop/internal/transport"
 	"github.com/syncnest-io/syncnest-desktop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 //go:embed all:frontend/dist
@@ -61,7 +62,7 @@ func main() {
 	app.RegisterService(application.NewService(folderService))
 	app.RegisterService(application.NewService(updateService))
 
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:     appConfig.Name,
 		Width:     1080,
 		Height:    700,
@@ -74,6 +75,24 @@ func main() {
 		},
 		BackgroundColour: application.NewRGB(246, 247, 249),
 		URL:              "/",
+		EnableFileDrop:   true,
+	})
+	window.OnWindowEvent(events.Common.WindowFilesDropped, func(event *application.WindowEvent) {
+		details := event.Context().DropTargetDetails()
+		if details == nil {
+			return
+		}
+		rootPath := details.Attributes["data-root-path"]
+		destinationPath := details.Attributes["data-destination-path"]
+		files := event.Context().DroppedFiles()
+		if rootPath == "" || destinationPath == "" || len(files) == 0 {
+			return
+		}
+		app.Event.Emit("syncnest:external-files-dropped", map[string]any{
+			"rootPath":        rootPath,
+			"destinationPath": destinationPath,
+			"files":           files,
+		})
 	})
 
 	if err := app.Run(); err != nil {

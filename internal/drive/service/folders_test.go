@@ -244,6 +244,145 @@ func TestSyncStatusesUseHashAndRevisionInsteadOfTimestamps(t *testing.T) {
 	}
 }
 
+func TestDirectoryRevisionChangeKeepsDirectoryBrowsable(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	directoryPath := filepath.Join(rootPath, "Documents")
+	if err := os.MkdirAll(directoryPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntries: []remoteDirectoryEntry{{
+			ID: "remote-directory", Name: "Documents", IsDirectory: true, Revision: 1,
+		}},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish directory baseline: %v", err)
+	}
+	remote.directoryEntries[0].Revision = 2
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("list changed remote directory: %v", err)
+	}
+	if listing.Entries[0].SyncStatus != "synced" {
+		t.Fatalf("directory status = %q, want synced", listing.Entries[0].SyncStatus)
+	}
+}
+
+func TestDownloadEntryReplacesUnchangedLocalFileWithRemoteUpdate(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	oldContent := []byte("old content")
+	newContent := []byte("new content")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, oldContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldHash := fmt.Sprintf("%x", sha256.Sum256(oldContent))
+	newHash := fmt.Sprintf("%x", sha256.Sum256(newContent))
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+			"": {{ID: "remote-file", Name: "notes.txt", Size: int64(len(oldContent)), Revision: 1, ContentHash: oldHash}},
+		},
+		downloadContents: map[string][]byte{"notes.txt": newContent},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+	remote.directoryEntriesByPath[""][0].Size = int64(len(newContent))
+	remote.directoryEntriesByPath[""][0].Revision = 2
+	remote.directoryEntriesByPath[""][0].ContentHash = newHash
+
+	result, err := service.DownloadEntry(rootPath, filePath)
+	if err != nil {
+		t.Fatalf("download remote update: %v", err)
+	}
+	contents, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != string(newContent) {
+		t.Fatalf("downloaded contents = %q, want %q", contents, newContent)
+	}
+	if result.Files != 1 || result.Bytes != int64(len(newContent)) {
+		t.Fatalf("download result = %#v", result)
+	}
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listing.Entries[0].SyncStatus != "synced" {
+		t.Fatalf("downloaded file status = %q, want synced", listing.Entries[0].SyncStatus)
+	}
+}
+
+func TestDownloadEntryPreservesLocallyChangedFile(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	oldContent := []byte("old content")
+	localContent := []byte("local content")
+	remoteContent := []byte("remote content")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, oldContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldHash := fmt.Sprintf("%x", sha256.Sum256(oldContent))
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+			"": {{ID: "remote-file", Name: "notes.txt", Size: int64(len(oldContent)), Revision: 1, ContentHash: oldHash}},
+		},
+		downloadContents: map[string][]byte{"notes.txt": remoteContent},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+	remote.directoryEntriesByPath[""][0].Size = int64(len(remoteContent))
+	remote.directoryEntriesByPath[""][0].Revision = 2
+	remote.directoryEntriesByPath[""][0].ContentHash = fmt.Sprintf("%x", sha256.Sum256(remoteContent))
+	if err := os.WriteFile(filePath, localContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.DownloadEntry(rootPath, filePath); err == nil || err.Error() != "本地文件与服务端文件存在冲突" {
+		t.Fatalf("download conflict error = %v", err)
+	}
+	contents, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != string(localContent) {
+		t.Fatalf("local contents = %q, want %q", contents, localContent)
+	}
+	if len(remote.downloads) != 0 {
+		t.Fatalf("remote downloads = %#v, want none", remote.downloads)
+	}
+}
+
 func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ map[string]entrySyncBaseline) (*UploadResult, error) {
 	r.uploads = append(r.uploads, path)
 	r.uploadParents = append(r.uploadParents, parentID)
@@ -1548,6 +1687,137 @@ func TestCopyEntriesConflictCreatesNoCopies(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !os.IsNotExist(err) {
 		t.Fatalf("non-conflicting item copied despite batch conflict: %v", err)
+	}
+}
+
+func TestImportEntriesCopiesExternalFilesAndDirectoryTrees(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Imported")
+	externalPath := filepath.Join(tempDir, "External")
+	filePath := filepath.Join(externalPath, "notes.txt")
+	directoryPath := filepath.Join(externalPath, "Documents")
+	nestedPath := filepath.Join(directoryPath, "nested.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directoryPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("notes"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedPath, []byte("nested"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.ImportEntries(rootPath, []string{filePath, directoryPath}, destinationPath)
+	if err != nil {
+		t.Fatalf("import entries: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("import result = %#v, want imported", result)
+	}
+	for path, expected := range map[string]string{
+		filepath.Join(destinationPath, "notes.txt"):               "notes",
+		filepath.Join(destinationPath, "Documents", "nested.txt"): "nested",
+		filePath:   "notes",
+		nestedPath: "nested",
+	} {
+		contents, err := os.ReadFile(path)
+		if err != nil || string(contents) != expected {
+			t.Fatalf("file %q contents = %q, err = %v", path, contents, err)
+		}
+	}
+	var indexedImports int
+	if err := testStoreDB(t, service).QueryRow(
+		`SELECT COUNT(*) FROM file_entries
+		 WHERE relative_path IN ('Imported/notes.txt', 'Imported/Documents/nested.txt')
+		   AND deleted_at IS NULL`,
+	).Scan(&indexedImports); err != nil {
+		t.Fatal(err)
+	}
+	if indexedImports != 2 {
+		t.Fatalf("indexed imported files = %d, want 2", indexedImports)
+	}
+}
+
+func TestImportEntriesConflictCreatesNoCopies(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Imported")
+	externalPath := filepath.Join(tempDir, "External")
+	firstPath := filepath.Join(externalPath, "first.txt")
+	secondPath := filepath.Join(externalPath, "second.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(externalPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range map[string]string{
+		firstPath:  "first",
+		secondPath: "second",
+		filepath.Join(destinationPath, "second.txt"): "existing",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.ImportEntries(rootPath, []string{firstPath, secondPath}, destinationPath)
+	if err != nil {
+		t.Fatalf("check import conflict: %v", err)
+	}
+	if !result.Conflict || result.Moved || len(result.ExistingNames) != 1 || result.ExistingNames[0] != "second.txt" {
+		t.Fatalf("import conflict result = %#v", result)
+	}
+	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("non-conflicting item imported despite batch conflict: %v", err)
+	}
+}
+
+func TestImportEntriesRejectsSymlinksBeforeCopying(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Imported")
+	externalPath := filepath.Join(tempDir, "External")
+	filePath := filepath.Join(externalPath, "first.txt")
+	directoryPath := filepath.Join(externalPath, "Documents")
+	symlinkPath := filepath.Join(directoryPath, "linked.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directoryPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filePath, symlinkPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ImportEntries(rootPath, []string{filePath, directoryPath}, destinationPath); err == nil {
+		t.Fatal("expected import containing a symlink to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("file imported before symlink validation failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(destinationPath, "Documents")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory imported despite symlink rejection: %v", err)
 	}
 }
 

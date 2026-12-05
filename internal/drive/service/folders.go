@@ -526,17 +526,10 @@ func (s *FolderService) applySyncStatuses(
 		if !exists {
 			status := "upload"
 			if hasBaseline {
-				if entries[index].IsDirectory {
-					status = "conflict"
-				} else {
-					contentHash, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, true)
-					if err != nil {
+				status = "conflict"
+				if !entries[index].IsDirectory {
+					if _, err := s.localEntryHash(folderID, relativePath, entries[index], baseline, true); err != nil {
 						return nil, err
-					}
-					if contentHash == baseline.ContentHash {
-						status = "download"
-					} else {
-						status = "conflict"
 					}
 				}
 			}
@@ -554,7 +547,7 @@ func (s *FolderService) applySyncStatuses(
 			continue
 		}
 		if entries[index].IsDirectory {
-			if hasBaseline && (baseline.RemoteEntryID != remoteEntry.ID || baseline.RemoteRevision != remoteEntry.Revision) {
+			if hasBaseline && baseline.RemoteEntryID != remoteEntry.ID {
 				entries[index].SyncStatus = "conflict"
 				if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
 					return nil, err
@@ -825,7 +818,9 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 	return result, nil
 }
 
-// DownloadEntry downloads one server-only file or directory tree into its mounted root.
+// DownloadEntry downloads a server file or directory tree into its mounted root.
+// An existing file is replaced only when its local content still matches the
+// last synchronized baseline and the remote file has changed.
 func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -851,15 +846,20 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(targetPath); err == nil {
-		return nil, errors.New("本地已存在同名项目")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("检查下载目标: %w", err)
+	_, targetErr := os.Lstat(targetPath)
+	targetExists := targetErr == nil
+	if targetErr != nil && !errors.Is(targetErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("检查下载目标: %w", targetErr)
 	}
 
 	root, err := buildDownloadNode(context.Background(), s.remote, registeredFolder.RemoteFolderID, relativePath)
 	if err != nil {
 		return nil, err
+	}
+	if targetExists {
+		if err := s.validateDownloadReplacement(folderID, targetPath, relativePath, root.Remote); err != nil {
+			return nil, err
+		}
 	}
 	createdParents, err := ensureDownloadParents(resolvedRoot, filepath.Dir(targetPath))
 	if err != nil {
@@ -885,13 +885,29 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	if err := s.writeDownloadNode(context.Background(), registeredFolder.RemoteFolderID, root, stagedPath, result); err != nil {
 		return nil, err
 	}
-	if _, err := os.Lstat(targetPath); err == nil {
-		return nil, errors.New("下载期间本地出现了同名项目")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("检查下载目标: %w", err)
-	}
-	if err := os.Rename(stagedPath, targetPath); err != nil {
-		return nil, fmt.Errorf("保存下载项目: %w", err)
+	if targetExists {
+		if err := s.validateDownloadReplacement(folderID, targetPath, relativePath, root.Remote); err != nil {
+			return nil, err
+		}
+		backupPath := filepath.Join(stagingDirectory, ".local-backup")
+		if err := os.Rename(targetPath, backupPath); err != nil {
+			return nil, fmt.Errorf("备份本地文件: %w", err)
+		}
+		if err := os.Rename(stagedPath, targetPath); err != nil {
+			if restoreErr := os.Rename(backupPath, targetPath); restoreErr != nil {
+				return nil, fmt.Errorf("保存下载项目: %w（恢复本地文件失败: %v）", err, restoreErr)
+			}
+			return nil, fmt.Errorf("保存下载项目: %w", err)
+		}
+	} else {
+		if _, err := os.Lstat(targetPath); err == nil {
+			return nil, errors.New("下载期间本地出现了同名项目")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("检查下载目标: %w", err)
+		}
+		if err := os.Rename(stagedPath, targetPath); err != nil {
+			return nil, fmt.Errorf("保存下载项目: %w", err)
+		}
 	}
 	committed = true
 
@@ -902,6 +918,39 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 		return nil, err
 	}
 	return result, nil
+}
+
+func (s *FolderService) validateDownloadReplacement(
+	folderID int64,
+	targetPath, relativePath string,
+	remote remoteDirectoryEntry,
+) error {
+	targetInfo, err := os.Lstat(targetPath)
+	if err != nil {
+		return fmt.Errorf("检查本地文件: %w", err)
+	}
+	if !targetInfo.Mode().IsRegular() || remote.IsDirectory {
+		return errors.New("本地已存在同名项目")
+	}
+	baseline, found, err := s.entries.EntrySyncBaseline(folderID, relativePath)
+	if err != nil {
+		return err
+	}
+	if !found || baseline.ContentHash == "" || remote.ContentHash == "" {
+		return errors.New("本地文件与服务端文件存在冲突")
+	}
+	contentHash, err := hashFile(targetPath)
+	if err != nil {
+		return fmt.Errorf("校验本地文件: %w", err)
+	}
+	localChanged := contentHash != baseline.ContentHash
+	remoteChanged := remote.ID != baseline.RemoteEntryID ||
+		remote.Revision != baseline.RemoteRevision ||
+		remote.ContentHash != baseline.ContentHash
+	if localChanged || !remoteChanged {
+		return errors.New("本地文件与服务端文件存在冲突")
+	}
+	return nil
 }
 
 func resolveDownloadTarget(registeredRoot, resolvedRoot, requestedPath string) (string, string, error) {
@@ -1261,6 +1310,138 @@ func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, desti
 	return &MoveEntryResult{Moved: true}, nil
 }
 
+// ImportEntries copies externally selected files or directories into a registered directory.
+func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	folderID, resolvedRoot, imports, conflict, err := s.prepareEntryImport(rootPath, sourcePaths, destinationDirectoryPath)
+	if err != nil {
+		return nil, err
+	}
+	if conflict != nil {
+		return conflict, nil
+	}
+
+	copied := make([]entryTransfer, 0, len(imports))
+	cleanup := func() {
+		for index := len(copied) - 1; index >= 0; index-- {
+			_ = os.RemoveAll(copied[index].target)
+		}
+	}
+	for _, item := range imports {
+		if err := copyImportedEntry(item.source, item.target); err != nil {
+			_ = os.RemoveAll(item.target)
+			cleanup()
+			return nil, fmt.Errorf("导入文件: %w", err)
+		}
+		copied = append(copied, item)
+	}
+	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+		cleanup()
+		_ = s.replaceFolderIndex(folderID, resolvedRoot)
+		return nil, fmt.Errorf("更新索引失败，导入内容已清理: %w", err)
+	}
+	return &MoveEntryResult{Moved: true}, nil
+}
+
+func (s *FolderService) prepareEntryImport(rootPath string, sourcePaths []string, destinationDirectoryPath string) (int64, string, []entryTransfer, *MoveEntryResult, error) {
+	if len(sourcePaths) == 0 {
+		return 0, "", nil, nil, errors.New("剪贴板或拖放内容中没有文件")
+	}
+	_, folderID, resolvedRoot, resolvedDestination, destinationInfo, err := s.resolveEntry(rootPath, destinationDirectoryPath)
+	if err != nil {
+		return 0, "", nil, nil, err
+	}
+	if !destinationInfo.IsDir() {
+		return 0, "", nil, nil, errors.New("目标位置不是文件夹")
+	}
+
+	transfers := make([]entryTransfer, 0, len(sourcePaths))
+	seenSources := make(map[string]struct{}, len(sourcePaths))
+	seenTargets := make(map[string]struct{}, len(sourcePaths))
+	conflictSet := make(map[string]struct{})
+	conflicts := make([]string, 0)
+	addConflict := func(name string) {
+		if _, exists := conflictSet[name]; exists {
+			return
+		}
+		conflictSet[name] = struct{}{}
+		conflicts = append(conflicts, name)
+	}
+
+	for _, sourcePath := range sourcePaths {
+		absoluteSource, err := filepath.Abs(sourcePath)
+		if err != nil {
+			return 0, "", nil, nil, fmt.Errorf("解析导入路径: %w", err)
+		}
+		absoluteSource = filepath.Clean(absoluteSource)
+		resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(absoluteSource))
+		if err != nil {
+			return 0, "", nil, nil, fmt.Errorf("读取导入文件目录: %w", err)
+		}
+		resolvedSource := filepath.Join(resolvedParent, filepath.Base(absoluteSource))
+		info, err := os.Lstat(resolvedSource)
+		if err != nil {
+			return 0, "", nil, nil, fmt.Errorf("读取导入文件: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return 0, "", nil, nil, fmt.Errorf("不支持导入符号链接 %q", info.Name())
+		}
+		if info.IsDir() && pathWithinRoot(resolvedSource, resolvedDestination) {
+			return 0, "", nil, nil, errors.New("不能将文件夹导入自身或其子目录")
+		}
+		if err := validateImportEntry(resolvedSource); err != nil {
+			return 0, "", nil, nil, err
+		}
+		if _, exists := seenSources[resolvedSource]; exists {
+			continue
+		}
+		seenSources[resolvedSource] = struct{}{}
+
+		targetPath := filepath.Join(resolvedDestination, filepath.Base(absoluteSource))
+		if _, exists := seenTargets[targetPath]; exists {
+			addConflict(filepath.Base(targetPath))
+		}
+		seenTargets[targetPath] = struct{}{}
+		if _, err := os.Lstat(targetPath); err == nil {
+			addConflict(filepath.Base(targetPath))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, "", nil, nil, fmt.Errorf("检查目标位置: %w", err)
+		}
+		transfers = append(transfers, entryTransfer{source: resolvedSource, target: targetPath})
+	}
+
+	if len(conflicts) > 0 {
+		sort.Strings(conflicts)
+		return folderID, resolvedRoot, nil, &MoveEntryResult{
+			Conflict:      true,
+			ExistingName:  conflicts[0],
+			ExistingNames: conflicts,
+		}, nil
+	}
+	return folderID, resolvedRoot, transfers, nil, nil
+}
+
+func validateImportEntry(sourcePath string) error {
+	return filepath.WalkDir(sourcePath, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return fmt.Errorf("读取导入内容: %w", walkErr)
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("不支持导入符号链接 %q", entry.Name())
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return fmt.Errorf("读取导入内容: %w", err)
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return fmt.Errorf("不支持导入特殊文件 %q", entry.Name())
+		}
+		return nil
+	})
+}
+
 func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []string, destinationDirectoryPath string) (int64, string, []entryTransfer, *MoveEntryResult, error) {
 	if len(sourcePaths) == 0 {
 		return 0, "", nil, nil, errors.New("请选择要操作的项目")
@@ -1330,11 +1511,22 @@ func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []stri
 }
 
 func copyEntry(sourcePath, targetPath string) error {
+	return copyEntryWithSymlinks(sourcePath, targetPath, true)
+}
+
+func copyImportedEntry(sourcePath, targetPath string) error {
+	return copyEntryWithSymlinks(sourcePath, targetPath, false)
+}
+
+func copyEntryWithSymlinks(sourcePath, targetPath string, preserveSymlinks bool) error {
 	info, err := os.Lstat(sourcePath)
 	if err != nil {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
+		if !preserveSymlinks {
+			return fmt.Errorf("不支持导入符号链接 %q", info.Name())
+		}
 		linkTarget, err := os.Readlink(sourcePath)
 		if err != nil {
 			return err
@@ -1350,7 +1542,7 @@ func copyEntry(sourcePath, targetPath string) error {
 			return err
 		}
 		for _, entry := range entries {
-			if err := copyEntry(filepath.Join(sourcePath, entry.Name()), filepath.Join(targetPath, entry.Name())); err != nil {
+			if err := copyEntryWithSymlinks(filepath.Join(sourcePath, entry.Name()), filepath.Join(targetPath, entry.Name()), preserveSymlinks); err != nil {
 				return err
 			}
 		}
