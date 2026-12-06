@@ -890,6 +890,18 @@ function App() {
       try {
         const status = await AuthService.CheckServerStatus()
         if (cancelled) return
+        if (status.state === 'unauthenticated') {
+          window.clearTimeout(retryTimer)
+          setAuthError(status.message || '登录已过期，请重新登录')
+          setAuthSession(null)
+          setAppView('browser')
+          setFolders([])
+          setEntries([])
+          setSelectedRoot('')
+          setCurrentPath('')
+          void AuthService.Logout().catch(() => undefined)
+          return
+        }
         if (status.state === 'online') {
           window.clearTimeout(retryTimer)
           serverCheckFailures.current = 0

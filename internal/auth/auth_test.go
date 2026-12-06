@@ -40,15 +40,16 @@ func (s *memoryRefreshTokenStore) Delete(serverURL string) error {
 
 type testDesktopAuthService struct {
 	desktopv1.UnimplementedDesktopAuthServiceHandler
-	t            *testing.T
-	now          time.Time
-	refreshCalls int
-	currentToken string
-	logoutToken  string
-	invalidLogin bool
-	changeToken  string
-	oldPassword  string
-	newPassword  string
+	t                *testing.T
+	now              time.Time
+	refreshCalls     int
+	currentToken     string
+	logoutToken      string
+	invalidLogin     bool
+	changeToken      string
+	oldPassword      string
+	newPassword      string
+	currentUserError error
 }
 
 type testDesktopPingService struct {
@@ -88,6 +89,9 @@ func (s *testDesktopAuthService) RefreshToken(_ context.Context, request *deskto
 }
 
 func (s *testDesktopAuthService) GetCurrentUser(ctx context.Context, _ *desktopv1.DesktopAuthServiceGetCurrentUserRequest) (*desktopv1.DesktopAuthServiceGetCurrentUserResponse, error) {
+	if s.currentUserError != nil {
+		return nil, s.currentUserError
+	}
 	callInfo, ok := connect.CallInfoForServerContext(ctx)
 	if !ok {
 		s.t.Fatal("GetCurrentUser() missing call info")
@@ -243,8 +247,13 @@ func TestNormalizeServerURLRejectsUnsupportedScheme(t *testing.T) {
 }
 
 func TestAuthServiceCheckServerStatusReportsOnline(t *testing.T) {
-	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
+	remote := &testDesktopAuthService{t: t, now: time.Now()}
+	service := newTestAuthService(newMemoryRefreshTokenStore(), remote)
 	service.serverURL = config.DefaultServerURL
+	service.accessToken = "access-token"
+	service.refreshToken = "refresh-1"
+	service.accessTokenExpiresAt = time.Now().Add(time.Hour)
+	service.user = &AuthUser{Username: "alice"}
 	setTestPingClient(service, &testDesktopPingService{response: &desktopv1.PingResponse{
 		ServiceName:   "syncnest-desktop",
 		ServerVersion: "1.2.3",
@@ -259,11 +268,21 @@ func TestAuthServiceCheckServerStatusReportsOnline(t *testing.T) {
 	}
 }
 
+func TestAuthServiceCheckServerStatusReportsUnauthenticatedWithoutSession(t *testing.T) {
+	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
+
+	status := service.CheckServerStatus()
+	if status.State != "unauthenticated" || status.Message != "登录已过期，请重新登录" {
+		t.Fatalf("CheckServerStatus() = %#v", status)
+	}
+}
+
 func TestAuthServiceCheckServerStatusDoesNotClearSessionOnFailure(t *testing.T) {
 	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
 	service.serverURL = config.DefaultServerURL
 	service.accessToken = "access-token"
 	service.refreshToken = "refresh-token"
+	service.accessTokenExpiresAt = time.Now().Add(time.Hour)
 	service.user = &AuthUser{Username: "alice"}
 	setTestPingClient(service, &testDesktopPingService{err: connect.NewError(connect.CodeUnavailable, "offline")})
 
@@ -273,6 +292,33 @@ func TestAuthServiceCheckServerStatusDoesNotClearSessionOnFailure(t *testing.T) 
 	}
 	if service.serverURL != config.DefaultServerURL || service.accessToken != "access-token" || service.refreshToken != "refresh-token" || service.user == nil {
 		t.Fatalf("CheckServerStatus() changed session state: %#v", service)
+	}
+}
+
+func TestAuthServiceCheckServerStatusReportsUnauthenticated(t *testing.T) {
+	remote := &testDesktopAuthService{
+		t:                t,
+		now:              time.Now(),
+		currentUserError: connect.NewError(connect.CodeUnauthenticated, "expired token"),
+	}
+	tokens := newMemoryRefreshTokenStore()
+	tokens.tokens[config.DefaultServerURL] = "invalid-refresh-token"
+	service := newTestAuthService(tokens, remote)
+	service.serverURL = config.DefaultServerURL
+	service.accessToken = "expired-access-token"
+	service.refreshToken = "invalid-refresh-token"
+	service.accessTokenExpiresAt = time.Now().Add(time.Hour)
+	service.user = &AuthUser{Username: "alice"}
+	setTestPingClient(service, &testDesktopPingService{response: &desktopv1.PingResponse{
+		ServiceName: "syncnest-desktop",
+	}})
+
+	status := service.CheckServerStatus()
+	if status.State != "unauthenticated" || status.Message != "登录已过期，请重新登录" {
+		t.Fatalf("CheckServerStatus() = %#v", status)
+	}
+	if service.serverURL != "" || service.accessToken != "" || service.refreshToken != "" || service.user != nil {
+		t.Fatalf("CheckServerStatus() did not clear expired session: %#v", service)
 	}
 }
 

@@ -24,7 +24,9 @@ const (
 )
 
 var (
-	errNotAuthenticated = errors.New("尚未登录 SyncNest Server")
+	errNotAuthenticated  = errors.New("尚未登录 SyncNest Server")
+	errSessionExpired    = errors.New("登录已过期，请重新登录")
+	errServerUnavailable = errors.New("无法连接 SyncNest Server")
 )
 
 type desktopAuthClientFactory func(baseURL string) desktopv1.DesktopAuthServiceClient
@@ -88,7 +90,7 @@ func newAuthService(
 	}
 }
 
-// CheckServerStatus probes the desktop RPC endpoint without changing authentication state.
+// CheckServerStatus probes the desktop RPC endpoint and verifies the active session.
 func (s *AuthService) CheckServerStatus() ServerStatus {
 	checkedAt := time.Now().UTC()
 	status := ServerStatus{
@@ -96,7 +98,12 @@ func (s *AuthService) CheckServerStatus() ServerStatus {
 		CheckedAt: checkedAt.Format(time.RFC3339),
 	}
 	serverURL := s.ServerURL()
-	if serverURL == "" || s.newPingClient == nil {
+	if serverURL == "" {
+		status.State = "unauthenticated"
+		status.Message = "登录已过期，请重新登录"
+		return status
+	}
+	if s.newPingClient == nil {
 		status.Message = "未配置 SyncNest Server"
 		return status
 	}
@@ -104,14 +111,44 @@ func (s *AuthService) CheckServerStatus() ServerStatus {
 	ctx, cancel := context.WithTimeout(context.Background(), serverPingTimeout)
 	defer cancel()
 	startedAt := time.Now()
-	response, err := s.newPingClient(serverURL).Ping(ctx, &desktopv1.PingRequest{})
+	accessToken, err := s.AccessToken(ctx)
+	if err != nil {
+		setServerStatusError(&status, err)
+		return status
+	}
+
+	ping := func(token string) (*desktopv1.PingResponse, error) {
+		requestContext, callInfo := connect.NewClientContext(ctx)
+		callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+		return s.newPingClient(serverURL).Ping(requestContext, &desktopv1.PingRequest{})
+	}
+	response, err := ping(accessToken)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		accessToken, err = s.ForceRefresh(ctx)
+		if err == nil {
+			response, err = ping(accessToken)
+		}
+	}
 	status.LatencyMS = time.Since(startedAt).Milliseconds()
 	if err != nil {
-		status.Message = serverStatusError(err)
+		setServerStatusError(&status, err)
 		return status
 	}
 	if response.GetServiceName() != "syncnest-desktop" {
 		status.Message = "服务器响应无效"
+		return status
+	}
+
+	_, err = currentDesktopUser(ctx, s.newClient(serverURL), accessToken)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		accessToken, err = s.ForceRefresh(ctx)
+		if err == nil {
+			_, err = currentDesktopUser(ctx, s.newClient(serverURL), accessToken)
+		}
+	}
+	status.LatencyMS = time.Since(startedAt).Milliseconds()
+	if err != nil {
+		setServerStatusError(&status, err)
 		return status
 	}
 
@@ -185,7 +222,7 @@ func (s *AuthService) RestoreSession(serverURL string) (*AuthSession, error) {
 	if err != nil {
 		if connect.CodeOf(err) == connect.CodeUnauthenticated {
 			_ = s.tokens.Delete(normalizedURL)
-			return nil, errors.New("登录已过期，请重新登录")
+			return nil, errSessionExpired
 		}
 		return nil, desktopAuthError(err, "恢复登录失败")
 	}
@@ -344,7 +381,7 @@ func (s *AuthService) refreshLocked(ctx context.Context) error {
 		if connect.CodeOf(err) == connect.CodeUnauthenticated {
 			_ = s.tokens.Delete(s.serverURL)
 			s.clearLocked()
-			return errors.New("登录已过期，请重新登录")
+			return errSessionExpired
 		}
 		return desktopAuthError(err, "刷新登录失败")
 	}
@@ -514,7 +551,7 @@ func desktopAuthError(err error, fallback string) error {
 	case connect.CodeUnauthenticated:
 		return errors.New("用户名或密码错误，或者登录已过期")
 	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
-		return errors.New("无法连接 SyncNest Server")
+		return errServerUnavailable
 	default:
 		return errors.New(fallback)
 	}
@@ -542,4 +579,17 @@ func serverStatusError(err error) string {
 	default:
 		return "服务器响应异常"
 	}
+}
+
+func setServerStatusError(status *ServerStatus, err error) {
+	if errors.Is(err, errNotAuthenticated) || errors.Is(err, errSessionExpired) || connect.CodeOf(err) == connect.CodeUnauthenticated {
+		status.State = "unauthenticated"
+		status.Message = "登录已过期，请重新登录"
+		return
+	}
+	if errors.Is(err, errServerUnavailable) {
+		status.Message = errServerUnavailable.Error()
+		return
+	}
+	status.Message = serverStatusError(err)
 }
