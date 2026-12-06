@@ -595,6 +595,310 @@ func (x *PrepareDownloadResponse) GetExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+type PutBlobVariantRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EntryId       string                 `protobuf:"bytes,1,opt,name=entry_id,json=entryId,proto3" json:"entry_id,omitempty"`
+	EntryRevision uint64                 `protobuf:"varint,2,opt,name=entry_revision,json=entryRevision,proto3" json:"entry_revision,omitempty"`
+	Variant       string                 `protobuf:"bytes,3,opt,name=variant,proto3" json:"variant,omitempty"`
+	Content       []byte                 `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
+	ContentHash   string                 `protobuf:"bytes,5,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	MediaType     string                 `protobuf:"bytes,6,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	Width         uint32                 `protobuf:"varint,7,opt,name=width,proto3" json:"width,omitempty"`
+	Height        uint32                 `protobuf:"varint,8,opt,name=height,proto3" json:"height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutBlobVariantRequest) Reset() {
+	*x = PutBlobVariantRequest{}
+	mi := &file_desktop_v1_service_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutBlobVariantRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutBlobVariantRequest) ProtoMessage() {}
+
+func (x *PutBlobVariantRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_service_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutBlobVariantRequest.ProtoReflect.Descriptor instead.
+func (*PutBlobVariantRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *PutBlobVariantRequest) GetEntryId() string {
+	if x != nil {
+		return x.EntryId
+	}
+	return ""
+}
+
+func (x *PutBlobVariantRequest) GetEntryRevision() uint64 {
+	if x != nil {
+		return x.EntryRevision
+	}
+	return 0
+}
+
+func (x *PutBlobVariantRequest) GetVariant() string {
+	if x != nil {
+		return x.Variant
+	}
+	return ""
+}
+
+func (x *PutBlobVariantRequest) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
+func (x *PutBlobVariantRequest) GetContentHash() string {
+	if x != nil {
+		return x.ContentHash
+	}
+	return ""
+}
+
+func (x *PutBlobVariantRequest) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
+func (x *PutBlobVariantRequest) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *PutBlobVariantRequest) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+type PutBlobVariantResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Variant       string                 `protobuf:"bytes,1,opt,name=variant,proto3" json:"variant,omitempty"`
+	MediaType     string                 `protobuf:"bytes,2,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	Width         uint32                 `protobuf:"varint,3,opt,name=width,proto3" json:"width,omitempty"`
+	Height        uint32                 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PutBlobVariantResponse) Reset() {
+	*x = PutBlobVariantResponse{}
+	mi := &file_desktop_v1_service_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutBlobVariantResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutBlobVariantResponse) ProtoMessage() {}
+
+func (x *PutBlobVariantResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_service_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutBlobVariantResponse.ProtoReflect.Descriptor instead.
+func (*PutBlobVariantResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *PutBlobVariantResponse) GetVariant() string {
+	if x != nil {
+		return x.Variant
+	}
+	return ""
+}
+
+func (x *PutBlobVariantResponse) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
+func (x *PutBlobVariantResponse) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *PutBlobVariantResponse) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+type GetBlobVariantRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FolderId      string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
+	RelativePath  string                 `protobuf:"bytes,2,opt,name=relative_path,json=relativePath,proto3" json:"relative_path,omitempty"`
+	Variant       string                 `protobuf:"bytes,3,opt,name=variant,proto3" json:"variant,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBlobVariantRequest) Reset() {
+	*x = GetBlobVariantRequest{}
+	mi := &file_desktop_v1_service_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBlobVariantRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBlobVariantRequest) ProtoMessage() {}
+
+func (x *GetBlobVariantRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_service_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBlobVariantRequest.ProtoReflect.Descriptor instead.
+func (*GetBlobVariantRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *GetBlobVariantRequest) GetFolderId() string {
+	if x != nil {
+		return x.FolderId
+	}
+	return ""
+}
+
+func (x *GetBlobVariantRequest) GetRelativePath() string {
+	if x != nil {
+		return x.RelativePath
+	}
+	return ""
+}
+
+func (x *GetBlobVariantRequest) GetVariant() string {
+	if x != nil {
+		return x.Variant
+	}
+	return ""
+}
+
+type GetBlobVariantResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Content       []byte                 `protobuf:"bytes,1,opt,name=content,proto3" json:"content,omitempty"`
+	Variant       string                 `protobuf:"bytes,2,opt,name=variant,proto3" json:"variant,omitempty"`
+	MediaType     string                 `protobuf:"bytes,3,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	Width         uint32                 `protobuf:"varint,4,opt,name=width,proto3" json:"width,omitempty"`
+	Height        uint32                 `protobuf:"varint,5,opt,name=height,proto3" json:"height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetBlobVariantResponse) Reset() {
+	*x = GetBlobVariantResponse{}
+	mi := &file_desktop_v1_service_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetBlobVariantResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetBlobVariantResponse) ProtoMessage() {}
+
+func (x *GetBlobVariantResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_service_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetBlobVariantResponse.ProtoReflect.Descriptor instead.
+func (*GetBlobVariantResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *GetBlobVariantResponse) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
+func (x *GetBlobVariantResponse) GetVariant() string {
+	if x != nil {
+		return x.Variant
+	}
+	return ""
+}
+
+func (x *GetBlobVariantResponse) GetMediaType() string {
+	if x != nil {
+		return x.MediaType
+	}
+	return ""
+}
+
+func (x *GetBlobVariantResponse) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *GetBlobVariantResponse) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
 type DriveEntry struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	Id         string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -615,7 +919,7 @@ type DriveEntry struct {
 
 func (x *DriveEntry) Reset() {
 	*x = DriveEntry{}
-	mi := &file_desktop_v1_service_proto_msgTypes[10]
+	mi := &file_desktop_v1_service_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -627,7 +931,7 @@ func (x *DriveEntry) String() string {
 func (*DriveEntry) ProtoMessage() {}
 
 func (x *DriveEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[10]
+	mi := &file_desktop_v1_service_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -640,7 +944,7 @@ func (x *DriveEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DriveEntry.ProtoReflect.Descriptor instead.
 func (*DriveEntry) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{10}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DriveEntry) GetId() string {
@@ -723,7 +1027,7 @@ type AddFolderRequest struct {
 
 func (x *AddFolderRequest) Reset() {
 	*x = AddFolderRequest{}
-	mi := &file_desktop_v1_service_proto_msgTypes[11]
+	mi := &file_desktop_v1_service_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -735,7 +1039,7 @@ func (x *AddFolderRequest) String() string {
 func (*AddFolderRequest) ProtoMessage() {}
 
 func (x *AddFolderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[11]
+	mi := &file_desktop_v1_service_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -748,7 +1052,7 @@ func (x *AddFolderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddFolderRequest.ProtoReflect.Descriptor instead.
 func (*AddFolderRequest) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{11}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *AddFolderRequest) GetName() string {
@@ -774,7 +1078,7 @@ type AddFolderResponse struct {
 
 func (x *AddFolderResponse) Reset() {
 	*x = AddFolderResponse{}
-	mi := &file_desktop_v1_service_proto_msgTypes[12]
+	mi := &file_desktop_v1_service_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -786,7 +1090,7 @@ func (x *AddFolderResponse) String() string {
 func (*AddFolderResponse) ProtoMessage() {}
 
 func (x *AddFolderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[12]
+	mi := &file_desktop_v1_service_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -799,7 +1103,7 @@ func (x *AddFolderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddFolderResponse.ProtoReflect.Descriptor instead.
 func (*AddFolderResponse) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{12}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AddFolderResponse) GetFolder() *Folder {
@@ -822,7 +1126,7 @@ type AddDirectoryRequest struct {
 
 func (x *AddDirectoryRequest) Reset() {
 	*x = AddDirectoryRequest{}
-	mi := &file_desktop_v1_service_proto_msgTypes[13]
+	mi := &file_desktop_v1_service_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -834,7 +1138,7 @@ func (x *AddDirectoryRequest) String() string {
 func (*AddDirectoryRequest) ProtoMessage() {}
 
 func (x *AddDirectoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[13]
+	mi := &file_desktop_v1_service_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -847,7 +1151,7 @@ func (x *AddDirectoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddDirectoryRequest.ProtoReflect.Descriptor instead.
 func (*AddDirectoryRequest) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{13}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *AddDirectoryRequest) GetFolderId() string {
@@ -887,7 +1191,7 @@ type AddDirectoryResponse struct {
 
 func (x *AddDirectoryResponse) Reset() {
 	*x = AddDirectoryResponse{}
-	mi := &file_desktop_v1_service_proto_msgTypes[14]
+	mi := &file_desktop_v1_service_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -899,7 +1203,7 @@ func (x *AddDirectoryResponse) String() string {
 func (*AddDirectoryResponse) ProtoMessage() {}
 
 func (x *AddDirectoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[14]
+	mi := &file_desktop_v1_service_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -912,7 +1216,7 @@ func (x *AddDirectoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddDirectoryResponse.ProtoReflect.Descriptor instead.
 func (*AddDirectoryResponse) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{14}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *AddDirectoryResponse) GetEntry() *DriveEntry {
@@ -934,7 +1238,7 @@ type ListDirectoryRequest struct {
 
 func (x *ListDirectoryRequest) Reset() {
 	*x = ListDirectoryRequest{}
-	mi := &file_desktop_v1_service_proto_msgTypes[15]
+	mi := &file_desktop_v1_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -946,7 +1250,7 @@ func (x *ListDirectoryRequest) String() string {
 func (*ListDirectoryRequest) ProtoMessage() {}
 
 func (x *ListDirectoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[15]
+	mi := &file_desktop_v1_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -959,7 +1263,7 @@ func (x *ListDirectoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDirectoryRequest.ProtoReflect.Descriptor instead.
 func (*ListDirectoryRequest) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{15}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListDirectoryRequest) GetFolderId() string {
@@ -985,7 +1289,7 @@ type ListDirectoryResponse struct {
 
 func (x *ListDirectoryResponse) Reset() {
 	*x = ListDirectoryResponse{}
-	mi := &file_desktop_v1_service_proto_msgTypes[16]
+	mi := &file_desktop_v1_service_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -997,7 +1301,7 @@ func (x *ListDirectoryResponse) String() string {
 func (*ListDirectoryResponse) ProtoMessage() {}
 
 func (x *ListDirectoryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[16]
+	mi := &file_desktop_v1_service_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1010,7 +1314,7 @@ func (x *ListDirectoryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListDirectoryResponse.ProtoReflect.Descriptor instead.
 func (*ListDirectoryResponse) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{16}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ListDirectoryResponse) GetEntries() []*DriveEntry {
@@ -1041,7 +1345,7 @@ type EntryChange struct {
 
 func (x *EntryChange) Reset() {
 	*x = EntryChange{}
-	mi := &file_desktop_v1_service_proto_msgTypes[17]
+	mi := &file_desktop_v1_service_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1053,7 +1357,7 @@ func (x *EntryChange) String() string {
 func (*EntryChange) ProtoMessage() {}
 
 func (x *EntryChange) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[17]
+	mi := &file_desktop_v1_service_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1066,7 +1370,7 @@ func (x *EntryChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EntryChange.ProtoReflect.Descriptor instead.
 func (*EntryChange) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{17}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *EntryChange) GetSequence() uint64 {
@@ -1131,7 +1435,7 @@ type ListEntryChangesRequest struct {
 
 func (x *ListEntryChangesRequest) Reset() {
 	*x = ListEntryChangesRequest{}
-	mi := &file_desktop_v1_service_proto_msgTypes[18]
+	mi := &file_desktop_v1_service_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1143,7 +1447,7 @@ func (x *ListEntryChangesRequest) String() string {
 func (*ListEntryChangesRequest) ProtoMessage() {}
 
 func (x *ListEntryChangesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[18]
+	mi := &file_desktop_v1_service_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1156,7 +1460,7 @@ func (x *ListEntryChangesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEntryChangesRequest.ProtoReflect.Descriptor instead.
 func (*ListEntryChangesRequest) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{18}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ListEntryChangesRequest) GetFolderId() string {
@@ -1192,7 +1496,7 @@ type ListEntryChangesResponse struct {
 
 func (x *ListEntryChangesResponse) Reset() {
 	*x = ListEntryChangesResponse{}
-	mi := &file_desktop_v1_service_proto_msgTypes[19]
+	mi := &file_desktop_v1_service_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1204,7 +1508,7 @@ func (x *ListEntryChangesResponse) String() string {
 func (*ListEntryChangesResponse) ProtoMessage() {}
 
 func (x *ListEntryChangesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[19]
+	mi := &file_desktop_v1_service_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1217,7 +1521,7 @@ func (x *ListEntryChangesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEntryChangesResponse.ProtoReflect.Descriptor instead.
 func (*ListEntryChangesResponse) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{19}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListEntryChangesResponse) GetChanges() []*EntryChange {
@@ -1252,7 +1556,7 @@ type DeleteEntryRequest struct {
 
 func (x *DeleteEntryRequest) Reset() {
 	*x = DeleteEntryRequest{}
-	mi := &file_desktop_v1_service_proto_msgTypes[20]
+	mi := &file_desktop_v1_service_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1264,7 +1568,7 @@ func (x *DeleteEntryRequest) String() string {
 func (*DeleteEntryRequest) ProtoMessage() {}
 
 func (x *DeleteEntryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[20]
+	mi := &file_desktop_v1_service_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1277,7 +1581,7 @@ func (x *DeleteEntryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEntryRequest.ProtoReflect.Descriptor instead.
 func (*DeleteEntryRequest) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{20}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *DeleteEntryRequest) GetFolderId() string {
@@ -1309,7 +1613,7 @@ type DeleteEntryResponse struct {
 
 func (x *DeleteEntryResponse) Reset() {
 	*x = DeleteEntryResponse{}
-	mi := &file_desktop_v1_service_proto_msgTypes[21]
+	mi := &file_desktop_v1_service_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1321,7 +1625,7 @@ func (x *DeleteEntryResponse) String() string {
 func (*DeleteEntryResponse) ProtoMessage() {}
 
 func (x *DeleteEntryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[21]
+	mi := &file_desktop_v1_service_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1334,7 +1638,7 @@ func (x *DeleteEntryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEntryResponse.ProtoReflect.Descriptor instead.
 func (*DeleteEntryResponse) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{21}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{25}
 }
 
 type DeleteFolderRequest struct {
@@ -1347,7 +1651,7 @@ type DeleteFolderRequest struct {
 
 func (x *DeleteFolderRequest) Reset() {
 	*x = DeleteFolderRequest{}
-	mi := &file_desktop_v1_service_proto_msgTypes[22]
+	mi := &file_desktop_v1_service_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1359,7 +1663,7 @@ func (x *DeleteFolderRequest) String() string {
 func (*DeleteFolderRequest) ProtoMessage() {}
 
 func (x *DeleteFolderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[22]
+	mi := &file_desktop_v1_service_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1372,7 +1676,7 @@ func (x *DeleteFolderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteFolderRequest.ProtoReflect.Descriptor instead.
 func (*DeleteFolderRequest) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{22}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DeleteFolderRequest) GetFolderId() string {
@@ -1397,7 +1701,7 @@ type DeleteFolderResponse struct {
 
 func (x *DeleteFolderResponse) Reset() {
 	*x = DeleteFolderResponse{}
-	mi := &file_desktop_v1_service_proto_msgTypes[23]
+	mi := &file_desktop_v1_service_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1409,7 +1713,7 @@ func (x *DeleteFolderResponse) String() string {
 func (*DeleteFolderResponse) ProtoMessage() {}
 
 func (x *DeleteFolderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_desktop_v1_service_proto_msgTypes[23]
+	mi := &file_desktop_v1_service_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1422,7 +1726,7 @@ func (x *DeleteFolderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteFolderResponse.ProtoReflect.Descriptor instead.
 func (*DeleteFolderResponse) Descriptor() ([]byte, []int) {
-	return file_desktop_v1_service_proto_rawDescGZIP(), []int{23}
+	return file_desktop_v1_service_proto_rawDescGZIP(), []int{27}
 }
 
 var File_desktop_v1_service_proto protoreflect.FileDescriptor
@@ -1471,7 +1775,34 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x05entry\x18\x01 \x01(\v2\x1f.syncnest.desktop.v1.DriveEntryR\x05entry\x12!\n" +
 	"\fdownload_url\x18\x02 \x01(\tR\vdownloadUrl\x129\n" +
 	"\n" +
-	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xad\x02\n" +
+	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xfd\x01\n" +
+	"\x15PutBlobVariantRequest\x12\x19\n" +
+	"\bentry_id\x18\x01 \x01(\tR\aentryId\x12%\n" +
+	"\x0eentry_revision\x18\x02 \x01(\x04R\rentryRevision\x12\x18\n" +
+	"\avariant\x18\x03 \x01(\tR\avariant\x12\x18\n" +
+	"\acontent\x18\x04 \x01(\fR\acontent\x12!\n" +
+	"\fcontent_hash\x18\x05 \x01(\tR\vcontentHash\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\x06 \x01(\tR\tmediaType\x12\x14\n" +
+	"\x05width\x18\a \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\b \x01(\rR\x06height\"\x7f\n" +
+	"\x16PutBlobVariantResponse\x12\x18\n" +
+	"\avariant\x18\x01 \x01(\tR\avariant\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\x02 \x01(\tR\tmediaType\x12\x14\n" +
+	"\x05width\x18\x03 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\rR\x06height\"s\n" +
+	"\x15GetBlobVariantRequest\x12\x1b\n" +
+	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12#\n" +
+	"\rrelative_path\x18\x02 \x01(\tR\frelativePath\x12\x18\n" +
+	"\avariant\x18\x03 \x01(\tR\avariant\"\x99\x01\n" +
+	"\x16GetBlobVariantResponse\x12\x18\n" +
+	"\acontent\x18\x01 \x01(\fR\acontent\x12\x18\n" +
+	"\avariant\x18\x02 \x01(\tR\avariant\x12\x1d\n" +
+	"\n" +
+	"media_type\x18\x03 \x01(\tR\tmediaType\x12\x14\n" +
+	"\x05width\x18\x04 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x05 \x01(\rR\x06height\"\xad\x02\n" +
 	"\n" +
 	"DriveEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
@@ -1532,7 +1863,8 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x13DeleteFolderRequest\x12\x1b\n" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12+\n" +
 	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\"\x16\n" +
-	"\x14DeleteFolderResponse2\xe1\b\n" +
+	"\x14DeleteFolderResponse2\xb7\n" +
+	"\n" +
 	"\x0eDesktopService\x12K\n" +
 	"\x04Ping\x12 .syncnest.desktop.v1.PingRequest\x1a!.syncnest.desktop.v1.PingResponse\x12Z\n" +
 	"\tAddFolder\x12%.syncnest.desktop.v1.AddFolderRequest\x1a&.syncnest.desktop.v1.AddFolderResponse\x12c\n" +
@@ -1544,7 +1876,9 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\rPrepareUpload\x12).syncnest.desktop.v1.PrepareUploadRequest\x1a*.syncnest.desktop.v1.PrepareUploadResponse\x12i\n" +
 	"\x0eCompleteUpload\x12*.syncnest.desktop.v1.CompleteUploadRequest\x1a+.syncnest.desktop.v1.CompleteUploadResponse\x12`\n" +
 	"\vAbortUpload\x12'.syncnest.desktop.v1.AbortUploadRequest\x1a(.syncnest.desktop.v1.AbortUploadResponse\x12l\n" +
-	"\x0fPrepareDownload\x12+.syncnest.desktop.v1.PrepareDownloadRequest\x1a,.syncnest.desktop.v1.PrepareDownloadResponseB\xe6\x01\n" +
+	"\x0fPrepareDownload\x12+.syncnest.desktop.v1.PrepareDownloadRequest\x1a,.syncnest.desktop.v1.PrepareDownloadResponse\x12i\n" +
+	"\x0ePutBlobVariant\x12*.syncnest.desktop.v1.PutBlobVariantRequest\x1a+.syncnest.desktop.v1.PutBlobVariantResponse\x12i\n" +
+	"\x0eGetBlobVariant\x12*.syncnest.desktop.v1.GetBlobVariantRequest\x1a+.syncnest.desktop.v1.GetBlobVariantResponseB\xe6\x01\n" +
 	"\x17com.syncnest.desktop.v1B\fServiceProtoP\x01ZOgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1;desktopv1\xa2\x02\x03SDX\xaa\x02\x13Syncnest.Desktop.V1\xca\x02\x13Syncnest\\Desktop\\V1\xe2\x02\x1fSyncnest\\Desktop\\V1\\GPBMetadata\xea\x02\x15Syncnest::Desktop::V1b\x06proto3"
 
 var (
@@ -1559,7 +1893,7 @@ func file_desktop_v1_service_proto_rawDescGZIP() []byte {
 	return file_desktop_v1_service_proto_rawDescData
 }
 
-var file_desktop_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_desktop_v1_service_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_desktop_v1_service_proto_goTypes = []any{
 	(*PingRequest)(nil),              // 0: syncnest.desktop.v1.PingRequest
 	(*PingResponse)(nil),             // 1: syncnest.desktop.v1.PingResponse
@@ -1571,62 +1905,70 @@ var file_desktop_v1_service_proto_goTypes = []any{
 	(*AbortUploadResponse)(nil),      // 7: syncnest.desktop.v1.AbortUploadResponse
 	(*PrepareDownloadRequest)(nil),   // 8: syncnest.desktop.v1.PrepareDownloadRequest
 	(*PrepareDownloadResponse)(nil),  // 9: syncnest.desktop.v1.PrepareDownloadResponse
-	(*DriveEntry)(nil),               // 10: syncnest.desktop.v1.DriveEntry
-	(*AddFolderRequest)(nil),         // 11: syncnest.desktop.v1.AddFolderRequest
-	(*AddFolderResponse)(nil),        // 12: syncnest.desktop.v1.AddFolderResponse
-	(*AddDirectoryRequest)(nil),      // 13: syncnest.desktop.v1.AddDirectoryRequest
-	(*AddDirectoryResponse)(nil),     // 14: syncnest.desktop.v1.AddDirectoryResponse
-	(*ListDirectoryRequest)(nil),     // 15: syncnest.desktop.v1.ListDirectoryRequest
-	(*ListDirectoryResponse)(nil),    // 16: syncnest.desktop.v1.ListDirectoryResponse
-	(*EntryChange)(nil),              // 17: syncnest.desktop.v1.EntryChange
-	(*ListEntryChangesRequest)(nil),  // 18: syncnest.desktop.v1.ListEntryChangesRequest
-	(*ListEntryChangesResponse)(nil), // 19: syncnest.desktop.v1.ListEntryChangesResponse
-	(*DeleteEntryRequest)(nil),       // 20: syncnest.desktop.v1.DeleteEntryRequest
-	(*DeleteEntryResponse)(nil),      // 21: syncnest.desktop.v1.DeleteEntryResponse
-	(*DeleteFolderRequest)(nil),      // 22: syncnest.desktop.v1.DeleteFolderRequest
-	(*DeleteFolderResponse)(nil),     // 23: syncnest.desktop.v1.DeleteFolderResponse
-	(*timestamppb.Timestamp)(nil),    // 24: google.protobuf.Timestamp
-	(*Folder)(nil),                   // 25: syncnest.desktop.v1.Folder
+	(*PutBlobVariantRequest)(nil),    // 10: syncnest.desktop.v1.PutBlobVariantRequest
+	(*PutBlobVariantResponse)(nil),   // 11: syncnest.desktop.v1.PutBlobVariantResponse
+	(*GetBlobVariantRequest)(nil),    // 12: syncnest.desktop.v1.GetBlobVariantRequest
+	(*GetBlobVariantResponse)(nil),   // 13: syncnest.desktop.v1.GetBlobVariantResponse
+	(*DriveEntry)(nil),               // 14: syncnest.desktop.v1.DriveEntry
+	(*AddFolderRequest)(nil),         // 15: syncnest.desktop.v1.AddFolderRequest
+	(*AddFolderResponse)(nil),        // 16: syncnest.desktop.v1.AddFolderResponse
+	(*AddDirectoryRequest)(nil),      // 17: syncnest.desktop.v1.AddDirectoryRequest
+	(*AddDirectoryResponse)(nil),     // 18: syncnest.desktop.v1.AddDirectoryResponse
+	(*ListDirectoryRequest)(nil),     // 19: syncnest.desktop.v1.ListDirectoryRequest
+	(*ListDirectoryResponse)(nil),    // 20: syncnest.desktop.v1.ListDirectoryResponse
+	(*EntryChange)(nil),              // 21: syncnest.desktop.v1.EntryChange
+	(*ListEntryChangesRequest)(nil),  // 22: syncnest.desktop.v1.ListEntryChangesRequest
+	(*ListEntryChangesResponse)(nil), // 23: syncnest.desktop.v1.ListEntryChangesResponse
+	(*DeleteEntryRequest)(nil),       // 24: syncnest.desktop.v1.DeleteEntryRequest
+	(*DeleteEntryResponse)(nil),      // 25: syncnest.desktop.v1.DeleteEntryResponse
+	(*DeleteFolderRequest)(nil),      // 26: syncnest.desktop.v1.DeleteFolderRequest
+	(*DeleteFolderResponse)(nil),     // 27: syncnest.desktop.v1.DeleteFolderResponse
+	(*timestamppb.Timestamp)(nil),    // 28: google.protobuf.Timestamp
+	(*Folder)(nil),                   // 29: syncnest.desktop.v1.Folder
 }
 var file_desktop_v1_service_proto_depIdxs = []int32{
-	24, // 0: syncnest.desktop.v1.PingResponse.server_time:type_name -> google.protobuf.Timestamp
-	24, // 1: syncnest.desktop.v1.PrepareUploadRequest.modified_at:type_name -> google.protobuf.Timestamp
-	24, // 2: syncnest.desktop.v1.PrepareUploadResponse.expires_at:type_name -> google.protobuf.Timestamp
-	10, // 3: syncnest.desktop.v1.CompleteUploadResponse.entry:type_name -> syncnest.desktop.v1.DriveEntry
-	10, // 4: syncnest.desktop.v1.PrepareDownloadResponse.entry:type_name -> syncnest.desktop.v1.DriveEntry
-	24, // 5: syncnest.desktop.v1.PrepareDownloadResponse.expires_at:type_name -> google.protobuf.Timestamp
-	24, // 6: syncnest.desktop.v1.DriveEntry.modified_at:type_name -> google.protobuf.Timestamp
-	24, // 7: syncnest.desktop.v1.AddFolderRequest.modified_at:type_name -> google.protobuf.Timestamp
-	25, // 8: syncnest.desktop.v1.AddFolderResponse.folder:type_name -> syncnest.desktop.v1.Folder
-	24, // 9: syncnest.desktop.v1.AddDirectoryRequest.modified_at:type_name -> google.protobuf.Timestamp
-	10, // 10: syncnest.desktop.v1.AddDirectoryResponse.entry:type_name -> syncnest.desktop.v1.DriveEntry
-	10, // 11: syncnest.desktop.v1.ListDirectoryResponse.entries:type_name -> syncnest.desktop.v1.DriveEntry
-	24, // 12: syncnest.desktop.v1.EntryChange.changed_at:type_name -> google.protobuf.Timestamp
-	17, // 13: syncnest.desktop.v1.ListEntryChangesResponse.changes:type_name -> syncnest.desktop.v1.EntryChange
+	28, // 0: syncnest.desktop.v1.PingResponse.server_time:type_name -> google.protobuf.Timestamp
+	28, // 1: syncnest.desktop.v1.PrepareUploadRequest.modified_at:type_name -> google.protobuf.Timestamp
+	28, // 2: syncnest.desktop.v1.PrepareUploadResponse.expires_at:type_name -> google.protobuf.Timestamp
+	14, // 3: syncnest.desktop.v1.CompleteUploadResponse.entry:type_name -> syncnest.desktop.v1.DriveEntry
+	14, // 4: syncnest.desktop.v1.PrepareDownloadResponse.entry:type_name -> syncnest.desktop.v1.DriveEntry
+	28, // 5: syncnest.desktop.v1.PrepareDownloadResponse.expires_at:type_name -> google.protobuf.Timestamp
+	28, // 6: syncnest.desktop.v1.DriveEntry.modified_at:type_name -> google.protobuf.Timestamp
+	28, // 7: syncnest.desktop.v1.AddFolderRequest.modified_at:type_name -> google.protobuf.Timestamp
+	29, // 8: syncnest.desktop.v1.AddFolderResponse.folder:type_name -> syncnest.desktop.v1.Folder
+	28, // 9: syncnest.desktop.v1.AddDirectoryRequest.modified_at:type_name -> google.protobuf.Timestamp
+	14, // 10: syncnest.desktop.v1.AddDirectoryResponse.entry:type_name -> syncnest.desktop.v1.DriveEntry
+	14, // 11: syncnest.desktop.v1.ListDirectoryResponse.entries:type_name -> syncnest.desktop.v1.DriveEntry
+	28, // 12: syncnest.desktop.v1.EntryChange.changed_at:type_name -> google.protobuf.Timestamp
+	21, // 13: syncnest.desktop.v1.ListEntryChangesResponse.changes:type_name -> syncnest.desktop.v1.EntryChange
 	0,  // 14: syncnest.desktop.v1.DesktopService.Ping:input_type -> syncnest.desktop.v1.PingRequest
-	11, // 15: syncnest.desktop.v1.DesktopService.AddFolder:input_type -> syncnest.desktop.v1.AddFolderRequest
-	13, // 16: syncnest.desktop.v1.DesktopService.AddDirectory:input_type -> syncnest.desktop.v1.AddDirectoryRequest
-	15, // 17: syncnest.desktop.v1.DesktopService.ListDirectory:input_type -> syncnest.desktop.v1.ListDirectoryRequest
-	18, // 18: syncnest.desktop.v1.DesktopService.ListEntryChanges:input_type -> syncnest.desktop.v1.ListEntryChangesRequest
-	20, // 19: syncnest.desktop.v1.DesktopService.DeleteEntry:input_type -> syncnest.desktop.v1.DeleteEntryRequest
-	22, // 20: syncnest.desktop.v1.DesktopService.DeleteFolder:input_type -> syncnest.desktop.v1.DeleteFolderRequest
+	15, // 15: syncnest.desktop.v1.DesktopService.AddFolder:input_type -> syncnest.desktop.v1.AddFolderRequest
+	17, // 16: syncnest.desktop.v1.DesktopService.AddDirectory:input_type -> syncnest.desktop.v1.AddDirectoryRequest
+	19, // 17: syncnest.desktop.v1.DesktopService.ListDirectory:input_type -> syncnest.desktop.v1.ListDirectoryRequest
+	22, // 18: syncnest.desktop.v1.DesktopService.ListEntryChanges:input_type -> syncnest.desktop.v1.ListEntryChangesRequest
+	24, // 19: syncnest.desktop.v1.DesktopService.DeleteEntry:input_type -> syncnest.desktop.v1.DeleteEntryRequest
+	26, // 20: syncnest.desktop.v1.DesktopService.DeleteFolder:input_type -> syncnest.desktop.v1.DeleteFolderRequest
 	2,  // 21: syncnest.desktop.v1.DesktopService.PrepareUpload:input_type -> syncnest.desktop.v1.PrepareUploadRequest
 	4,  // 22: syncnest.desktop.v1.DesktopService.CompleteUpload:input_type -> syncnest.desktop.v1.CompleteUploadRequest
 	6,  // 23: syncnest.desktop.v1.DesktopService.AbortUpload:input_type -> syncnest.desktop.v1.AbortUploadRequest
 	8,  // 24: syncnest.desktop.v1.DesktopService.PrepareDownload:input_type -> syncnest.desktop.v1.PrepareDownloadRequest
-	1,  // 25: syncnest.desktop.v1.DesktopService.Ping:output_type -> syncnest.desktop.v1.PingResponse
-	12, // 26: syncnest.desktop.v1.DesktopService.AddFolder:output_type -> syncnest.desktop.v1.AddFolderResponse
-	14, // 27: syncnest.desktop.v1.DesktopService.AddDirectory:output_type -> syncnest.desktop.v1.AddDirectoryResponse
-	16, // 28: syncnest.desktop.v1.DesktopService.ListDirectory:output_type -> syncnest.desktop.v1.ListDirectoryResponse
-	19, // 29: syncnest.desktop.v1.DesktopService.ListEntryChanges:output_type -> syncnest.desktop.v1.ListEntryChangesResponse
-	21, // 30: syncnest.desktop.v1.DesktopService.DeleteEntry:output_type -> syncnest.desktop.v1.DeleteEntryResponse
-	23, // 31: syncnest.desktop.v1.DesktopService.DeleteFolder:output_type -> syncnest.desktop.v1.DeleteFolderResponse
-	3,  // 32: syncnest.desktop.v1.DesktopService.PrepareUpload:output_type -> syncnest.desktop.v1.PrepareUploadResponse
-	5,  // 33: syncnest.desktop.v1.DesktopService.CompleteUpload:output_type -> syncnest.desktop.v1.CompleteUploadResponse
-	7,  // 34: syncnest.desktop.v1.DesktopService.AbortUpload:output_type -> syncnest.desktop.v1.AbortUploadResponse
-	9,  // 35: syncnest.desktop.v1.DesktopService.PrepareDownload:output_type -> syncnest.desktop.v1.PrepareDownloadResponse
-	25, // [25:36] is the sub-list for method output_type
-	14, // [14:25] is the sub-list for method input_type
+	10, // 25: syncnest.desktop.v1.DesktopService.PutBlobVariant:input_type -> syncnest.desktop.v1.PutBlobVariantRequest
+	12, // 26: syncnest.desktop.v1.DesktopService.GetBlobVariant:input_type -> syncnest.desktop.v1.GetBlobVariantRequest
+	1,  // 27: syncnest.desktop.v1.DesktopService.Ping:output_type -> syncnest.desktop.v1.PingResponse
+	16, // 28: syncnest.desktop.v1.DesktopService.AddFolder:output_type -> syncnest.desktop.v1.AddFolderResponse
+	18, // 29: syncnest.desktop.v1.DesktopService.AddDirectory:output_type -> syncnest.desktop.v1.AddDirectoryResponse
+	20, // 30: syncnest.desktop.v1.DesktopService.ListDirectory:output_type -> syncnest.desktop.v1.ListDirectoryResponse
+	23, // 31: syncnest.desktop.v1.DesktopService.ListEntryChanges:output_type -> syncnest.desktop.v1.ListEntryChangesResponse
+	25, // 32: syncnest.desktop.v1.DesktopService.DeleteEntry:output_type -> syncnest.desktop.v1.DeleteEntryResponse
+	27, // 33: syncnest.desktop.v1.DesktopService.DeleteFolder:output_type -> syncnest.desktop.v1.DeleteFolderResponse
+	3,  // 34: syncnest.desktop.v1.DesktopService.PrepareUpload:output_type -> syncnest.desktop.v1.PrepareUploadResponse
+	5,  // 35: syncnest.desktop.v1.DesktopService.CompleteUpload:output_type -> syncnest.desktop.v1.CompleteUploadResponse
+	7,  // 36: syncnest.desktop.v1.DesktopService.AbortUpload:output_type -> syncnest.desktop.v1.AbortUploadResponse
+	9,  // 37: syncnest.desktop.v1.DesktopService.PrepareDownload:output_type -> syncnest.desktop.v1.PrepareDownloadResponse
+	11, // 38: syncnest.desktop.v1.DesktopService.PutBlobVariant:output_type -> syncnest.desktop.v1.PutBlobVariantResponse
+	13, // 39: syncnest.desktop.v1.DesktopService.GetBlobVariant:output_type -> syncnest.desktop.v1.GetBlobVariantResponse
+	27, // [27:40] is the sub-list for method output_type
+	14, // [14:27] is the sub-list for method input_type
 	14, // [14:14] is the sub-list for extension type_name
 	14, // [14:14] is the sub-list for extension extendee
 	0,  // [0:14] is the sub-list for field type_name
@@ -1644,7 +1986,7 @@ func file_desktop_v1_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_desktop_v1_service_proto_rawDesc), len(file_desktop_v1_service_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   24,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

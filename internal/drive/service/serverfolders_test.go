@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -33,6 +34,11 @@ type testDesktopService struct {
 	wantListPath     string
 	wantChangeCursor uint64
 	changeResponse   *desktopv1.ListEntryChangesResponse
+	wantVariantEntry string
+	wantVariantRev   uint64
+	wantVariantName  string
+	wantVariantPath  string
+	wantVariant      blobVariant
 	responseErr      error
 }
 
@@ -81,21 +87,6 @@ func (s *retryDesktopService) AddFolder(ctx context.Context, request *desktopv1.
 
 type retryServerCredentials struct {
 	refreshCalls int
-}
-
-type testServerCredentials struct {
-	serverURL string
-	token     string
-}
-
-func (c *testServerCredentials) ServerURL() string { return c.serverURL }
-
-func (c *testServerCredentials) AccessToken(context.Context) (string, error) {
-	return c.token, nil
-}
-
-func (c *testServerCredentials) ForceRefresh(context.Context) (string, error) {
-	return c.token, nil
 }
 
 func (*retryServerCredentials) ServerURL() string { return "in-process" }
@@ -339,6 +330,38 @@ func (s *testDesktopService) ListEntryChanges(ctx context.Context, request *desk
 	return s.changeResponse, nil
 }
 
+func (s *testDesktopService) PutBlobVariant(ctx context.Context, request *desktopv1.PutBlobVariantRequest) (*desktopv1.PutBlobVariantResponse, error) {
+	s.t.Helper()
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256(s.wantVariant.Content)
+	if request.GetEntryId() != s.wantVariantEntry || request.GetEntryRevision() != s.wantVariantRev ||
+		request.GetVariant() != s.wantVariant.Name || request.GetContentHash() != hex.EncodeToString(digest[:]) ||
+		!bytes.Equal(request.GetContent(), s.wantVariant.Content) || request.GetMediaType() != s.wantVariant.MediaType ||
+		request.GetWidth() != s.wantVariant.Width || request.GetHeight() != s.wantVariant.Height {
+		s.t.Fatalf("PutBlobVariant request = %#v", request)
+	}
+	return &desktopv1.PutBlobVariantResponse{
+		Variant: request.GetVariant(), MediaType: request.GetMediaType(),
+		Width: request.GetWidth(), Height: request.GetHeight(),
+	}, nil
+}
+
+func (s *testDesktopService) GetBlobVariant(ctx context.Context, request *desktopv1.GetBlobVariantRequest) (*desktopv1.GetBlobVariantResponse, error) {
+	s.t.Helper()
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	if request.GetFolderId() != s.wantListFolderID || request.GetRelativePath() != s.wantVariantPath || request.GetVariant() != s.wantVariantName {
+		s.t.Fatalf("GetBlobVariant request = %#v", request)
+	}
+	return &desktopv1.GetBlobVariantResponse{
+		Content: s.wantVariant.Content, Variant: s.wantVariant.Name, MediaType: s.wantVariant.MediaType,
+		Width: s.wantVariant.Width, Height: s.wantVariant.Height,
+	}, nil
+}
+
 func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	modifiedAt := time.Date(2026, 12, 2, 9, 30, 0, 123000000, time.UTC)
 	transport := newTestDesktopTransport(t, &testDesktopService{
@@ -355,6 +378,29 @@ func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	}
 	if remote.ID != "42" || remote.Revision != 1 {
 		t.Fatalf("remote folder = %#v", remote)
+	}
+}
+
+func TestServerFolderRegistrarPutsAndGetsBlobVariant(t *testing.T) {
+	variant := blobVariant{
+		Name: "grid-v1", Content: []byte("thumbnail"), MediaType: "image/jpeg", Width: 176, Height: 99,
+	}
+	transport := newTestDesktopTransport(t, &testDesktopService{
+		t: t, wantToken: "access-token", wantVariantEntry: "84", wantVariantRev: 3,
+		wantListFolderID: "42", wantVariantPath: "media/clip.mp4", wantVariantName: "grid-v1",
+		wantVariant: variant,
+	})
+	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
+	if err := registrar.PutBlobVariant(context.Background(), "84", 3, variant); err != nil {
+		t.Fatalf("put blob variant: %v", err)
+	}
+	got, err := registrar.GetBlobVariant(context.Background(), "42", "media/clip.mp4", "grid-v1")
+	if err != nil {
+		t.Fatalf("get blob variant: %v", err)
+	}
+	if got.Name != variant.Name || got.MediaType != variant.MediaType || got.Width != variant.Width ||
+		got.Height != variant.Height || !bytes.Equal(got.Content, variant.Content) {
+		t.Fatalf("variant = %#v", got)
 	}
 }
 
@@ -786,46 +832,4 @@ func newTestDirectoryTransport(t *testing.T, service desktopv1.DirectoryServiceH
 	dispatcher := connect.NewServer()
 	desktopv1.RegisterDirectoryServiceHandler(dispatcher, service)
 	return connectinprocess.New(dispatcher)
-}
-
-func TestOpenFileHTTPForwardsAuthorizationAndRange(t *testing.T) {
-	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		if authorization := request.Header.Get("Authorization"); authorization != "Bearer access-token" {
-			t.Fatalf("authorization = %q", authorization)
-		}
-		if byteRange := request.Header.Get("Range"); byteRange != "bytes=2-5" {
-			t.Fatalf("range = %q", byteRange)
-		}
-		return &http.Response{
-			StatusCode: http.StatusPartialContent,
-			Header: http.Header{
-				"Content-Type":   {"video/mp4"},
-				"Content-Range":  {"bytes 2-5/10"},
-				"Accept-Ranges":  {"bytes"},
-				"Content-Length": {"4"},
-			},
-			Body: io.NopCloser(strings.NewReader("2345")), ContentLength: 4,
-			Request: request,
-		}, nil
-	})}
-
-	registrar := &serverFolderRegistrar{
-		credentials: &testServerCredentials{serverURL: "http://syncnest.test", token: "access-token"},
-		httpClient:  client,
-	}
-	content, status, err := registrar.openFileHTTP(context.Background(), "/video", "access-token", "bytes=2-5")
-	if err != nil {
-		t.Fatalf("open preview file: %v", err)
-	}
-	defer content.Body.Close()
-	body, err := io.ReadAll(content.Body)
-	if err != nil {
-		t.Fatalf("read preview body: %v", err)
-	}
-	if status != http.StatusPartialContent || content.StatusCode != http.StatusPartialContent || string(body) != "2345" {
-		t.Fatalf("preview response = status %d/%d, body %q", status, content.StatusCode, body)
-	}
-	if content.ContentRange != "bytes 2-5/10" || content.AcceptRanges != "bytes" || content.ContentType != "video/mp4" {
-		t.Fatalf("preview headers = %#v", content)
-	}
 }

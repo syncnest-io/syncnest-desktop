@@ -36,6 +36,7 @@ type remoteEntryChange = model.RemoteEntryChange
 type remoteEntryChangesPage = model.RemoteEntryChangesPage
 type entrySyncBaseline = model.EntrySyncBaseline
 type syncedUploadEntry = model.SyncedUploadEntry
+type blobVariant = model.BlobVariant
 
 type folderRegistrar interface {
 	AddFolder(ctx context.Context, name string, modifiedAt time.Time) (remoteFolder, error)
@@ -47,7 +48,8 @@ type folderRegistrar interface {
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
 	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error)
-	OpenFile(ctx context.Context, folderID, relativePath, byteRange string) (*remoteFileContent, error)
+	PutBlobVariant(ctx context.Context, entryID string, entryRevision uint64, variant blobVariant) error
+	GetBlobVariant(ctx context.Context, folderID, relativePath, variant string) (blobVariant, error)
 }
 
 type entryTransfer struct {

@@ -16,13 +16,11 @@ func TestPreviewAssetHandlerServesVideoRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	const token = "0123456789abcdef0123456789abcdef"
-	handler := previewAssetHandler(http.NotFoundHandler(), func(candidate string, response http.ResponseWriter, request *http.Request) bool {
+	handler := previewAssetHandler(http.NotFoundHandler(), func(candidate string) (string, bool) {
 		if candidate != token {
-			return false
+			return "", false
 		}
-		response.Header().Set("Cache-Control", "private, max-age=300")
-		http.ServeFile(response, request, videoPath)
-		return true
+		return videoPath, true
 	})
 	request := httptest.NewRequest(http.MethodGet, drive.VideoPreviewPathPrefix+token, nil)
 	request.Header.Set("Range", "bytes=2-5")
@@ -45,9 +43,9 @@ func TestPreviewAssetHandlerForwardsOtherAssets(t *testing.T) {
 	assetFiles := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		response.WriteHeader(http.StatusNoContent)
 	})
-	handler := previewAssetHandler(assetFiles, func(string, http.ResponseWriter, *http.Request) bool {
+	handler := previewAssetHandler(assetFiles, func(string) (string, bool) {
 		t.Fatal("resolver called for a regular asset")
-		return false
+		return "", false
 	})
 	response := httptest.NewRecorder()
 

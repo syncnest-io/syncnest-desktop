@@ -42,17 +42,6 @@ type uploadNode struct {
 	children   []*uploadNode
 }
 
-type remoteFileContent struct {
-	Body          io.ReadCloser
-	StatusCode    int
-	ContentType   string
-	ContentRange  string
-	ContentLength int64
-	AcceptRanges  string
-	ETag          string
-	LastModified  string
-}
-
 type desktopServiceClientFactory func(baseURL string) desktopv1.DesktopServiceClient
 type directoryServiceClientFactory func(baseURL string) desktopv1.DirectoryServiceClient
 
@@ -449,75 +438,67 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 	return entry, nil
 }
 
-func (r *serverFolderRegistrar) OpenFile(ctx context.Context, folderID, relativePath, byteRange string) (*remoteFileContent, error) {
+func (r *serverFolderRegistrar) PutBlobVariant(ctx context.Context, entryID string, entryRevision uint64, variant blobVariant) error {
+	if entryID == "" || entryRevision == 0 || variant.Name == "" || len(variant.Content) == 0 {
+		return errors.New("缩略图参数无效")
+	}
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
+	digest := sha256.Sum256(variant.Content)
+	request := &desktopv1.PutBlobVariantRequest{
+		EntryId: entryID, EntryRevision: entryRevision, Variant: variant.Name,
+		Content: variant.Content, ContentHash: hex.EncodeToString(digest[:]), MediaType: variant.MediaType,
+		Width: variant.Width, Height: variant.Height,
+	}
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
-	response, err := callPrepareDownload(requestContext, client, token, &desktopv1.PrepareDownloadRequest{
-		FolderId: folderID, RelativePath: relativePath,
-	})
+	defer cancel()
+	response, err := callPutBlobVariant(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, err = r.credentials.ForceRefresh(requestContext)
 		if err == nil {
-			response, err = callPrepareDownload(requestContext, client, token, &desktopv1.PrepareDownloadRequest{
-				FolderId: folderID, RelativePath: relativePath,
-			})
+			response, err = callPutBlobVariant(requestContext, client, token, request)
 		}
 	}
-	cancel()
 	if err != nil {
-		return nil, mapDownloadError(err)
+		return mapBlobVariantError(err, "上传缩略图失败")
 	}
-	metadata := response.GetEntry()
-	if metadata == nil || metadata.GetId() == "" || metadata.GetRevision() == 0 || metadata.GetKind() != "file" || response.GetDownloadUrl() == "" {
-		return nil, errors.New("SyncNest Server 返回的预览文件信息无效")
+	if response.GetVariant() != variant.Name || response.GetMediaType() != variant.MediaType ||
+		response.GetWidth() != variant.Width || response.GetHeight() != variant.Height {
+		return errors.New("SyncNest Server 返回了无效的缩略图信息")
 	}
-
-	content, status, err := r.openFileHTTP(ctx, response.GetDownloadUrl(), token, byteRange)
-	if status == http.StatusUnauthorized {
-		token, refreshErr := r.credentials.ForceRefresh(ctx)
-		if refreshErr != nil {
-			return nil, refreshErr
-		}
-		content, status, err = r.openFileHTTP(ctx, response.GetDownloadUrl(), token, byteRange)
-	}
-	if err != nil {
-		return nil, mapFileHTTPError("预览文件", status, err)
-	}
-	return content, nil
+	return nil
 }
 
-func (r *serverFolderRegistrar) openFileHTTP(ctx context.Context, rawURL, token, byteRange string) (*remoteFileContent, int, error) {
-	fileURL, err := r.resolveFileURL(rawURL)
+func (r *serverFolderRegistrar) GetBlobVariant(ctx context.Context, folderID, relativePath, variantName string) (blobVariant, error) {
+	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
-		return nil, 0, err
+		return blobVariant{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	request := &desktopv1.GetBlobVariantRequest{
+		FolderId: folderID, RelativePath: relativePath, Variant: variantName,
+	}
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	response, err := callGetBlobVariant(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, err = r.credentials.ForceRefresh(requestContext)
+		if err == nil {
+			response, err = callGetBlobVariant(requestContext, client, token, request)
+		}
+	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("创建预览请求: %w", err)
+		return blobVariant{}, mapBlobVariantError(err, "读取缩略图失败")
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	if byteRange != "" {
-		request.Header.Set("Range", byteRange)
+	if response.GetVariant() != variantName || len(response.GetContent()) == 0 || response.GetMediaType() == "" ||
+		response.GetWidth() == 0 || response.GetHeight() == 0 {
+		return blobVariant{}, errors.New("SyncNest Server 返回了无效的缩略图")
 	}
-	response, err := r.httpClient.Do(request)
-	if err != nil {
-		return nil, 0, fmt.Errorf("读取预览文件: %w", err)
-	}
-	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
-		defer response.Body.Close()
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
-		return nil, response.StatusCode, fmt.Errorf("SyncNest Server 返回 HTTP %d", response.StatusCode)
-	}
-	return &remoteFileContent{
-		Body: response.Body, StatusCode: response.StatusCode,
-		ContentType: response.Header.Get("Content-Type"), ContentRange: response.Header.Get("Content-Range"),
-		ContentLength: response.ContentLength, AcceptRanges: response.Header.Get("Accept-Ranges"),
-		ETag: response.Header.Get("ETag"), LastModified: response.Header.Get("Last-Modified"),
-	}, response.StatusCode, nil
+	return blobVariant{
+		Name: response.GetVariant(), Content: response.GetContent(), MediaType: response.GetMediaType(),
+		Width: response.GetWidth(), Height: response.GetHeight(),
+	}, nil
 }
 
 func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token string, destination io.Writer) (int64, string, int, error) {
@@ -960,6 +941,18 @@ func callPrepareDownload(ctx context.Context, client desktopv1.DesktopServiceCli
 	return client.PrepareDownload(requestContext, request)
 }
 
+func callPutBlobVariant(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.PutBlobVariantRequest) (*desktopv1.PutBlobVariantResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.PutBlobVariant(requestContext, request)
+}
+
+func callGetBlobVariant(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.GetBlobVariantRequest) (*desktopv1.GetBlobVariantResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.GetBlobVariant(requestContext, request)
+}
+
 func callListFolders(ctx context.Context, client desktopv1.DirectoryServiceClient, token string, request *desktopv1.ListFoldersRequest) (*desktopv1.ListFoldersResponse, error) {
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
@@ -993,6 +986,21 @@ func mapDownloadError(err error) error {
 		return errors.New("无法连接 SyncNest Server")
 	default:
 		return fmt.Errorf("下载文件失败: %w", err)
+	}
+}
+
+func mapBlobVariantError(err error, fallback string) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeNotFound:
+		return errors.New("服务器缩略图不存在")
+	case connect.CodeInvalidArgument:
+		return errors.New("服务器拒绝了缩略图")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errors.New("无法连接 SyncNest Server")
+	default:
+		return errors.New(fallback)
 	}
 }
 

@@ -52,6 +52,12 @@ const (
 	// DesktopServicePrepareDownloadProcedure is the procedure name of the DesktopService's
 	// PrepareDownload RPC.
 	DesktopServicePrepareDownloadProcedure = "/syncnest.desktop.v1.DesktopService/PrepareDownload"
+	// DesktopServicePutBlobVariantProcedure is the procedure name of the DesktopService's
+	// PutBlobVariant RPC.
+	DesktopServicePutBlobVariantProcedure = "/syncnest.desktop.v1.DesktopService/PutBlobVariant"
+	// DesktopServiceGetBlobVariantProcedure is the procedure name of the DesktopService's
+	// GetBlobVariant RPC.
+	DesktopServiceGetBlobVariantProcedure = "/syncnest.desktop.v1.DesktopService/GetBlobVariant"
 )
 
 var (
@@ -132,6 +138,20 @@ var (
 			Procedure:  DesktopServicePrepareDownloadProcedure,
 		}
 	})
+	desktopServicePutBlobVariantSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("PutBlobVariant"),
+			Procedure:  DesktopServicePutBlobVariantProcedure,
+		}
+	})
+	desktopServiceGetBlobVariantSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("GetBlobVariant"),
+			Procedure:  DesktopServiceGetBlobVariantProcedure,
+		}
+	})
 )
 
 // DesktopServiceClient is a client for the syncnest.desktop.v1.DesktopService service.
@@ -147,6 +167,8 @@ type DesktopServiceClient interface {
 	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
 	AbortUpload(context.Context, *AbortUploadRequest) (*AbortUploadResponse, error)
 	PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error)
+	PutBlobVariant(context.Context, *PutBlobVariantRequest) (*PutBlobVariantResponse, error)
+	GetBlobVariant(context.Context, *GetBlobVariantRequest) (*GetBlobVariantResponse, error)
 }
 
 // NewDesktopServiceClient constructs a client for the syncnest.desktop.v1.DesktopService service.
@@ -168,6 +190,8 @@ type DesktopServiceHandler interface {
 	CompleteUpload(context.Context, *CompleteUploadRequest) (*CompleteUploadResponse, error)
 	AbortUpload(context.Context, *AbortUploadRequest) (*AbortUploadResponse, error)
 	PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error)
+	PutBlobVariant(context.Context, *PutBlobVariantRequest) (*PutBlobVariantResponse, error)
+	GetBlobVariant(context.Context, *GetBlobVariantRequest) (*GetBlobVariantResponse, error)
 }
 
 // RegisterDesktopServiceHandler registers svc as the syncnest.desktop.v1.DesktopService
@@ -186,6 +210,8 @@ func RegisterDesktopServiceHandler(server *connect.Server, svc DesktopServiceHan
 		connect.Method{Spec: desktopServiceCompleteUploadSpec(), Handler: adapter.completeUpload},
 		connect.Method{Spec: desktopServiceAbortUploadSpec(), Handler: adapter.abortUpload},
 		connect.Method{Spec: desktopServicePrepareDownloadSpec(), Handler: adapter.prepareDownload},
+		connect.Method{Spec: desktopServicePutBlobVariantSpec(), Handler: adapter.putBlobVariant},
+		connect.Method{Spec: desktopServiceGetBlobVariantSpec(), Handler: adapter.getBlobVariant},
 	)
 }
 
@@ -234,6 +260,14 @@ func (UnimplementedDesktopServiceHandler) AbortUpload(context.Context, *AbortUpl
 
 func (UnimplementedDesktopServiceHandler) PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.PrepareDownload is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) PutBlobVariant(context.Context, *PutBlobVariantRequest) (*PutBlobVariantResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.PutBlobVariant is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) GetBlobVariant(context.Context, *GetBlobVariantRequest) (*GetBlobVariantResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.GetBlobVariant is not implemented")
 }
 
 type desktopServiceClient struct {
@@ -323,6 +357,22 @@ func (c *desktopServiceClient) AbortUpload(ctx context.Context, req *AbortUpload
 func (c *desktopServiceClient) PrepareDownload(ctx context.Context, req *PrepareDownloadRequest) (*PrepareDownloadResponse, error) {
 	var res PrepareDownloadResponse
 	if err := c.client.CallUnary(ctx, desktopServicePrepareDownloadSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) PutBlobVariant(ctx context.Context, req *PutBlobVariantRequest) (*PutBlobVariantResponse, error) {
+	var res PutBlobVariantResponse
+	if err := c.client.CallUnary(ctx, desktopServicePutBlobVariantSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) GetBlobVariant(ctx context.Context, req *GetBlobVariantRequest) (*GetBlobVariantResponse, error) {
+	var res GetBlobVariantResponse
+	if err := c.client.CallUnary(ctx, desktopServiceGetBlobVariantSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -456,6 +506,30 @@ func (h desktopServiceHandler) prepareDownload(ctx context.Context, _ connect.Sp
 		return err
 	}
 	res, err := h.svc.PrepareDownload(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) putBlobVariant(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req PutBlobVariantRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PutBlobVariant(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) getBlobVariant(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req GetBlobVariantRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetBlobVariant(ctx, &req)
 	if err != nil {
 		return err
 	}

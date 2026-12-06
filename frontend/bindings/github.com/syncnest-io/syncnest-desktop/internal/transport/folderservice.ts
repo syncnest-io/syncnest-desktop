@@ -50,6 +50,10 @@ export function GetImageThumbnail(rootPath: string, path: string, maxWidth: numb
     return $Call.ByID(1500031055, rootPath, path, maxWidth, maxHeight);
 }
 
+export function GetRemoteThumbnail(rootPath: string, path: string): $CancellablePromise<string> {
+    return $Call.ByID(2247475198, rootPath, path);
+}
+
 export function GetVideoPreviewURL(rootPath: string, path: string): $CancellablePromise<string> {
     return $Call.ByID(243301182, rootPath, path);
 }
@@ -108,4 +112,8 @@ export function StartFileDrag(rootPath: string, paths: string[] | null): $Cancel
 
 export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {
     return $Call.ByID(3083113315, rootPath, path);
+}
+
+export function UploadThumbnail(rootPath: string, path: string, dataURL: string, width: number, height: number): $CancellablePromise<void> {
+    return $Call.ByID(62490295, rootPath, path, dataURL, width, height);
 }

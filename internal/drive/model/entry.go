@@ -46,6 +46,14 @@ type RemoteDirectoryEntry struct {
 	ModifiedAt  time.Time
 }
 
+type BlobVariant struct {
+	Name      string
+	Content   []byte
+	MediaType string
+	Width     uint32
+	Height    uint32
+}
+
 type RemoteEntryChange struct {
 	Sequence     uint64
 	EntryID      string

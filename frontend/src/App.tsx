@@ -97,6 +97,7 @@ type TransferOperation = {
   isDirectory: boolean
   direction: TransferDirection
   itemIds: string[]
+  previewEntries: DirectoryEntry[]
 }
 type MoveConflict = {
   operation: '复制' | '移动' | '导入'
@@ -158,6 +159,8 @@ const imageExtensions = new Set(['avif', 'bmp', 'gif', 'heic', 'heif', 'jpeg', '
 const videoExtensions = new Set(['avi', 'm4v', 'mkv', 'mov', 'mp4', 'mpeg', 'mpg', 'webm', 'wmv'])
 const thumbnailCache = new Map<string, string>()
 const thumbnailCacheLimit = 200
+const gridThumbnailWidth = 176
+const gridThumbnailHeight = 128
 
 function storedSortField(): SortField {
   const value = window.localStorage.getItem(preferences.sortField)
@@ -198,6 +201,12 @@ function relativeTransferPath(rootPath: string, path: string) {
 function transferEntryAvailable(entry: DirectoryEntry, direction: TransferDirection) {
   if (direction === 'upload') return entry.local
   return entry.syncStatus !== 'upload' && entry.syncStatus !== 'pending'
+}
+
+function entrySupportsThumbnail(entry: DirectoryEntry) {
+  if (entry.isDirectory) return false
+  const extension = fileExtension(entry.name)
+  return imageExtensions.has(extension) || videoExtensions.has(extension)
 }
 
 async function collectTransferDetails(
@@ -260,9 +269,127 @@ async function prepareTransferBatch(
       isDirectory: entry.isDirectory,
       direction,
       itemIds,
+      previewEntries: direction === 'upload' ? details.filter(entrySupportsThumbnail) : [],
     })
   }
   return { operations, queueItems }
+}
+
+function containedDimensions(width: number, height: number, maxWidth: number, maxHeight: number) {
+  const scale = Math.min(maxWidth / width, maxHeight / height, 1)
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  }
+}
+
+function loadThumbnailImage(source: string) {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = () => reject(new Error('无法读取本地图片缩略图'))
+    image.src = source
+  })
+}
+
+function loadThumbnailVideo(source: string) {
+  return new Promise<HTMLVideoElement>((resolve, reject) => {
+    const video = document.createElement('video')
+    let settled = false
+    const fail = () => {
+      if (settled) return
+      settled = true
+      video.remove()
+      reject(new Error('无法读取本地视频预览'))
+    }
+    video.preload = 'auto'
+    video.muted = true
+    video.playsInline = true
+    video.addEventListener('error', fail, { once: true })
+    video.addEventListener('loadedmetadata', () => {
+      const target = Number.isFinite(video.duration) && video.duration > 0
+        ? Math.min(1, video.duration / 10)
+        : 0
+      const ready = () => {
+        if (settled || video.videoWidth <= 0 || video.videoHeight <= 0) return
+        settled = true
+        resolve(video)
+      }
+      if (target === 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+        ready()
+        return
+      }
+      if (target === 0) {
+        video.addEventListener('loadeddata', ready, { once: true })
+      } else {
+        video.addEventListener('seeked', ready, { once: true })
+        video.currentTime = target
+      }
+    }, { once: true })
+    video.src = source
+    video.load()
+  })
+}
+
+async function createEntryThumbnail(rootPath: string, entry: DirectoryEntry) {
+  const kind = gridPreviewKind(entry)
+  if (!kind) return null
+
+  let source: CanvasImageSource
+  let sourceWidth: number
+  let sourceHeight: number
+  let mediaType: 'image/png' | 'image/jpeg'
+  if (kind === 'image') {
+    const image = await loadThumbnailImage(await FolderService.GetImageThumbnail(
+      rootPath,
+      entry.path,
+      gridThumbnailWidth,
+      gridThumbnailHeight,
+    ))
+    source = image
+    sourceWidth = image.naturalWidth
+    sourceHeight = image.naturalHeight
+    mediaType = 'image/png'
+  } else {
+    const video = await loadThumbnailVideo(await FolderService.GetVideoPreviewURL(rootPath, entry.path))
+    source = video
+    sourceWidth = video.videoWidth
+    sourceHeight = video.videoHeight
+    mediaType = 'image/jpeg'
+  }
+  if (sourceWidth <= 0 || sourceHeight <= 0) throw new Error('缩略图尺寸无效')
+
+  const dimensions = containedDimensions(sourceWidth, sourceHeight, gridThumbnailWidth, gridThumbnailHeight)
+  const canvas = document.createElement('canvas')
+  canvas.width = dimensions.width
+  canvas.height = dimensions.height
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('无法创建缩略图画布')
+  context.drawImage(source, 0, 0, dimensions.width, dimensions.height)
+  if (source instanceof HTMLVideoElement) source.remove()
+  return {
+    dataURL: canvas.toDataURL(mediaType, mediaType === 'image/jpeg' ? 0.82 : undefined),
+    ...dimensions,
+  }
+}
+
+async function uploadEntryThumbnails(operation: TransferOperation) {
+  for (const entry of operation.previewEntries) {
+    try {
+      const thumbnail = await createEntryThumbnail(operation.rootPath, entry)
+      if (thumbnail) {
+        await FolderService.UploadThumbnail(
+          operation.rootPath,
+          entry.path,
+          thumbnail.dataURL,
+          thumbnail.width,
+          thumbnail.height,
+        )
+      }
+    } catch {
+      // The original file upload remains successful when optional preview creation fails.
+    }
+  }
 }
 
 function fileURLFromPath(path: string) {
@@ -448,11 +575,12 @@ function gridPreviewKind(entry: DirectoryEntry): GridPreviewKind | null {
 }
 
 function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: DirectoryEntry; kind: GridPreviewKind }) {
-  const cacheKey = `${entry.path}:${entry.size}:${entry.modifiedAt}`
-  const [thumbnail, setThumbnail] = useState(() => kind === 'image' ? thumbnailCache.get(cacheKey) ?? '' : '')
+  const cacheKey = `${entry.local ? 'local' : 'remote'}:${entry.path}:${entry.size}:${entry.modifiedAt}`
+  const cacheable = kind === 'image' || !entry.local
+  const [thumbnail, setThumbnail] = useState(() => cacheable ? thumbnailCache.get(cacheKey) ?? '' : '')
 
   useEffect(() => {
-    const cached = kind === 'image' ? thumbnailCache.get(cacheKey) : undefined
+    const cached = cacheable ? thumbnailCache.get(cacheKey) : undefined
     if (cached) {
       setThumbnail(cached)
       return
@@ -460,13 +588,15 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
 
     let cancelled = false
     setThumbnail('')
-    const request = kind === 'image'
+    const request = !entry.local
+      ? FolderService.GetRemoteThumbnail(rootPath, entry.path)
+      : kind === 'image'
       ? FolderService.GetImageThumbnail(rootPath, entry.path, 176, 128)
       : FolderService.GetVideoPreviewURL(rootPath, entry.path)
     void request
       .then((dataURL) => {
         if (cancelled || !dataURL) return
-        if (kind === 'image') {
+        if (cacheable) {
           if (thumbnailCache.size >= thumbnailCacheLimit) {
             const oldestKey = thumbnailCache.keys().next().value
             if (oldestKey) thumbnailCache.delete(oldestKey)
@@ -479,10 +609,10 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
     return () => {
       cancelled = true
     }
-  }, [cacheKey, entry.path, kind, rootPath])
+  }, [cacheKey, cacheable, entry.local, entry.path, kind, rootPath])
 
   if (!thumbnail) return <EntryIcon entry={entry} size={44} />
-  if (kind === 'image') return (
+  if (kind === 'image' || !entry.local) return (
     <img
       className="tile-thumbnail"
       src={thumbnail}
@@ -1420,6 +1550,7 @@ function App() {
             const result = await FolderService.UploadEntry(operation.rootPath, operation.path)
             if (!result) throw new Error('SyncNest Server 未返回上传结果')
             existing = !operation.isDirectory && result.existing > 0
+            await uploadEntryThumbnails(operation)
           } else {
             const result = await FolderService.DownloadEntry(operation.rootPath, operation.path)
             if (!result) throw new Error('SyncNest Server 未返回下载结果')

@@ -85,6 +85,14 @@ func (s *FolderService) GetVideoPreviewURL(rootPath, path string) (string, error
 	return s.service.GetVideoPreviewURL(rootPath, path)
 }
 
+func (s *FolderService) UploadThumbnail(rootPath, path, dataURL string, width, height int) error {
+	return s.service.UploadThumbnail(rootPath, path, dataURL, width, height)
+}
+
+func (s *FolderService) GetRemoteThumbnail(rootPath, path string) (string, error) {
+	return s.service.GetRemoteThumbnail(rootPath, path)
+}
+
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
 	result, err := s.service.UploadEntry(rootPath, path)
 	if err != nil {

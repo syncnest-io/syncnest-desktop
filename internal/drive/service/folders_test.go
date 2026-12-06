@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -55,6 +53,13 @@ type recordingFolderRegistrar struct {
 	directoryPath          string
 	downloadContents       map[string][]byte
 	downloads              []string
+	putVariants            []blobVariant
+	putVariantEntryIDs     []string
+	putVariantRevisions    []uint64
+	getVariant             blobVariant
+	getVariantFolderID     string
+	getVariantPath         string
+	getVariantName         string
 }
 
 func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer) (remoteDirectoryEntry, error) {
@@ -81,27 +86,21 @@ func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, rel
 	return remoteDirectoryEntry{}, errors.New("missing test metadata")
 }
 
-func (r *recordingFolderRegistrar) OpenFile(_ context.Context, _ string, relativePath, byteRange string) (*remoteFileContent, error) {
-	r.downloads = append(r.downloads, relativePath)
+func (r *recordingFolderRegistrar) PutBlobVariant(_ context.Context, entryID string, revision uint64, variant blobVariant) error {
+	r.putVariantEntryIDs = append(r.putVariantEntryIDs, entryID)
+	r.putVariantRevisions = append(r.putVariantRevisions, revision)
+	r.putVariants = append(r.putVariants, variant)
+	return r.err
+}
+
+func (r *recordingFolderRegistrar) GetBlobVariant(_ context.Context, folderID, relativePath, variantName string) (blobVariant, error) {
+	r.getVariantFolderID = folderID
+	r.getVariantPath = relativePath
+	r.getVariantName = variantName
 	if r.err != nil {
-		return nil, r.err
+		return blobVariant{}, r.err
 	}
-	content, ok := r.downloadContents[relativePath]
-	if !ok {
-		return nil, errors.New("missing test download")
-	}
-	status := http.StatusOK
-	contentRange := ""
-	if byteRange == "bytes=2-5" && len(content) >= 6 {
-		content = content[2:6]
-		status = http.StatusPartialContent
-		contentRange = fmt.Sprintf("bytes 2-5/%d", len(r.downloadContents[relativePath]))
-	}
-	return &remoteFileContent{
-		Body: io.NopCloser(bytes.NewReader(content)), StatusCode: status,
-		ContentType: "video/mp4", ContentRange: contentRange,
-		ContentLength: int64(len(content)), AcceptRanges: "bytes",
-	}, nil
+	return r.getVariant, nil
 }
 
 func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string, expectedRevision uint64) error {
