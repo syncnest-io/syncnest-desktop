@@ -20,7 +20,7 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-func previewAssetHandler(assetFiles http.Handler, resolve func(string) (string, bool)) http.Handler {
+func previewAssetHandler(assetFiles http.Handler, serve func(string, http.ResponseWriter, *http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if !strings.HasPrefix(request.URL.Path, drive.VideoPreviewPathPrefix) {
 			assetFiles.ServeHTTP(response, request)
@@ -31,13 +31,9 @@ func previewAssetHandler(assetFiles http.Handler, resolve func(string) (string, 
 			http.NotFound(response, request)
 			return
 		}
-		path, ok := resolve(token)
-		if !ok {
+		if !serve(token, response, request) {
 			http.NotFound(response, request)
-			return
 		}
-		response.Header().Set("Cache-Control", "private, max-age=300")
-		http.ServeFile(response, request, path)
 	})
 }
 
@@ -52,11 +48,11 @@ func main() {
 	}
 	var driveService drive.Service
 	assetFiles := application.AssetFileServerFS(assets)
-	assetHandler := previewAssetHandler(assetFiles, func(token string) (string, bool) {
+	assetHandler := previewAssetHandler(assetFiles, func(token string, response http.ResponseWriter, request *http.Request) bool {
 		if driveService == nil {
-			return "", false
+			return false
 		}
-		return driveService.ResolveVideoPreview(token)
+		return driveService.ServeVideoPreview(token, response, request)
 	})
 	app := application.New(application.Options{
 		Name:        appConfig.Name,

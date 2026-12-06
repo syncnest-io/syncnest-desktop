@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -77,6 +79,29 @@ func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, rel
 		}
 	}
 	return remoteDirectoryEntry{}, errors.New("missing test metadata")
+}
+
+func (r *recordingFolderRegistrar) OpenFile(_ context.Context, _ string, relativePath, byteRange string) (*remoteFileContent, error) {
+	r.downloads = append(r.downloads, relativePath)
+	if r.err != nil {
+		return nil, r.err
+	}
+	content, ok := r.downloadContents[relativePath]
+	if !ok {
+		return nil, errors.New("missing test download")
+	}
+	status := http.StatusOK
+	contentRange := ""
+	if byteRange == "bytes=2-5" && len(content) >= 6 {
+		content = content[2:6]
+		status = http.StatusPartialContent
+		contentRange = fmt.Sprintf("bytes 2-5/%d", len(r.downloadContents[relativePath]))
+	}
+	return &remoteFileContent{
+		Body: io.NopCloser(bytes.NewReader(content)), StatusCode: status,
+		ContentType: "video/mp4", ContentRange: contentRange,
+		ContentLength: int64(len(content)), AcceptRanges: "bytes",
+	}, nil
 }
 
 func (r *recordingFolderRegistrar) DeleteFolder(_ context.Context, folderID string, expectedRevision uint64) error {

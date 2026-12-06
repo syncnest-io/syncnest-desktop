@@ -1,6 +1,10 @@
 package drive
 
-import "github.com/syncnest-io/syncnest-desktop/internal/drive/model"
+import (
+	"net/http"
+
+	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
+)
 
 const VideoPreviewPathPrefix = "/_syncnest/video-preview/"
 
@@ -16,7 +20,7 @@ type Service interface {
 	GetFileDetails(rootPath, path string) (*model.FileDetails, error)
 	GetImageThumbnail(rootPath, path string, maxWidth, maxHeight int) (string, error)
 	GetVideoPreviewURL(rootPath, path string) (string, error)
-	ResolveVideoPreview(token string) (string, bool)
+	ServeVideoPreview(token string, response http.ResponseWriter, request *http.Request) bool
 	UploadEntry(rootPath, path string) (*model.UploadResult, error)
 	DownloadEntry(rootPath, path string) (*model.DownloadResult, error)
 	DeleteEntry(rootPath, path string) error

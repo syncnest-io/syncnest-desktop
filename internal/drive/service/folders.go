@@ -47,6 +47,7 @@ type folderRegistrar interface {
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
 	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error)
+	OpenFile(ctx context.Context, folderID, relativePath, byteRange string) (*remoteFileContent, error)
 }
 
 type entryTransfer struct {

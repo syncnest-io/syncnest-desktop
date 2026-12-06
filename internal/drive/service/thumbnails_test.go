@@ -58,6 +58,49 @@ func TestGetImageThumbnailResizesImage(t *testing.T) {
 	}
 }
 
+func TestGetImageThumbnailDownloadsRemoteOnlyImageToMemory(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	imagePath := filepath.Join(rootPath, "remote.png")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := image.NewNRGBA(image.Rect(0, 0, 320, 160))
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, source); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := testStoreDB(t, service).Exec(`UPDATE folders SET remote_folder_id = 'remote-root' WHERE path = ?`, rootPath); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{
+		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+			"": {{ID: "remote-image", Name: "remote.png", Size: int64(encoded.Len()), Revision: 1}},
+		},
+		downloadContents: map[string][]byte{"remote.png": encoded.Bytes()},
+	}
+	service.remote = remote
+
+	dataURL, err := service.GetImageThumbnail(rootPath, imagePath, 160, 100)
+	if err != nil {
+		t.Fatalf("get remote thumbnail: %v", err)
+	}
+	if !strings.HasPrefix(dataURL, "data:image/png;base64,") {
+		t.Fatalf("thumbnail prefix = %q", dataURL[:min(len(dataURL), 32)])
+	}
+	if len(remote.downloads) != 1 || remote.downloads[0] != "remote.png" {
+		t.Fatalf("remote downloads = %#v", remote.downloads)
+	}
+	if _, err := os.Stat(imagePath); !os.IsNotExist(err) {
+		t.Fatalf("remote thumbnail created a local file: %v", err)
+	}
+}
+
 func TestGetImageThumbnailRejectsPathOutsideRegisteredRoot(t *testing.T) {
 	tempDir := t.TempDir()
 	rootPath := filepath.Join(tempDir, "Workspace")
@@ -75,6 +118,30 @@ func TestGetImageThumbnailRejectsPathOutsideRegisteredRoot(t *testing.T) {
 	}
 	if _, err := service.GetImageThumbnail(rootPath, outsidePath, 160, 100); err == nil || !strings.Contains(err.Error(), "之外") {
 		t.Fatalf("outside-root error = %v", err)
+	}
+}
+
+func TestGetImageThumbnailRejectsSymlink(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	outsidePath := filepath.Join(tempDir, "outside.png")
+	linkPath := filepath.Join(rootPath, "linked.png")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsidePath, []byte("not an image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsidePath, linkPath); err != nil {
+		t.Skipf("create symlink: %v", err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.GetImageThumbnail(rootPath, linkPath, 160, 100); err == nil || !strings.Contains(err.Error(), "普通图片") {
+		t.Fatalf("symlink error = %v", err)
 	}
 }
 

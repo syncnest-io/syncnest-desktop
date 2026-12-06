@@ -83,6 +83,21 @@ type retryServerCredentials struct {
 	refreshCalls int
 }
 
+type testServerCredentials struct {
+	serverURL string
+	token     string
+}
+
+func (c *testServerCredentials) ServerURL() string { return c.serverURL }
+
+func (c *testServerCredentials) AccessToken(context.Context) (string, error) {
+	return c.token, nil
+}
+
+func (c *testServerCredentials) ForceRefresh(context.Context) (string, error) {
+	return c.token, nil
+}
+
 func (*retryServerCredentials) ServerURL() string { return "in-process" }
 
 func (*retryServerCredentials) AccessToken(context.Context) (string, error) {
@@ -771,4 +786,46 @@ func newTestDirectoryTransport(t *testing.T, service desktopv1.DirectoryServiceH
 	dispatcher := connect.NewServer()
 	desktopv1.RegisterDirectoryServiceHandler(dispatcher, service)
 	return connectinprocess.New(dispatcher)
+}
+
+func TestOpenFileHTTPForwardsAuthorizationAndRange(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if authorization := request.Header.Get("Authorization"); authorization != "Bearer access-token" {
+			t.Fatalf("authorization = %q", authorization)
+		}
+		if byteRange := request.Header.Get("Range"); byteRange != "bytes=2-5" {
+			t.Fatalf("range = %q", byteRange)
+		}
+		return &http.Response{
+			StatusCode: http.StatusPartialContent,
+			Header: http.Header{
+				"Content-Type":   {"video/mp4"},
+				"Content-Range":  {"bytes 2-5/10"},
+				"Accept-Ranges":  {"bytes"},
+				"Content-Length": {"4"},
+			},
+			Body: io.NopCloser(strings.NewReader("2345")), ContentLength: 4,
+			Request: request,
+		}, nil
+	})}
+
+	registrar := &serverFolderRegistrar{
+		credentials: &testServerCredentials{serverURL: "http://syncnest.test", token: "access-token"},
+		httpClient:  client,
+	}
+	content, status, err := registrar.openFileHTTP(context.Background(), "/video", "access-token", "bytes=2-5")
+	if err != nil {
+		t.Fatalf("open preview file: %v", err)
+	}
+	defer content.Body.Close()
+	body, err := io.ReadAll(content.Body)
+	if err != nil {
+		t.Fatalf("read preview body: %v", err)
+	}
+	if status != http.StatusPartialContent || content.StatusCode != http.StatusPartialContent || string(body) != "2345" {
+		t.Fatalf("preview response = status %d/%d, body %q", status, content.StatusCode, body)
+	}
+	if content.ContentRange != "bytes 2-5/10" || content.AcceptRanges != "bytes" || content.ContentType != "video/mp4" {
+		t.Fatalf("preview headers = %#v", content)
+	}
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -39,27 +40,34 @@ func (s *FolderService) GetImageThumbnail(rootPath, path string, maxWidth, maxHe
 		return "", fmt.Errorf("缩略图尺寸必须在 1 到 %d 像素之间", maxThumbnailDimension)
 	}
 
-	s.mu.Lock()
-	_, _, _, resolvedPath, info, err := s.resolveEntry(rootPath, path)
-	s.mu.Unlock()
+	source, err := s.resolvePreviewSource(rootPath, path)
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() {
+	if !source.regular {
 		return "", errors.New("只能为普通图片文件生成缩略图")
 	}
-	if info.Size() > maxThumbnailSourceSize {
+	if source.size > maxThumbnailSourceSize {
 		return "", errors.New("图片过大，无法生成缩略图")
 	}
 
-	file, err := os.Open(resolvedPath)
-	if err != nil {
-		return "", fmt.Errorf("打开图片: %w", err)
-	}
-	defer file.Close()
-	contents, err := io.ReadAll(io.LimitReader(file, maxThumbnailSourceSize+1))
-	if err != nil {
-		return "", fmt.Errorf("读取图片: %w", err)
+	var contents []byte
+	if source.localPath != "" {
+		file, err := os.Open(source.localPath)
+		if err != nil {
+			return "", fmt.Errorf("打开图片: %w", err)
+		}
+		defer file.Close()
+		contents, err = io.ReadAll(io.LimitReader(file, maxThumbnailSourceSize+1))
+		if err != nil {
+			return "", fmt.Errorf("读取图片: %w", err)
+		}
+	} else {
+		downloaded := limitedBuffer{remaining: maxThumbnailSourceSize}
+		if _, err := source.remote.DownloadFile(context.Background(), source.remoteFolderID, source.relativePath, &downloaded); err != nil {
+			return "", fmt.Errorf("读取服务器图片: %w", err)
+		}
+		contents = downloaded.buffer.Bytes()
 	}
 	if len(contents) > maxThumbnailSourceSize {
 		return "", errors.New("图片过大，无法生成缩略图")
@@ -69,11 +77,72 @@ func (s *FolderService) GetImageThumbnail(rootPath, path string, maxWidth, maxHe
 		return imageDataURL("image/png", thumbnail), nil
 	}
 
-	mediaType, ok := browserImageMediaTypes[strings.ToLower(filepath.Ext(resolvedPath))]
+	mediaType, ok := browserImageMediaTypes[strings.ToLower(filepath.Ext(source.name))]
 	if !ok {
 		return "", errors.New("不支持该图片格式的缩略图")
 	}
 	return imageDataURL(mediaType, contents), nil
+}
+
+type previewSource struct {
+	name           string
+	localPath      string
+	remoteFolderID string
+	relativePath   string
+	size           int64
+	regular        bool
+	remote         folderRegistrar
+}
+
+type limitedBuffer struct {
+	buffer    bytes.Buffer
+	remaining int
+}
+
+func (b *limitedBuffer) Write(contents []byte) (int, error) {
+	if len(contents) > b.remaining {
+		return 0, errors.New("图片过大，无法生成缩略图")
+	}
+	written, err := b.buffer.Write(contents)
+	b.remaining -= written
+	return written, err
+}
+
+func (s *FolderService) resolvePreviewSource(rootPath, path string) (previewSource, error) {
+	s.mu.Lock()
+	registeredFolder, _, err := s.folders.FindFolder(filepath.Clean(rootPath))
+	remote := s.remote
+	s.mu.Unlock()
+	if errors.Is(err, os.ErrNotExist) {
+		return previewSource{}, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		return previewSource{}, err
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(registeredFolder.Path)
+	if err != nil {
+		return previewSource{}, fmt.Errorf("读取根文件夹: %w", err)
+	}
+	localPath, relativePath, err := resolveDownloadTarget(registeredFolder.Path, resolvedRoot, path)
+	if err != nil {
+		return previewSource{}, err
+	}
+	info, err := os.Lstat(localPath)
+	if err == nil {
+		return previewSource{
+			name: info.Name(), localPath: localPath, size: info.Size(), regular: info.Mode().IsRegular(),
+		}, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return previewSource{}, fmt.Errorf("读取预览文件: %w", err)
+	}
+	if remote == nil || registeredFolder.RemoteFolderID == "" {
+		return previewSource{}, errors.New("服务器文件不可用")
+	}
+	return previewSource{
+		name: filepath.Base(localPath), remoteFolderID: registeredFolder.RemoteFolderID,
+		relativePath: relativePath, regular: true, remote: remote,
+	}, nil
 }
 
 func resizeImage(contents []byte, maxWidth, maxHeight int) ([]byte, error) {

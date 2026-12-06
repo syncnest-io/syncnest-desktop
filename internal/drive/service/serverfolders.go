@@ -42,6 +42,17 @@ type uploadNode struct {
 	children   []*uploadNode
 }
 
+type remoteFileContent struct {
+	Body          io.ReadCloser
+	StatusCode    int
+	ContentType   string
+	ContentRange  string
+	ContentLength int64
+	AcceptRanges  string
+	ETag          string
+	LastModified  string
+}
+
 type desktopServiceClientFactory func(baseURL string) desktopv1.DesktopServiceClient
 type directoryServiceClientFactory func(baseURL string) desktopv1.DirectoryServiceClient
 
@@ -436,6 +447,77 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 		return remoteDirectoryEntry{}, errors.New("下载文件大小或校验和不匹配")
 	}
 	return entry, nil
+}
+
+func (r *serverFolderRegistrar) OpenFile(ctx context.Context, folderID, relativePath, byteRange string) (*remoteFileContent, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	response, err := callPrepareDownload(requestContext, client, token, &desktopv1.PrepareDownloadRequest{
+		FolderId: folderID, RelativePath: relativePath,
+	})
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, err = r.credentials.ForceRefresh(requestContext)
+		if err == nil {
+			response, err = callPrepareDownload(requestContext, client, token, &desktopv1.PrepareDownloadRequest{
+				FolderId: folderID, RelativePath: relativePath,
+			})
+		}
+	}
+	cancel()
+	if err != nil {
+		return nil, mapDownloadError(err)
+	}
+	metadata := response.GetEntry()
+	if metadata == nil || metadata.GetId() == "" || metadata.GetRevision() == 0 || metadata.GetKind() != "file" || response.GetDownloadUrl() == "" {
+		return nil, errors.New("SyncNest Server 返回的预览文件信息无效")
+	}
+
+	content, status, err := r.openFileHTTP(ctx, response.GetDownloadUrl(), token, byteRange)
+	if status == http.StatusUnauthorized {
+		token, refreshErr := r.credentials.ForceRefresh(ctx)
+		if refreshErr != nil {
+			return nil, refreshErr
+		}
+		content, status, err = r.openFileHTTP(ctx, response.GetDownloadUrl(), token, byteRange)
+	}
+	if err != nil {
+		return nil, mapFileHTTPError("预览文件", status, err)
+	}
+	return content, nil
+}
+
+func (r *serverFolderRegistrar) openFileHTTP(ctx context.Context, rawURL, token, byteRange string) (*remoteFileContent, int, error) {
+	fileURL, err := r.resolveFileURL(rawURL)
+	if err != nil {
+		return nil, 0, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("创建预览请求: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	if byteRange != "" {
+		request.Header.Set("Range", byteRange)
+	}
+	response, err := r.httpClient.Do(request)
+	if err != nil {
+		return nil, 0, fmt.Errorf("读取预览文件: %w", err)
+	}
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
+		defer response.Body.Close()
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
+		return nil, response.StatusCode, fmt.Errorf("SyncNest Server 返回 HTTP %d", response.StatusCode)
+	}
+	return &remoteFileContent{
+		Body: response.Body, StatusCode: response.StatusCode,
+		ContentType: response.Header.Get("Content-Type"), ContentRange: response.Header.Get("Content-Range"),
+		ContentLength: response.ContentLength, AcceptRanges: response.Header.Get("Accept-Ranges"),
+		ETag: response.Header.Get("ETag"), LastModified: response.Header.Get("Last-Modified"),
+	}, response.StatusCode, nil
 }
 
 func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token string, destination io.Writer) (int64, string, int, error) {

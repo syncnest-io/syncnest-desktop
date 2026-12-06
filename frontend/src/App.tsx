@@ -41,7 +41,6 @@ import {
   LogIn,
   LogOut,
   Pencil,
-  Play,
   Plus,
   RefreshCw,
   Rows3,
@@ -510,13 +509,12 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
         }}
         onError={() => setThumbnail('')}
       />
-      <span className="tile-video-badge" aria-hidden="true"><Play size={10} fill="currentColor" /></span>
     </>
   )
 }
 
 function GridEntryIcon({ rootPath, entry }: { rootPath: string; entry: DirectoryEntry }) {
-  const previewKind = entry.local && !entry.isDirectory ? gridPreviewKind(entry) : null
+  const previewKind = !entry.isDirectory ? gridPreviewKind(entry) : null
   return (
     <span className={`tile-icon${entry.isDirectory ? ' directory' : ''}${previewKind ? ' thumbnail' : ''}`}>
       {previewKind
