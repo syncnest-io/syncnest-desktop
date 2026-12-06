@@ -77,6 +77,14 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 	return fileDetailsFromModel(details), nil
 }
 
+func (s *FolderService) GetImageThumbnail(rootPath, path string, maxWidth, maxHeight int) (string, error) {
+	return s.service.GetImageThumbnail(rootPath, path, maxWidth, maxHeight)
+}
+
+func (s *FolderService) GetVideoPreviewURL(rootPath, path string) (string, error) {
+	return s.service.GetVideoPreviewURL(rootPath, path)
+}
+
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
 	result, err := s.service.UploadEntry(rootPath, path)
 	if err != nil {
@@ -117,24 +125,24 @@ func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, desti
 	return moveEntryResultFromModel(result), nil
 }
 
-func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
-	result, err := s.service.CopyEntries(rootPath, sourcePaths, destinationDirectoryPath)
+func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*MoveEntryResult, error) {
+	result, err := s.service.CopyEntries(rootPath, sourcePaths, destinationDirectoryPath, overwrite)
 	if err != nil {
 		return nil, err
 	}
 	return moveEntryResultFromModel(result), nil
 }
 
-func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
-	result, err := s.service.ImportEntries(rootPath, sourcePaths, destinationDirectoryPath)
+func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*MoveEntryResult, error) {
+	result, err := s.service.ImportEntries(rootPath, sourcePaths, destinationDirectoryPath, overwrite)
 	if err != nil {
 		return nil, err
 	}
 	return moveEntryResultFromModel(result), nil
 }
 
-func (s *FolderService) DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
-	result, err := s.service.DropEntries(rootPath, sourcePaths, destinationDirectoryPath)
+func (s *FolderService) DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*MoveEntryResult, error) {
+	result, err := s.service.DropEntries(rootPath, sourcePaths, destinationDirectoryPath, overwrite)
 	if err != nil {
 		return nil, err
 	}

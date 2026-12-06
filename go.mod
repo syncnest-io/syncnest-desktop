@@ -10,6 +10,7 @@ require (
 	github.com/samber/lo v1.53.0
 	github.com/wailsapp/wails/v3 v3.1.0
 	github.com/zalando/go-keyring v0.2.6
+	golang.org/x/image v0.45.0
 	golang.org/x/sys v0.48.0
 	google.golang.org/protobuf v1.36.12
 	gorm.io/gorm v1.31.2

@@ -3,6 +3,7 @@ package model
 type MoveEntryResult struct {
 	Moved         bool
 	Conflict      bool
+	Overwritable  bool
 	ExistingName  string
 	ExistingNames []string
 }

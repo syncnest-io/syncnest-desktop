@@ -11,6 +11,7 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -869,7 +870,7 @@ func TestDropEntriesMovesRegisteredSources(t *testing.T) {
 		t.Fatalf("add folder: %v", err)
 	}
 
-	result, err := service.DropEntries(rootPath, []string{sourcePath}, destinationPath)
+	result, err := service.DropEntries(rootPath, []string{sourcePath}, destinationPath, false)
 	if err != nil {
 		t.Fatalf("drop registered entry: %v", err)
 	}
@@ -900,7 +901,7 @@ func TestDropEntriesImportsExternalSources(t *testing.T) {
 		t.Fatalf("add folder: %v", err)
 	}
 
-	result, err := service.DropEntries(rootPath, []string{sourcePath}, destinationPath)
+	result, err := service.DropEntries(rootPath, []string{sourcePath}, destinationPath, false)
 	if err != nil {
 		t.Fatalf("drop external entry: %v", err)
 	}
@@ -1933,7 +1934,7 @@ func TestCopyEntriesCopiesFilesAndDirectoryTrees(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	result, err := service.CopyEntries(rootPath, []string{filePath, directoryPath}, destinationPath)
+	result, err := service.CopyEntries(rootPath, []string{filePath, directoryPath}, destinationPath, false)
 	if err != nil {
 		t.Fatalf("copy entries: %v", err)
 	}
@@ -1985,7 +1986,7 @@ func TestCopyEntriesCopiesFilesAndDirectoriesToRegisteredRoot(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	result, err := service.CopyEntries(rootPath, []string{filePath, directoryPath}, rootPath)
+	result, err := service.CopyEntries(rootPath, []string{filePath, directoryPath}, rootPath, false)
 	if err != nil {
 		t.Fatalf("copy entries to registered root: %v", err)
 	}
@@ -2020,7 +2021,7 @@ func TestCopyEntriesRejectsDestinationAboveRegisteredRoot(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	if _, err := service.CopyEntries(rootPath, []string{filePath}, tempDir); err == nil {
+	if _, err := service.CopyEntries(rootPath, []string{filePath}, tempDir, false); err == nil {
 		t.Fatal("expected destination above registered root to be rejected")
 	}
 	if _, err := os.Stat(filepath.Join(tempDir, "notes.txt")); !os.IsNotExist(err) {
@@ -2051,15 +2052,117 @@ func TestCopyEntriesConflictCreatesNoCopies(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	result, err := service.CopyEntries(rootPath, []string{firstPath, secondPath}, destinationPath)
+	result, err := service.CopyEntries(rootPath, []string{firstPath, secondPath}, destinationPath, false)
 	if err != nil {
 		t.Fatalf("check copy conflict: %v", err)
 	}
 	if !result.Conflict || result.Moved || len(result.ExistingNames) != 1 || result.ExistingNames[0] != "second.txt" {
 		t.Fatalf("copy conflict result = %#v", result)
 	}
+	if !result.Overwritable {
+		t.Fatalf("copy conflict should allow overwriting regular files: %#v", result)
+	}
 	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !os.IsNotExist(err) {
 		t.Fatalf("non-conflicting item copied despite batch conflict: %v", err)
+	}
+}
+
+func TestCopyEntriesOverwriteReplacesConflictingFiles(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	destinationPath := filepath.Join(rootPath, "Copies")
+	firstPath := filepath.Join(rootPath, "first.txt")
+	secondPath := filepath.Join(rootPath, "second.txt")
+	if err := os.MkdirAll(destinationPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, contents := range map[string]string{
+		firstPath:  "new first",
+		secondPath: "new second",
+		filepath.Join(destinationPath, "second.txt"): "old second",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.CopyEntries(rootPath, []string{firstPath, secondPath}, destinationPath, true)
+	if err != nil {
+		t.Fatalf("overwrite copy entries: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("overwrite result = %#v, want copied", result)
+	}
+	for path, expected := range map[string]string{
+		filepath.Join(destinationPath, "first.txt"):  "new first",
+		filepath.Join(destinationPath, "second.txt"): "new second",
+		firstPath:  "new first",
+		secondPath: "new second",
+	} {
+		contents, err := os.ReadFile(path)
+		if err != nil || string(contents) != expected {
+			t.Fatalf("file %q contents = %q, err = %v", path, contents, err)
+		}
+	}
+	items, err := os.ReadDir(destinationPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if strings.HasPrefix(item.Name(), ".syncnest-overwrite-") {
+			t.Fatalf("temporary overwrite directory was not removed: %q", item.Name())
+		}
+	}
+	var indexedCopies int
+	if err := testStoreDB(t, service).QueryRow(
+		`SELECT COUNT(*) FROM file_entries
+		 WHERE relative_path IN ('Copies/first.txt', 'Copies/second.txt')
+		   AND deleted_at IS NULL`,
+	).Scan(&indexedCopies); err != nil {
+		t.Fatal(err)
+	}
+	if indexedCopies != 2 {
+		t.Fatalf("indexed overwritten files = %d, want 2", indexedCopies)
+	}
+}
+
+func TestCopyEntriesRejectsDirectoryOverwrite(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	sourcePath := filepath.Join(rootPath, "Source", "Documents")
+	destinationPath := filepath.Join(rootPath, "Copies")
+	targetPath := filepath.Join(destinationPath, "Documents")
+	if err := os.MkdirAll(sourcePath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(targetPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetPath, "keep.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	result, err := service.CopyEntries(rootPath, []string{sourcePath}, destinationPath, false)
+	if err != nil {
+		t.Fatalf("check directory conflict: %v", err)
+	}
+	if !result.Conflict || result.Overwritable {
+		t.Fatalf("directory conflict result = %#v", result)
+	}
+	if _, err := service.CopyEntries(rootPath, []string{sourcePath}, destinationPath, true); err == nil {
+		t.Fatal("expected directory overwrite to be rejected")
+	}
+	contents, err := os.ReadFile(filepath.Join(targetPath, "keep.txt"))
+	if err != nil || string(contents) != "keep" {
+		t.Fatalf("existing directory changed after rejected overwrite: contents = %q, err = %v", contents, err)
 	}
 }
 
@@ -2088,7 +2191,7 @@ func TestImportEntriesCopiesExternalFilesAndDirectoryTrees(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	result, err := service.ImportEntries(rootPath, []string{filePath, directoryPath}, destinationPath)
+	result, err := service.ImportEntries(rootPath, []string{filePath, directoryPath}, destinationPath, false)
 	if err != nil {
 		t.Fatalf("import entries: %v", err)
 	}
@@ -2146,15 +2249,34 @@ func TestImportEntriesConflictCreatesNoCopies(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	result, err := service.ImportEntries(rootPath, []string{firstPath, secondPath}, destinationPath)
+	result, err := service.ImportEntries(rootPath, []string{firstPath, secondPath}, destinationPath, false)
 	if err != nil {
 		t.Fatalf("check import conflict: %v", err)
 	}
 	if !result.Conflict || result.Moved || len(result.ExistingNames) != 1 || result.ExistingNames[0] != "second.txt" {
 		t.Fatalf("import conflict result = %#v", result)
 	}
+	if !result.Overwritable {
+		t.Fatalf("import conflict should allow overwriting regular files: %#v", result)
+	}
 	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("non-conflicting item imported despite batch conflict: %v", err)
+	}
+	result, err = service.DropEntries(rootPath, []string{firstPath, secondPath}, destinationPath, true)
+	if err != nil {
+		t.Fatalf("overwrite imported files: %v", err)
+	}
+	if !result.Moved || result.Conflict {
+		t.Fatalf("overwrite import result = %#v, want imported", result)
+	}
+	for path, expected := range map[string]string{
+		filepath.Join(destinationPath, "first.txt"):  "first",
+		filepath.Join(destinationPath, "second.txt"): "second",
+	} {
+		contents, err := os.ReadFile(path)
+		if err != nil || string(contents) != expected {
+			t.Fatalf("imported file %q contents = %q, err = %v", path, contents, err)
+		}
 	}
 }
 
@@ -2183,7 +2305,7 @@ func TestImportEntriesRejectsSymlinksBeforeCopying(t *testing.T) {
 	if _, err := service.addFolder(rootPath); err != nil {
 		t.Fatalf("add folder: %v", err)
 	}
-	if _, err := service.ImportEntries(rootPath, []string{filePath, directoryPath}, destinationPath); err == nil {
+	if _, err := service.ImportEntries(rootPath, []string{filePath, directoryPath}, destinationPath, false); err == nil {
 		t.Fatal("expected import containing a symlink to be rejected")
 	}
 	if _, err := os.Stat(filepath.Join(destinationPath, "first.txt")); !errors.Is(err, os.ErrNotExist) {

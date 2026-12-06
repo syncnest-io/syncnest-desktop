@@ -69,6 +69,8 @@ type FolderService struct {
 	openFileManager func(string, bool) error
 	folderChanged   func(string)
 	mu              sync.Mutex
+	previewMu       sync.Mutex
+	videoPreviews   map[string]videoPreview
 }
 
 var _ drive.Service = (*FolderService)(nil)
@@ -1403,7 +1405,7 @@ func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, desti
 }
 
 // CopyEntries copies files or child directories as one prevalidated operation.
-func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*MoveEntryResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1411,34 +1413,21 @@ func (s *FolderService) CopyEntries(rootPath string, sourcePaths []string, desti
 	if err != nil {
 		return nil, err
 	}
-	if conflict != nil {
+	if conflict != nil && !overwrite {
 		return conflict, nil
 	}
+	if overwrite {
+		if conflict != nil && !conflict.Overwritable {
+			return nil, errors.New("只能覆盖同名普通文件")
+		}
+		return s.overwriteEntries(folderID, resolvedRoot, copies, copyEntry, "复制")
+	}
 
-	copied := make([]entryTransfer, 0, len(copies))
-	cleanup := func() {
-		for index := len(copied) - 1; index >= 0; index-- {
-			_ = os.RemoveAll(copied[index].target)
-		}
-	}
-	for _, item := range copies {
-		if err := copyEntry(item.source, item.target); err != nil {
-			_ = os.RemoveAll(item.target)
-			cleanup()
-			return nil, fmt.Errorf("复制文件: %w", err)
-		}
-		copied = append(copied, item)
-	}
-	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
-		cleanup()
-		_ = s.replaceFolderIndex(folderID, resolvedRoot)
-		return nil, fmt.Errorf("更新索引失败，复制已清理: %w", err)
-	}
-	return &MoveEntryResult{Moved: true}, nil
+	return s.copyEntries(folderID, resolvedRoot, copies, copyEntry, "复制")
 }
 
 // ImportEntries copies externally selected files or directories into a registered directory.
-func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*MoveEntryResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1446,35 +1435,179 @@ func (s *FolderService) ImportEntries(rootPath string, sourcePaths []string, des
 	if err != nil {
 		return nil, err
 	}
-	if conflict != nil {
+	if conflict != nil && !overwrite {
 		return conflict, nil
 	}
+	if overwrite {
+		if conflict != nil && !conflict.Overwritable {
+			return nil, errors.New("只能覆盖同名普通文件")
+		}
+		return s.overwriteEntries(folderID, resolvedRoot, imports, copyImportedEntry, "导入")
+	}
 
-	copied := make([]entryTransfer, 0, len(imports))
+	return s.copyEntries(folderID, resolvedRoot, imports, copyImportedEntry, "导入")
+}
+
+func (s *FolderService) copyEntries(
+	folderID int64,
+	resolvedRoot string,
+	transfers []entryTransfer,
+	copyFile func(string, string) error,
+	operation string,
+) (*MoveEntryResult, error) {
+	copied := make([]entryTransfer, 0, len(transfers))
 	cleanup := func() {
 		for index := len(copied) - 1; index >= 0; index-- {
 			_ = os.RemoveAll(copied[index].target)
 		}
 	}
-	for _, item := range imports {
-		if err := copyImportedEntry(item.source, item.target); err != nil {
+	for _, item := range transfers {
+		if err := copyFile(item.source, item.target); err != nil {
 			_ = os.RemoveAll(item.target)
 			cleanup()
-			return nil, fmt.Errorf("导入文件: %w", err)
+			return nil, fmt.Errorf("%s文件: %w", operation, err)
 		}
 		copied = append(copied, item)
 	}
 	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
 		cleanup()
 		_ = s.replaceFolderIndex(folderID, resolvedRoot)
-		return nil, fmt.Errorf("更新索引失败，导入内容已清理: %w", err)
+		return nil, fmt.Errorf("更新索引失败，%s内容已清理: %w", operation, err)
+	}
+	return &MoveEntryResult{Moved: true}, nil
+}
+
+type overwrittenEntry struct {
+	target    string
+	backup    string
+	hadBackup bool
+}
+
+func (s *FolderService) overwriteEntries(
+	folderID int64,
+	resolvedRoot string,
+	transfers []entryTransfer,
+	copyFile func(string, string) error,
+	operation string,
+) (*MoveEntryResult, error) {
+	if len(transfers) == 0 {
+		return nil, errors.New("请选择要操作的文件")
+	}
+	destinationPath := filepath.Dir(transfers[0].target)
+	for _, item := range transfers {
+		sourceInfo, err := os.Lstat(item.source)
+		if err != nil {
+			return nil, fmt.Errorf("读取源文件: %w", err)
+		}
+		if !sourceInfo.Mode().IsRegular() || filepath.Dir(item.target) != destinationPath {
+			return nil, errors.New("只能覆盖同名普通文件")
+		}
+		if targetInfo, err := os.Lstat(item.target); err == nil {
+			if !targetInfo.Mode().IsRegular() {
+				return nil, errors.New("只能覆盖同名普通文件")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("检查目标文件: %w", err)
+		}
+	}
+
+	workPath, err := os.MkdirTemp(destinationPath, ".syncnest-overwrite-")
+	if err != nil {
+		return nil, fmt.Errorf("准备覆盖文件: %w", err)
+	}
+	defer os.RemoveAll(workPath)
+
+	stagedPaths := make([]string, len(transfers))
+	for index, item := range transfers {
+		stagedPaths[index] = filepath.Join(workPath, fmt.Sprintf("new-%d", index))
+		if err := copyFile(item.source, stagedPaths[index]); err != nil {
+			return nil, fmt.Errorf("准备%s文件: %w", operation, err)
+		}
+	}
+
+	installed := make([]overwrittenEntry, 0, len(transfers))
+	rollback := func() error {
+		var rollbackErrors []string
+		for index := len(installed) - 1; index >= 0; index-- {
+			item := installed[index]
+			if err := os.Remove(item.target); err != nil && !errors.Is(err, os.ErrNotExist) {
+				rollbackErrors = append(rollbackErrors, err.Error())
+				continue
+			}
+			if item.hadBackup {
+				if err := os.Rename(item.backup, item.target); err != nil {
+					rollbackErrors = append(rollbackErrors, err.Error())
+				}
+			}
+		}
+		if len(rollbackErrors) > 0 {
+			return errors.New(strings.Join(rollbackErrors, "; "))
+		}
+		return nil
+	}
+
+	for index, item := range transfers {
+		installedItem := overwrittenEntry{
+			target: item.target,
+			backup: filepath.Join(workPath, fmt.Sprintf("old-%d", index)),
+		}
+		if targetInfo, err := os.Lstat(item.target); err == nil {
+			if !targetInfo.Mode().IsRegular() {
+				if rollbackErr := rollback(); rollbackErr != nil {
+					return nil, fmt.Errorf("目标项目已发生变化; 回滚失败: %w", rollbackErr)
+				}
+				return nil, errors.New("目标项目已发生变化，请重新复制")
+			}
+			if err := os.Rename(item.target, installedItem.backup); err != nil {
+				if rollbackErr := rollback(); rollbackErr != nil {
+					return nil, fmt.Errorf("备份旧文件: %v; 回滚失败: %w", err, rollbackErr)
+				}
+				return nil, fmt.Errorf("备份旧文件: %w", err)
+			}
+			installedItem.hadBackup = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return nil, fmt.Errorf("检查目标文件: %v; 回滚失败: %w", err, rollbackErr)
+			}
+			return nil, fmt.Errorf("检查目标文件: %w", err)
+		}
+
+		installed = append(installed, installedItem)
+		if err := os.Rename(stagedPaths[index], item.target); err != nil {
+			if rollbackErr := rollback(); rollbackErr != nil {
+				return nil, fmt.Errorf("替换文件: %v; 回滚失败: %w", err, rollbackErr)
+			}
+			return nil, fmt.Errorf("替换文件: %w", err)
+		}
+	}
+
+	refreshDestination := func() error {
+		items, err := os.ReadDir(destinationPath)
+		if err != nil {
+			return err
+		}
+		workName := filepath.Base(workPath)
+		visibleItems := make([]os.DirEntry, 0, len(items)-1)
+		for _, item := range items {
+			if item.Name() != workName {
+				visibleItems = append(visibleItems, item)
+			}
+		}
+		return s.refreshDirectory(folderID, resolvedRoot, destinationPath, visibleItems)
+	}
+	if err := refreshDestination(); err != nil {
+		if rollbackErr := rollback(); rollbackErr != nil {
+			return nil, fmt.Errorf("更新索引失败: %v; 回滚失败: %w", err, rollbackErr)
+		}
+		_ = refreshDestination()
+		return nil, fmt.Errorf("更新索引失败，覆盖已回滚: %w", err)
 	}
 	return &MoveEntryResult{Moved: true}, nil
 }
 
 // DropEntries moves entries already inside the registered root and imports
 // entries originating elsewhere on the local filesystem.
-func (s *FolderService) DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*MoveEntryResult, error) {
+func (s *FolderService) DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*MoveEntryResult, error) {
 	if len(sourcePaths) == 0 {
 		return nil, errors.New("拖放内容中没有文件")
 	}
@@ -1491,9 +1624,12 @@ func (s *FolderService) DropEntries(rootPath string, sourcePaths []string, desti
 	s.mu.Unlock()
 
 	if internal {
+		if overwrite {
+			return nil, errors.New("移动文件时不能覆盖同名项目")
+		}
 		return s.MoveEntries(rootPath, sourcePaths, destinationDirectoryPath)
 	}
-	return s.ImportEntries(rootPath, sourcePaths, destinationDirectoryPath)
+	return s.ImportEntries(rootPath, sourcePaths, destinationDirectoryPath, overwrite)
 }
 
 func (s *FolderService) prepareEntryImport(rootPath string, sourcePaths []string, destinationDirectoryPath string) (int64, string, []entryTransfer, *MoveEntryResult, error) {
@@ -1513,6 +1649,7 @@ func (s *FolderService) prepareEntryImport(rootPath string, sourcePaths []string
 	seenTargets := make(map[string]struct{}, len(sourcePaths))
 	conflictSet := make(map[string]struct{})
 	conflicts := make([]string, 0)
+	overwritable := true
 	addConflict := func(name string) {
 		if _, exists := conflictSet[name]; exists {
 			return
@@ -1539,6 +1676,9 @@ func (s *FolderService) prepareEntryImport(rootPath string, sourcePaths []string
 		if info.Mode()&os.ModeSymlink != 0 {
 			return 0, "", nil, nil, fmt.Errorf("不支持导入符号链接 %q", info.Name())
 		}
+		if !info.Mode().IsRegular() {
+			overwritable = false
+		}
 		if info.IsDir() && pathWithinRoot(resolvedSource, resolvedDestination) {
 			return 0, "", nil, nil, errors.New("不能将文件夹导入自身或其子目录")
 		}
@@ -1553,10 +1693,14 @@ func (s *FolderService) prepareEntryImport(rootPath string, sourcePaths []string
 		targetPath := filepath.Join(resolvedDestination, filepath.Base(absoluteSource))
 		if _, exists := seenTargets[targetPath]; exists {
 			addConflict(filepath.Base(targetPath))
+			overwritable = false
 		}
 		seenTargets[targetPath] = struct{}{}
-		if _, err := os.Lstat(targetPath); err == nil {
+		if targetInfo, err := os.Lstat(targetPath); err == nil {
 			addConflict(filepath.Base(targetPath))
+			if !targetInfo.Mode().IsRegular() {
+				overwritable = false
+			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return 0, "", nil, nil, fmt.Errorf("检查目标位置: %w", err)
 		}
@@ -1565,8 +1709,9 @@ func (s *FolderService) prepareEntryImport(rootPath string, sourcePaths []string
 
 	if len(conflicts) > 0 {
 		sort.Strings(conflicts)
-		return folderID, resolvedRoot, nil, &MoveEntryResult{
+		return folderID, resolvedRoot, transfers, &MoveEntryResult{
 			Conflict:      true,
+			Overwritable:  overwritable,
 			ExistingName:  conflicts[0],
 			ExistingNames: conflicts,
 		}, nil
@@ -1659,6 +1804,7 @@ func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []stri
 	seenTargets := make(map[string]struct{}, len(sourcePaths))
 	conflictSet := make(map[string]struct{})
 	conflicts := make([]string, 0)
+	overwritable := true
 	addConflict := func(name string) {
 		if _, exists := conflictSet[name]; exists {
 			return
@@ -1681,6 +1827,9 @@ func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []stri
 		if sourceInfo.IsDir() && pathWithinRoot(resolvedSource, resolvedDestination) {
 			return 0, "", nil, nil, errors.New("不能将文件夹放入自身或其子目录")
 		}
+		if !sourceInfo.Mode().IsRegular() {
+			overwritable = false
+		}
 		if _, exists := seenSources[resolvedSource]; exists {
 			continue
 		}
@@ -1689,10 +1838,14 @@ func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []stri
 		targetPath := filepath.Join(resolvedDestination, filepath.Base(resolvedSource))
 		if _, exists := seenTargets[targetPath]; exists {
 			addConflict(filepath.Base(targetPath))
+			overwritable = false
 		}
 		seenTargets[targetPath] = struct{}{}
-		if _, err := os.Lstat(targetPath); err == nil {
+		if targetInfo, err := os.Lstat(targetPath); err == nil {
 			addConflict(filepath.Base(targetPath))
+			if !targetInfo.Mode().IsRegular() {
+				overwritable = false
+			}
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return 0, "", nil, nil, fmt.Errorf("检查目标位置: %w", err)
 		}
@@ -1701,8 +1854,9 @@ func (s *FolderService) prepareEntryTransfer(rootPath string, sourcePaths []stri
 
 	if len(conflicts) > 0 {
 		sort.Strings(conflicts)
-		return folderID, resolvedRoot, nil, &MoveEntryResult{
+		return folderID, resolvedRoot, transfers, &MoveEntryResult{
 			Conflict:      true,
+			Overwritable:  overwritable,
 			ExistingName:  conflicts[0],
 			ExistingNames: conflicts,
 		}, nil

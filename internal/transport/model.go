@@ -81,6 +81,7 @@ type FileDetails struct {
 type MoveEntryResult struct {
 	Moved         bool     `json:"moved"`
 	Conflict      bool     `json:"conflict"`
+	Overwritable  bool     `json:"overwritable"`
 	ExistingName  string   `json:"existingName"`
 	ExistingNames []string `json:"existingNames"`
 }
@@ -202,6 +203,7 @@ func moveEntryResultFromModel(result *model.MoveEntryResult) *MoveEntryResult {
 	return &MoveEntryResult{
 		Moved:         result.Moved,
 		Conflict:      result.Conflict,
+		Overwritable:  result.Overwritable,
 		ExistingName:  result.ExistingName,
 		ExistingNames: result.ExistingNames,
 	}

@@ -71,6 +71,7 @@ export interface Folder {
 export interface MoveEntryResult {
     "moved": boolean;
     "conflict": boolean;
+    "overwritable": boolean;
     "existingName": string;
     "existingNames": string[] | null;
 }

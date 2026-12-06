@@ -3,6 +3,8 @@ package main
 import (
 	"embed"
 	"log"
+	"net/http"
+	"strings"
 
 	"github.com/samber/do/v2"
 	"github.com/syncnest-io/syncnest-desktop/internal/auth"
@@ -18,6 +20,27 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+func previewAssetHandler(assetFiles http.Handler, resolve func(string) (string, bool)) http.Handler {
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if !strings.HasPrefix(request.URL.Path, drive.VideoPreviewPathPrefix) {
+			assetFiles.ServeHTTP(response, request)
+			return
+		}
+		token := strings.TrimPrefix(request.URL.Path, drive.VideoPreviewPathPrefix)
+		if len(token) != 32 || strings.Contains(token, "/") {
+			http.NotFound(response, request)
+			return
+		}
+		path, ok := resolve(token)
+		if !ok {
+			http.NotFound(response, request)
+			return
+		}
+		response.Header().Set("Cache-Control", "private, max-age=300")
+		http.ServeFile(response, request, path)
+	})
+}
+
 func main() {
 	injector := do.New()
 	if err := config.Init(injector); err != nil {
@@ -27,11 +50,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("configure application: %v", err)
 	}
+	var driveService drive.Service
+	assetFiles := application.AssetFileServerFS(assets)
+	assetHandler := previewAssetHandler(assetFiles, func(token string) (string, bool) {
+		if driveService == nil {
+			return "", false
+		}
+		return driveService.ResolveVideoPreview(token)
+	})
 	app := application.New(application.Options{
 		Name:        appConfig.Name,
 		Description: appConfig.Description,
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler: assetHandler,
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
@@ -43,6 +74,10 @@ func main() {
 		return do.Invoke[*auth.AuthService](i)
 	})
 	driveservice.Init(injector)
+	driveService, err = do.Invoke[drive.Service](injector)
+	if err != nil {
+		log.Fatalf("configure drive service: %v", err)
+	}
 	update.Init(injector)
 	transport.Init(injector)
 

@@ -29,6 +29,7 @@ import {
   FileCode2,
   FileImage,
   FileText,
+  FileVideo,
   Folder,
   FolderOpen,
   Grid2X2,
@@ -40,6 +41,7 @@ import {
   LogIn,
   LogOut,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Rows3,
@@ -102,6 +104,13 @@ type MoveConflict = {
   sourceNames: string[]
   destinationName: string
   existingNames: string[]
+  overwriteRequest?: {
+    kind: 'copy' | 'import'
+    rootPath: string
+    sourcePaths: string[]
+    destinationPath: string
+    errorPlacement: PasteErrorPlacement
+  }
 }
 type PasteErrorPlacement = 'browser' | 'top'
 type EntryClipboard = {
@@ -146,6 +155,10 @@ const sortFields: Array<{ value: SortField; label: string }> = [
   { value: 'syncStatus', label: '同步状态' },
 ]
 const nameCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+const imageExtensions = new Set(['avif', 'bmp', 'gif', 'heic', 'heif', 'jpeg', 'jpg', 'png', 'svg', 'tif', 'tiff', 'webp'])
+const videoExtensions = new Set(['avi', 'm4v', 'mkv', 'mov', 'mp4', 'mpeg', 'mpg', 'webm', 'wmv'])
+const thumbnailCache = new Map<string, string>()
+const thumbnailCacheLimit = 200
 
 function storedSortField(): SortField {
   const value = window.localStorage.getItem(preferences.sortField)
@@ -408,8 +421,11 @@ function EntryIcon({ entry, size }: { entry: DirectoryEntry; size: number }) {
   if (entry.isDirectory) return <Folder size={size} fill="currentColor" strokeWidth={1.6} />
 
   const extension = fileExtension(entry.name)
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'heic'].includes(extension)) {
+  if (imageExtensions.has(extension)) {
     return <FileImage size={size} strokeWidth={1.55} />
+  }
+  if (videoExtensions.has(extension)) {
+    return <FileVideo size={size} strokeWidth={1.55} />
   }
   if (['zip', 'rar', '7z', 'tar', 'gz'].includes(extension)) {
     return <FileArchive size={size} strokeWidth={1.55} />
@@ -421,6 +437,94 @@ function EntryIcon({ entry, size }: { entry: DirectoryEntry; size: number }) {
     return <FileText size={size} strokeWidth={1.55} />
   }
   return <File size={size} strokeWidth={1.55} />
+}
+
+type GridPreviewKind = 'image' | 'video'
+
+function gridPreviewKind(entry: DirectoryEntry): GridPreviewKind | null {
+  const extension = fileExtension(entry.name)
+  if (imageExtensions.has(extension)) return 'image'
+  if (videoExtensions.has(extension)) return 'video'
+  return null
+}
+
+function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: DirectoryEntry; kind: GridPreviewKind }) {
+  const cacheKey = `${entry.path}:${entry.size}:${entry.modifiedAt}`
+  const [thumbnail, setThumbnail] = useState(() => kind === 'image' ? thumbnailCache.get(cacheKey) ?? '' : '')
+
+  useEffect(() => {
+    const cached = kind === 'image' ? thumbnailCache.get(cacheKey) : undefined
+    if (cached) {
+      setThumbnail(cached)
+      return
+    }
+
+    let cancelled = false
+    setThumbnail('')
+    const request = kind === 'image'
+      ? FolderService.GetImageThumbnail(rootPath, entry.path, 176, 128)
+      : FolderService.GetVideoPreviewURL(rootPath, entry.path)
+    void request
+      .then((dataURL) => {
+        if (cancelled || !dataURL) return
+        if (kind === 'image') {
+          if (thumbnailCache.size >= thumbnailCacheLimit) {
+            const oldestKey = thumbnailCache.keys().next().value
+            if (oldestKey) thumbnailCache.delete(oldestKey)
+          }
+          thumbnailCache.set(cacheKey, dataURL)
+        }
+        setThumbnail(dataURL)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [cacheKey, entry.path, kind, rootPath])
+
+  if (!thumbnail) return <EntryIcon entry={entry} size={44} />
+  if (kind === 'image') return (
+    <img
+      className="tile-thumbnail"
+      src={thumbnail}
+      alt=""
+      draggable={false}
+      onError={() => setThumbnail('')}
+    />
+  )
+  return (
+    <>
+      <video
+        className="tile-thumbnail"
+        src={thumbnail}
+        preload="metadata"
+        muted
+        playsInline
+        draggable={false}
+        aria-hidden="true"
+        onLoadedMetadata={(event) => {
+          const video = event.currentTarget
+          if (Number.isFinite(video.duration) && video.duration > 0) {
+            video.currentTime = Math.min(1, video.duration / 10)
+          }
+        }}
+        onError={() => setThumbnail('')}
+      />
+      <span className="tile-video-badge" aria-hidden="true"><Play size={10} fill="currentColor" /></span>
+    </>
+  )
+}
+
+function GridEntryIcon({ rootPath, entry }: { rootPath: string; entry: DirectoryEntry }) {
+  const previewKind = entry.local && !entry.isDirectory ? gridPreviewKind(entry) : null
+  return (
+    <span className={`tile-icon${entry.isDirectory ? ' directory' : ''}${previewKind ? ' thumbnail' : ''}`}>
+      {previewKind
+        ? <GridEntryPreview rootPath={rootPath} entry={entry} kind={previewKind} />
+        : <EntryIcon entry={entry} size={44} />}
+      <TileSyncStatusIcon status={entry.syncStatus} />
+    </span>
+  )
 }
 
 function SyncStatusIcon({ status }: { status: DirectoryEntry['syncStatus'] }) {
@@ -567,6 +671,7 @@ function App() {
   const [dropTargetPath, setDropTargetPath] = useState('')
   const [movingEntry, setMovingEntry] = useState(false)
   const [moveConflict, setMoveConflict] = useState<MoveConflict | null>(null)
+  const [moveConflictError, setMoveConflictError] = useState('')
   const [entryClipboard, setEntryClipboard] = useState<EntryClipboard | null>(null)
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee | null>(null)
   const [transferQueue, setTransferQueue] = useState<TransferQueueItem[]>([])
@@ -900,11 +1005,11 @@ function App() {
   useEffect(() => {
     if (!moveConflict) return
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMoveConflict(null)
+      if (event.key === 'Escape' && !movingEntry) setMoveConflict(null)
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [moveConflict])
+  }, [moveConflict, movingEntry])
 
   useEffect(() => {
     if (!changePasswordOpen) return
@@ -1586,9 +1691,10 @@ function App() {
     try {
       const sourcePaths = entryClipboard.entries.map((entry) => entry.path)
       const result = entryClipboard.mode === 'copy'
-        ? await FolderService.CopyEntries(selectedRoot, sourcePaths, destinationPath)
+        ? await FolderService.CopyEntries(selectedRoot, sourcePaths, destinationPath, false)
         : await FolderService.MoveEntries(selectedRoot, sourcePaths, destinationPath)
       if (result?.conflict) {
+        setMoveConflictError('')
         setMoveConflict({
           operation: entryClipboard.mode === 'copy' ? '复制' : '移动',
           sourceNames: entryClipboard.entries.map((entry) => entry.name),
@@ -1596,6 +1702,15 @@ function App() {
           existingNames: result.existingNames?.length
             ? result.existingNames
             : [result.existingName || entryClipboard.entries[0].name],
+          overwriteRequest: entryClipboard.mode === 'copy' && result.overwritable
+            ? {
+                kind: 'copy',
+                rootPath: selectedRoot,
+                sourcePaths,
+                destinationPath,
+                errorPlacement,
+              }
+            : undefined,
         })
         return
       }
@@ -1628,8 +1743,9 @@ function App() {
     setMovingEntry(true)
     clearPasteError(errorPlacement)
     try {
-      const result = await FolderService.DropEntries(rootPath, sourcePaths, destinationPath)
+      const result = await FolderService.DropEntries(rootPath, sourcePaths, destinationPath, false)
       if (result?.conflict) {
+        setMoveConflictError('')
         setMoveConflict({
           operation: '导入',
           sourceNames: sourcePaths.map(fileNameFromPath),
@@ -1637,6 +1753,15 @@ function App() {
           existingNames: result.existingNames?.length
             ? result.existingNames
             : [result.existingName || fileNameFromPath(sourcePaths[0])],
+          overwriteRequest: result.overwritable
+            ? {
+                kind: 'import',
+                rootPath,
+                sourcePaths,
+                destinationPath,
+                errorPlacement,
+              }
+            : undefined,
         })
         return
       }
@@ -1646,6 +1771,39 @@ function App() {
       setReloadKey((key) => key + 1)
     } catch (reason) {
       reportPasteError(reason instanceof Error ? reason.message : '导入文件失败', errorPlacement)
+    } finally {
+      setMovingEntry(false)
+    }
+  }
+
+  const overwriteConflictingFiles = async () => {
+    const request = moveConflict?.overwriteRequest
+    if (!request || movingEntry) return
+
+    setMovingEntry(true)
+    setMoveConflictError('')
+    clearPasteError(request.errorPlacement)
+    try {
+      const result = request.kind === 'copy'
+        ? await FolderService.CopyEntries(
+            request.rootPath,
+            request.sourcePaths,
+            request.destinationPath,
+            true,
+          )
+        : await FolderService.DropEntries(
+            request.rootPath,
+            request.sourcePaths,
+            request.destinationPath,
+            true,
+          )
+      if (!result?.moved) throw new Error('覆盖文件失败')
+      setMoveConflict(null)
+      setSelectedEntryPaths([])
+      selectionAnchorPath.current = ''
+      setReloadKey((key) => key + 1)
+    } catch (reason) {
+      setMoveConflictError(reason instanceof Error ? reason.message : '覆盖文件失败')
     } finally {
       setMovingEntry(false)
     }
@@ -1825,6 +1983,7 @@ function App() {
         destination.path,
       )
       if (result?.conflict) {
+        setMoveConflictError('')
         setMoveConflict({
           operation: '移动',
           sourceNames: sources.map((source) => source.name),
@@ -2763,10 +2922,7 @@ function App() {
                     onDrop={(event) => void moveEntry(event, entry)}
                     title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
                   >
-                    <span className={`tile-icon ${entry.isDirectory ? 'directory' : ''}`}>
-                      <EntryIcon entry={entry} size={44} />
-                      <TileSyncStatusIcon status={entry.syncStatus} />
-                    </span>
+                    <GridEntryIcon rootPath={selectedRoot} entry={entry} />
                     <span className="tile-name">{entry.name}</span>
                     <span className="tile-kind">{fileKind(entry)}</span>
                   </button>
@@ -2917,7 +3073,12 @@ function App() {
       )}
 
       {moveConflict && (
-        <div className="dialog-backdrop" onMouseDown={() => setMoveConflict(null)}>
+        <div
+          className="dialog-backdrop"
+          onMouseDown={() => {
+            if (!movingEntry) setMoveConflict(null)
+          }}
+        >
           <section
             className="confirm-dialog"
             role="alertdialog"
@@ -2930,6 +3091,7 @@ function App() {
               className="dialog-close"
               type="button"
               onClick={() => setMoveConflict(null)}
+              disabled={movingEntry}
               title="关闭"
               aria-label="关闭"
             >
@@ -2938,23 +3100,53 @@ function App() {
             <div className="conflict-icon"><CircleAlert size={20} /></div>
             <div className="dialog-copy">
               <h2 id="move-conflict-title">
-                {moveConflict.sourceNames.length === 1
-                  ? `无法${moveConflict.operation}“${moveConflict.sourceNames[0]}”`
-                  : `无法${moveConflict.operation} ${moveConflict.sourceNames.length} 个项目`}
+                {moveConflict.overwriteRequest
+                  ? moveConflict.existingNames.length === 1
+                    ? `覆盖“${moveConflict.existingNames[0]}”？`
+                    : `覆盖 ${moveConflict.existingNames.length} 个同名文件？`
+                  : moveConflict.sourceNames.length === 1
+                    ? `无法${moveConflict.operation}“${moveConflict.sourceNames[0]}”`
+                    : `无法${moveConflict.operation} ${moveConflict.sourceNames.length} 个项目`}
               </h2>
               <p id="move-conflict-description">
-                “{moveConflict.destinationName}”中已存在同名项目：{moveConflict.existingNames.join('、')}。所有项目均未{moveConflict.operation}，请先处理冲突后再试。
+                {moveConflict.overwriteRequest
+                  ? `“${moveConflict.destinationName}”中已存在同名文件：${moveConflict.existingNames.join('、')}。继续后，新文件将覆盖旧文件，此操作无法撤销。`
+                  : `“${moveConflict.destinationName}”中已存在同名项目：${moveConflict.existingNames.join('、')}。所有项目均未${moveConflict.operation}，请先处理冲突后再试。`}
               </p>
             </div>
+            {moveConflictError && <p className="dialog-error" role="alert">{moveConflictError}</p>}
             <div className="dialog-actions">
-              <button
-                className="dialog-button primary"
-                type="button"
-                onClick={() => setMoveConflict(null)}
-                autoFocus
-              >
-                知道了
-              </button>
+              {moveConflict.overwriteRequest ? (
+                <>
+                  <button
+                    className="dialog-button"
+                    type="button"
+                    onClick={() => setMoveConflict(null)}
+                    disabled={movingEntry}
+                  >
+                    取消
+                  </button>
+                  <button
+                    className="dialog-button danger"
+                    type="button"
+                    onClick={() => void overwriteConflictingFiles()}
+                    disabled={movingEntry}
+                    autoFocus
+                  >
+                    {movingEntry ? <RefreshCw className="spin" size={14} /> : <Copy size={14} />}
+                    {movingEntry ? '正在覆盖' : '覆盖'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="dialog-button primary"
+                  type="button"
+                  onClick={() => setMoveConflict(null)}
+                  autoFocus
+                >
+                  知道了
+                </button>
+              )}
             </div>
           </section>
         </div>

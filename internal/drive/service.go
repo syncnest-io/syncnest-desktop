@@ -2,6 +2,8 @@ package drive
 
 import "github.com/syncnest-io/syncnest-desktop/internal/drive/model"
 
+const VideoPreviewPathPrefix = "/_syncnest/video-preview/"
+
 // Service is the drive application contract used by transport adapters.
 type Service interface {
 	OpenInFileManager(rootPath, path string) error
@@ -12,15 +14,18 @@ type Service interface {
 	DeleteFolder(remoteFolderID string, expectedRevision uint64) error
 	ListDirectory(rootPath, path string) (*model.DirectoryListing, error)
 	GetFileDetails(rootPath, path string) (*model.FileDetails, error)
+	GetImageThumbnail(rootPath, path string, maxWidth, maxHeight int) (string, error)
+	GetVideoPreviewURL(rootPath, path string) (string, error)
+	ResolveVideoPreview(token string) (string, bool)
 	UploadEntry(rootPath, path string) (*model.UploadResult, error)
 	DownloadEntry(rootPath, path string) (*model.DownloadResult, error)
 	DeleteEntry(rootPath, path string) error
 	RenameEntry(rootPath, path, name string) error
 	MoveEntry(rootPath, sourcePath, destinationDirectoryPath string) (*model.MoveEntryResult, error)
 	MoveEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
-	CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
-	ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
-	DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string) (*model.MoveEntryResult, error)
+	CopyEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*model.MoveEntryResult, error)
+	ImportEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*model.MoveEntryResult, error)
+	DropEntries(rootPath string, sourcePaths []string, destinationDirectoryPath string, overwrite bool) (*model.MoveEntryResult, error)
 	ClipboardFiles() ([]string, error)
 	SetClipboardFiles(rootPath string, paths []string) error
 	StartFileDrag(rootPath string, paths []string) error

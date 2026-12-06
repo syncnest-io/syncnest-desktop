@@ -22,8 +22,8 @@ export function ClipboardFiles(): $CancellablePromise<string[] | null> {
     return $Call.ByID(4262149701);
 }
 
-export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(2492004783, rootPath, sourcePaths, destinationDirectoryPath);
+export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(2492004783, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
 }
 
 export function DeleteEntry(rootPath: string, path: string): $CancellablePromise<void> {
@@ -38,16 +38,24 @@ export function DownloadEntry(rootPath: string, path: string): $CancellablePromi
     return $Call.ByID(85758864, rootPath, path);
 }
 
-export function DropEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(1637574439, rootPath, sourcePaths, destinationDirectoryPath);
+export function DropEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(1637574439, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
 }
 
 export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<$models.FileDetails | null> {
     return $Call.ByID(15628348, rootPath, path);
 }
 
-export function ImportEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(1508950703, rootPath, sourcePaths, destinationDirectoryPath);
+export function GetImageThumbnail(rootPath: string, path: string, maxWidth: number, maxHeight: number): $CancellablePromise<string> {
+    return $Call.ByID(1500031055, rootPath, path, maxWidth, maxHeight);
+}
+
+export function GetVideoPreviewURL(rootPath: string, path: string): $CancellablePromise<string> {
+    return $Call.ByID(243301182, rootPath, path);
+}
+
+export function ImportEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
+    return $Call.ByID(1508950703, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
 }
 
 export function ListDirectory(rootPath: string, path: string): $CancellablePromise<$models.DirectoryListing | null> {
