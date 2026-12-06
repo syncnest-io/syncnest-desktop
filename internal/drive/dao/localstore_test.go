@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	dbkit "github.com/syncnest-io/syncnest-desktop/pkg/db"
 )
 
 func TestOpenLocalStoreInitializesCurrentSchema(t *testing.T) {
@@ -17,7 +19,7 @@ func TestOpenLocalStoreInitializesCurrentSchema(t *testing.T) {
 	assertTableColumns(t, store.DB(), "app_metadata", []string{"key", "value"})
 	assertTableColumns(t, store.DB(), "folders", []string{
 		"id", "name", "path", "added_at", "indexed_at", "remote_folder_id",
-		"remote_revision", "remote_modified_at",
+		"remote_revision", "remote_modified_at", "remote_change_cursor",
 	})
 	assertTableColumns(t, store.DB(), "file_entries", []string{
 		"id", "folder_id", "relative_path", "parent_path", "name", "entry_type",
@@ -27,6 +29,42 @@ func TestOpenLocalStoreInitializesCurrentSchema(t *testing.T) {
 	})
 	assertIndexExists(t, store.DB(), "file_entries_parent_idx")
 	assertIndexExists(t, store.DB(), "folders_remote_id_idx")
+}
+
+func TestOpenLocalStoreMigratesRemoteChangeCursor(t *testing.T) {
+	dbConn, err := dbkit.OpenSQLite(filepath.Join(t.TempDir(), "syncnest.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dbConn.Exec(`CREATE TABLE folders (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		path TEXT UNIQUE,
+		added_at TEXT NOT NULL,
+		indexed_at TEXT,
+		remote_folder_id TEXT NOT NULL DEFAULT '',
+		remote_revision INTEGER NOT NULL DEFAULT 0,
+		remote_modified_at TEXT
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := dbConn.Exec(`INSERT INTO folders(name, path, added_at, remote_folder_id)
+		VALUES('Projects', '/tmp/projects', '2026-12-05T00:00:00Z', 'remote-projects')`).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := newLocalStore(dbConn)
+	if err != nil {
+		t.Fatalf("migrate local store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var cursor uint64
+	if err := store.DB().QueryRow(`SELECT remote_change_cursor FROM folders WHERE id = 1`).Scan(&cursor); err != nil {
+		t.Fatal(err)
+	}
+	if cursor != 0 {
+		t.Fatalf("remote change cursor = %d, want 0", cursor)
+	}
 }
 
 func assertTableColumns(t *testing.T, database *sql.DB, table string, want []string) {

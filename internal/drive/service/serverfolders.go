@@ -323,6 +323,65 @@ func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, rel
 	return entries, nil
 }
 
+func (r *serverFolderRegistrar) ListEntryChanges(ctx context.Context, folderID string, afterSequence uint64) (remoteEntryChangesPage, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return remoteEntryChangesPage{}, err
+	}
+
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &desktopv1.ListEntryChangesRequest{
+		FolderId: folderID, AfterSequence: afterSequence, PageSize: 200,
+	}
+	response, err := callListEntryChanges(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteEntryChangesPage{}, refreshErr
+		}
+		response, err = callListEntryChanges(requestContext, client, token, request)
+	}
+	if connect.CodeOf(err) == connect.CodeUnimplemented {
+		return remoteEntryChangesPage{NextSequence: afterSequence}, nil
+	}
+	if err != nil {
+		return remoteEntryChangesPage{}, mapListDirectoryError(err)
+	}
+	if response.GetNextSequence() < afterSequence {
+		return remoteEntryChangesPage{}, errors.New("SyncNest Server 返回了无效的变更游标")
+	}
+
+	page := remoteEntryChangesPage{
+		Changes:      make([]remoteEntryChange, 0, len(response.GetChanges())),
+		NextSequence: response.GetNextSequence(), HasMore: response.GetHasMore(),
+	}
+	previousSequence := afterSequence
+	for _, change := range response.GetChanges() {
+		if change.GetSequence() <= previousSequence || change.GetSequence() > page.NextSequence ||
+			change.GetEntryId() == "" || change.GetRevision() == 0 {
+			return remoteEntryChangesPage{}, errors.New("SyncNest Server 返回了无效的条目变更")
+		}
+		changedAt := time.Time{}
+		if change.GetChangedAt() != nil {
+			if err := change.GetChangedAt().CheckValid(); err != nil {
+				return remoteEntryChangesPage{}, errors.New("SyncNest Server 返回了无效的变更时间")
+			}
+			changedAt = change.GetChangedAt().AsTime()
+		}
+		page.Changes = append(page.Changes, remoteEntryChange{
+			Sequence: change.GetSequence(), EntryID: change.GetEntryId(),
+			RelativePath: change.GetRelativePath(), Kind: change.GetKind(),
+			EntryKind: change.GetEntryKind(), Revision: change.GetRevision(), ChangedAt: changedAt,
+		})
+		previousSequence = change.GetSequence()
+	}
+	if page.HasMore && len(page.Changes) == 0 {
+		return remoteEntryChangesPage{}, errors.New("SyncNest Server 返回了无效的变更分页")
+	}
+	return page, nil
+}
+
 func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
@@ -786,6 +845,12 @@ func callListDirectory(ctx context.Context, client desktopv1.DesktopServiceClien
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.ListDirectory(requestContext, request)
+}
+
+func callListEntryChanges(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.ListEntryChangesRequest) (*desktopv1.ListEntryChangesResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.ListEntryChanges(requestContext, request)
 }
 
 func callPrepareUpload(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.PrepareUploadRequest) (*desktopv1.PrepareUploadResponse, error) {

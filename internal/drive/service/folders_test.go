@@ -46,6 +46,8 @@ type recordingFolderRegistrar struct {
 	err                    error
 	directoryEntries       []remoteDirectoryEntry
 	directoryEntriesByPath map[string][]remoteDirectoryEntry
+	entryChanges           []remoteEntryChange
+	changeCursors          []uint64
 	directoryFolderID      string
 	directoryPath          string
 	downloadContents       map[string][]byte
@@ -134,6 +136,172 @@ func (r *recordingFolderRegistrar) ListDirectory(_ context.Context, folderID, re
 		return append([]remoteDirectoryEntry(nil), r.directoryEntriesByPath[relativePath]...), nil
 	}
 	return r.directoryEntries, nil
+}
+
+func (r *recordingFolderRegistrar) ListEntryChanges(_ context.Context, _ string, afterSequence uint64) (remoteEntryChangesPage, error) {
+	r.changeCursors = append(r.changeCursors, afterSequence)
+	if r.err != nil {
+		return remoteEntryChangesPage{}, r.err
+	}
+	page := remoteEntryChangesPage{NextSequence: afterSequence}
+	for _, change := range r.entryChanges {
+		if change.Sequence <= afterSequence {
+			continue
+		}
+		page.Changes = append(page.Changes, change)
+		page.NextSequence = change.Sequence
+	}
+	return page, nil
+}
+
+func TestListDirectoryAppliesRemoteDeletionToUnchangedLocalFile(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	contents := []byte("same content")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntries: []remoteDirectoryEntry{{
+			ID: "entry-1", Name: "notes.txt", Revision: 3,
+			ContentHash: fmt.Sprintf("%x", sha256.Sum256(contents)),
+		}},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+
+	remote.directoryEntries = nil
+	remote.entryChanges = []remoteEntryChange{{
+		Sequence: 8, EntryID: "entry-1", RelativePath: "notes.txt",
+		Kind: "deleted", EntryKind: "file", Revision: 3,
+	}}
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("apply remote deletion: %v", err)
+	}
+	if len(listing.Entries) != 0 {
+		t.Fatalf("listing entries = %#v, want empty", listing.Entries)
+	}
+	if _, err := os.Stat(filePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted file stat error = %v, want not exist", err)
+	}
+	var cursor uint64
+	if err := testStoreDB(t, service).QueryRow(
+		`SELECT remote_change_cursor FROM folders WHERE remote_folder_id = 'remote-root'`,
+	).Scan(&cursor); err != nil {
+		t.Fatal(err)
+	}
+	if cursor != 8 {
+		t.Fatalf("remote change cursor = %d, want 8", cursor)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("list after deletion: %v", err)
+	}
+	if got := remote.changeCursors[len(remote.changeCursors)-1]; got != 8 {
+		t.Fatalf("next requested cursor = %d, want 8", got)
+	}
+}
+
+func TestListDirectoryKeepsLocallyModifiedFileOnRemoteDeletion(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	original := []byte("original")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntries: []remoteDirectoryEntry{{
+			ID: "entry-1", Name: "notes.txt", Revision: 2,
+			ContentHash: fmt.Sprintf("%x", sha256.Sum256(original)),
+		}},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+	if err := os.WriteFile(filePath, []byte("local edit"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote.directoryEntries = nil
+	remote.entryChanges = []remoteEntryChange{{
+		Sequence: 9, EntryID: "entry-1", RelativePath: "notes.txt",
+		Kind: "deleted", EntryKind: "file", Revision: 2,
+	}}
+
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("list deletion conflict: %v", err)
+	}
+	if len(listing.Entries) != 1 || listing.Entries[0].SyncStatus != "conflict" {
+		t.Fatalf("listing entries = %#v, want conflict", listing.Entries)
+	}
+	content, err := os.ReadFile(filePath)
+	if err != nil || string(content) != "local edit" {
+		t.Fatalf("local file = %q, %v", content, err)
+	}
+}
+
+func TestListDirectoryIgnoresTombstoneForRecreatedPath(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	filePath := filepath.Join(rootPath, "notes.txt")
+	contents := []byte("new generation")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntries: []remoteDirectoryEntry{{
+			ID: "entry-new", Name: "notes.txt", Revision: 1,
+			ContentHash: fmt.Sprintf("%x", sha256.Sum256(contents)),
+		}},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
+		t.Fatalf("establish baseline: %v", err)
+	}
+	remote.entryChanges = []remoteEntryChange{{
+		Sequence: 10, EntryID: "entry-old", RelativePath: "notes.txt",
+		Kind: "deleted", EntryKind: "file", Revision: 4,
+	}}
+
+	listing, err := service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("list recreated path: %v", err)
+	}
+	if len(listing.Entries) != 1 || listing.Entries[0].SyncStatus != "synced" {
+		t.Fatalf("listing entries = %#v, want synced", listing.Entries)
+	}
+	if content, err := os.ReadFile(filePath); err != nil || string(content) != string(contents) {
+		t.Fatalf("recreated file = %q, %v", content, err)
+	}
 }
 
 func TestListDirectoryIncludesRemoteOnlyEntriesAndBrowsableDirectories(t *testing.T) {

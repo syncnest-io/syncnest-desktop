@@ -32,6 +32,8 @@ type UploadResult = model.UploadResult
 type DownloadResult = model.DownloadResult
 type remoteFolder = model.RemoteFolder
 type remoteDirectoryEntry = model.RemoteDirectoryEntry
+type remoteEntryChange = model.RemoteEntryChange
+type remoteEntryChangesPage = model.RemoteEntryChangesPage
 type entrySyncBaseline = model.EntrySyncBaseline
 type syncedUploadEntry = model.SyncedUploadEntry
 
@@ -41,6 +43,7 @@ type folderRegistrar interface {
 	RenameFolder(ctx context.Context, folderID, name string, expectedRevision uint64) (remoteFolder, error)
 	DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error
 	DeleteEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64) error
+	ListEntryChanges(ctx context.Context, folderID string, afterSequence uint64) (remoteEntryChangesPage, error)
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
 	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error)
@@ -376,6 +379,12 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	if err != nil {
 		return nil, fmt.Errorf("读取根文件夹: %w", err)
 	}
+	if s.remote != nil && registeredFolder.RemoteFolderID != "" {
+		registeredFolder, err = s.applyRemoteEntryChanges(registeredFolder, folderID, resolvedRoot)
+		if err != nil {
+			return nil, err
+		}
+	}
 	requestedPath := path
 	if requestedPath == "" {
 		requestedPath = registeredRoot
@@ -449,6 +458,93 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	})
 
 	return &DirectoryListing{Path: resolvedPath, Local: localDirectory, Entries: entries}, nil
+}
+
+func (s *FolderService) applyRemoteEntryChanges(folder Folder, folderID int64, resolvedRoot string) (Folder, error) {
+	cursor := folder.RemoteChangeCursor
+	for {
+		page, err := s.remote.ListEntryChanges(context.Background(), folder.RemoteFolderID, cursor)
+		if err != nil {
+			return folder, err
+		}
+		for _, change := range page.Changes {
+			if err := s.applyRemoteEntryChange(folderID, resolvedRoot, change); err != nil {
+				return folder, err
+			}
+		}
+		if page.NextSequence < cursor || (page.HasMore && page.NextSequence == cursor) {
+			return folder, errors.New("SyncNest Server 返回了无效的变更游标")
+		}
+		if page.NextSequence != cursor {
+			if err := s.folders.SetRemoteChangeCursor(folderID, page.NextSequence); err != nil {
+				return folder, err
+			}
+			cursor = page.NextSequence
+			folder.RemoteChangeCursor = cursor
+		}
+		if !page.HasMore {
+			return folder, nil
+		}
+	}
+}
+
+func (s *FolderService) applyRemoteEntryChange(folderID int64, resolvedRoot string, change remoteEntryChange) error {
+	if change.Kind != "deleted" || (change.EntryKind != "file" && change.EntryKind != "directory") ||
+		change.EntryID == "" || change.Revision == 0 {
+		return errors.New("SyncNest Server 返回了不支持的条目变更")
+	}
+	relativePath := pathpkg.Clean(change.RelativePath)
+	if relativePath == "." || relativePath == ".." || pathpkg.IsAbs(relativePath) ||
+		strings.HasPrefix(relativePath, "../") || strings.ContainsRune(relativePath, '\\') {
+		return errors.New("SyncNest Server 返回了无效的删除路径")
+	}
+	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(relativePath))
+	if !pathWithinRoot(resolvedRoot, localPath) {
+		return errors.New("SyncNest Server 返回了同步根目录之外的删除路径")
+	}
+
+	baseline, entryType, found, err := s.entries.ActiveEntrySyncBaseline(folderID, relativePath)
+	if err != nil {
+		return err
+	}
+	// A retained tombstone can predate this mount or a delete-and-recreate at
+	// the same path. Stable entry IDs prevent it from touching the new file.
+	if !found || baseline.RemoteEntryID != change.EntryID {
+		return nil
+	}
+	conflict := func() error {
+		return s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict")
+	}
+	if baseline.RemoteRevision != change.Revision || entryType != change.EntryKind {
+		return conflict()
+	}
+	if change.EntryKind == "directory" {
+		// Directory deletion needs a subtree-wide baseline. Preserve it until
+		// descendant revisions can be validated atomically by the server.
+		return conflict()
+	}
+
+	info, err := os.Lstat(localPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return s.entries.RemoveRemoteDeletedEntry(folderID, relativePath, false)
+	}
+	if err != nil {
+		return fmt.Errorf("检查远程已删除文件: %w", err)
+	}
+	if !info.Mode().IsRegular() || baseline.ContentHash == "" {
+		return conflict()
+	}
+	contentHash, err := hashFile(localPath)
+	if err != nil {
+		return err
+	}
+	if contentHash != baseline.ContentHash {
+		return conflict()
+	}
+	if err := os.Remove(localPath); err != nil {
+		return fmt.Errorf("应用其他客户端的删除: %w", err)
+	}
+	return s.entries.RemoveRemoteDeletedEntry(folderID, relativePath, false)
 }
 
 func resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath string) (string, bool, error) {

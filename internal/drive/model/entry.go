@@ -46,6 +46,22 @@ type RemoteDirectoryEntry struct {
 	ModifiedAt  time.Time
 }
 
+type RemoteEntryChange struct {
+	Sequence     uint64
+	EntryID      string
+	RelativePath string
+	Kind         string
+	EntryKind    string
+	Revision     uint64
+	ChangedAt    time.Time
+}
+
+type RemoteEntryChangesPage struct {
+	Changes      []RemoteEntryChange
+	NextSequence uint64
+	HasMore      bool
+}
+
 type FileEntry struct {
 	ID                int64          `gorm:"column:id;primaryKey;autoIncrement"`
 	FolderID          int64          `gorm:"column:folder_id"`

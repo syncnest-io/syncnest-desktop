@@ -75,14 +75,27 @@ type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
 type SelectionMarquee = { left: number; top: number; width: number; height: number }
-type UploadQueueItem = {
+type TransferDirection = 'upload' | 'download'
+type TransferQueueItem = {
+  id: string
+  operationId: string
+  rootPath: string
+  path: string
+  name: string
+  isDirectory: boolean
+  size: number
+  direction: TransferDirection
+  state: 'pending' | 'transferring' | 'success' | 'error'
+  detail: string
+}
+type TransferOperation = {
   id: string
   rootPath: string
   path: string
   name: string
   isDirectory: boolean
-  state: 'pending' | 'uploading' | 'success' | 'error'
-  detail: string
+  direction: TransferDirection
+  itemIds: string[]
 }
 type MoveConflict = {
   operation: '复制' | '移动' | '导入'
@@ -90,6 +103,7 @@ type MoveConflict = {
   destinationName: string
   existingNames: string[]
 }
+type PasteErrorPlacement = 'browser' | 'top'
 type EntryClipboard = {
   mode: 'copy' | 'move'
   rootPath: string
@@ -157,6 +171,86 @@ function compactPath(path: string) {
 function fileNameFromPath(path: string) {
   const segments = path.split(/[\\/]/).filter(Boolean)
   return segments[segments.length - 1] ?? path
+}
+
+function relativeTransferPath(rootPath: string, path: string) {
+  const normalizedRoot = rootPath.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normalizedPath = path.replace(/\\/g, '/')
+  if (normalizedPath === normalizedRoot) return fileNameFromPath(path)
+  if (normalizedPath.startsWith(`${normalizedRoot}/`)) {
+    return normalizedPath.slice(normalizedRoot.length + 1)
+  }
+  return fileNameFromPath(path)
+}
+
+function transferEntryAvailable(entry: DirectoryEntry, direction: TransferDirection) {
+  if (direction === 'upload') return entry.local
+  return entry.syncStatus !== 'upload' && entry.syncStatus !== 'pending'
+}
+
+async function collectTransferDetails(
+  rootPath: string,
+  entry: DirectoryEntry,
+  direction: TransferDirection,
+): Promise<DirectoryEntry[]> {
+  if (!entry.isDirectory) return [entry]
+
+  const files: DirectoryEntry[] = []
+  const visitDirectory = async (directory: DirectoryEntry): Promise<void> => {
+    const children = (await FolderService.ListDirectory(rootPath, directory.path))?.entries ?? []
+    for (const child of children) {
+      if (!transferEntryAvailable(child, direction)) continue
+      if (child.isDirectory) {
+        await visitDirectory(child)
+      } else {
+        files.push(child)
+      }
+    }
+  }
+  await visitDirectory(entry)
+  return files.length > 0 ? files : [entry]
+}
+
+async function prepareTransferBatch(
+  rootPath: string,
+  entries: DirectoryEntry[],
+  direction: TransferDirection,
+) {
+  const batchId = `${Date.now()}-${direction}`
+  const operations: TransferOperation[] = []
+  const queueItems: TransferQueueItem[] = []
+
+  for (const [operationIndex, entry] of entries.entries()) {
+    const operationId = `${batchId}-${operationIndex}`
+    const details = await collectTransferDetails(rootPath, entry, direction)
+    const itemIds: string[] = []
+    for (const [detailIndex, detail] of details.entries()) {
+      const id = `${operationId}-${detailIndex}`
+      itemIds.push(id)
+      queueItems.push({
+        id,
+        operationId,
+        rootPath,
+        path: detail.path,
+        name: detail.name,
+        isDirectory: detail.isDirectory,
+        size: detail.size,
+        direction,
+        state: 'pending',
+        detail: detail.isDirectory ? '等待创建空文件夹' : '等待传输',
+      })
+    }
+    operations.push({
+      id: operationId,
+      rootPath,
+      path: entry.path,
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      direction,
+      itemIds,
+    })
+  }
+  return { operations, queueItems }
 }
 
 function fileURLFromPath(path: string) {
@@ -389,6 +483,8 @@ function App() {
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
   const autoSyncActive = useRef(false)
+  const transferActive = useRef(false)
+  const clipboardAvailabilityRequest = useRef(0)
   const [appView, setAppView] = useState<AppView>('browser')
   const [authLoading, setAuthLoading] = useState(true)
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
@@ -446,6 +542,8 @@ function App() {
   const [mountingFolderID, setMountingFolderID] = useState('')
   const [error, setError] = useState('')
   const [browserError, setBrowserError] = useState('')
+  const [pasteError, setPasteError] = useState('')
+  const [systemClipboardHasFiles, setSystemClipboardHasFiles] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
@@ -458,7 +556,6 @@ function App() {
   const [fileDetails, setFileDetails] = useState<FileDetails | null>(null)
   const [detailsLoading, setDetailsLoading] = useState(false)
   const [detailsError, setDetailsError] = useState('')
-  const [downloadingEntryPaths, setDownloadingEntryPaths] = useState<string[]>([])
   const [entriesPendingDeletion, setEntriesPendingDeletion] = useState<DirectoryEntry[]>([])
   const [deletingEntry, setDeletingEntry] = useState(false)
   const [deleteEntryError, setDeleteEntryError] = useState('')
@@ -472,11 +569,18 @@ function App() {
   const [moveConflict, setMoveConflict] = useState<MoveConflict | null>(null)
   const [entryClipboard, setEntryClipboard] = useState<EntryClipboard | null>(null)
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee | null>(null)
-  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([])
-  const [uploadQueueOpen, setUploadQueueOpen] = useState(false)
-  const uploadQueueActive = uploadQueue.some((item) => item.state === 'pending' || item.state === 'uploading')
-  const uploadQueueCompleted = uploadQueue.filter((item) => item.state === 'success' || item.state === 'error').length
-  const uploadQueueErrors = uploadQueue.filter((item) => item.state === 'error').length
+  const [transferQueue, setTransferQueue] = useState<TransferQueueItem[]>([])
+  const [transferQueueOpen, setTransferQueueOpen] = useState(false)
+  const [preparingTransfer, setPreparingTransfer] = useState(false)
+  const transferQueueActive = transferQueue.some((item) => (
+    item.state === 'pending' || item.state === 'transferring'
+  ))
+  const transferBusy = preparingTransfer || transferQueueActive
+  const transferQueueCompleted = transferQueue.filter((item) => (
+    item.state === 'success' || item.state === 'error'
+  )).length
+  const transferQueueErrors = transferQueue.filter((item) => item.state === 'error').length
+  const pasteAvailable = Boolean(entryClipboard) || systemClipboardHasFiles
   const mountedFolderPaths = folders.filter((folder) => folder.mounted).map((folder) => folder.path)
   const mountedFolderPathsKey = mountedFolderPaths.join('\0')
 
@@ -688,11 +792,13 @@ function App() {
           if (cancelled) return
           try {
             if (entry.syncStatus === 'upload' && entry.local) {
-              await FolderService.UploadEntry(rootPath, entry.path)
-              changed += 1
+              const result = await transferEntries(rootPath, [entry], 'upload', false)
+              changed += result.transferred
+              failures.push(...result.failures)
             } else if (entry.syncStatus === 'download') {
-              await FolderService.DownloadEntry(rootPath, entry.path)
-              changed += 1
+              const result = await transferEntries(rootPath, [entry], 'download', false)
+              changed += result.transferred
+              failures.push(...result.failures)
             } else if (entry.syncStatus === 'conflict') {
               conflicts += 1
             } else if (entry.isDirectory) {
@@ -1044,6 +1150,21 @@ function App() {
     }
   }
 
+  const refreshClipboardAvailability = async () => {
+    const request = ++clipboardAvailabilityRequest.current
+    setSystemClipboardHasFiles(false)
+    try {
+      const paths = (await FolderService.ClipboardFiles()) ?? []
+      if (request === clipboardAvailabilityRequest.current) {
+        setSystemClipboardHasFiles(paths.length > 0)
+      }
+    } catch {
+      if (request === clipboardAvailabilityRequest.current) {
+        setSystemClipboardHasFiles(false)
+      }
+    }
+  }
+
   const showFolderMenu = (event: ReactMouseEvent, folder: SyncedFolder) => {
     event.preventDefault()
     setEntryContextMenu(null)
@@ -1137,6 +1258,7 @@ function App() {
       ? entries.filter((item) => selectedEntryPaths.includes(item.path))
       : [entry]
     const hasDownloadAction = contextEntries.some((item) => item.syncStatus === 'download')
+    if (entry.local && entry.isDirectory) void refreshClipboardAvailability()
     setEntryContextMenu({
       entry,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - 174)),
@@ -1147,55 +1269,113 @@ function App() {
     })
   }
 
-  const uploadEntries = async (entriesToUpload: DirectoryEntry[]) => {
-    if (!canUploadEntries(entriesToUpload) || uploadQueueActive) return
-    setEntryContextMenu(null)
-    const rootPath = selectedRoot
-    const batchID = Date.now()
-    const queuedEntries: UploadQueueItem[] = entriesToUpload.map((entry, index) => ({
-      id: `${batchID}-${index}`,
-      rootPath,
-      path: entry.path,
-      name: entry.name,
-      isDirectory: entry.isDirectory,
-      state: 'pending',
-      detail: '等待上传',
-    }))
-    setUploadQueue(queuedEntries)
-    setUploadQueueOpen(true)
+  async function transferEntries(
+    rootPath: string,
+    requestedEntries: DirectoryEntry[],
+    direction: TransferDirection,
+    reportBrowserErrors = true,
+  ) {
+    const eligibleEntries = direction === 'upload'
+      ? requestedEntries.filter((entry) => entry.local && entry.syncStatus !== 'download')
+      : requestedEntries.filter((entry) => entry.syncStatus === 'download')
+    if (eligibleEntries.length === 0 || transferActive.current) {
+      return { transferred: 0, failures: [] as string[] }
+    }
 
-    let uploaded = false
-    for (const queuedEntry of queuedEntries) {
-      setUploadQueue((current) => current.map((item) => (
-        item.id === queuedEntry.id ? { ...item, state: 'uploading', detail: '正在上传' } : item
-      )))
-      try {
-        const result = await FolderService.UploadEntry(queuedEntry.rootPath, queuedEntry.path)
-        if (!result) throw new Error('SyncNest Server 未返回上传结果')
-        const summary = queuedEntry.isDirectory
-          ? `${result.folders} 个文件夹、${result.files} 个文件（${formatSize(result.bytes)}）${result.existing > 0 ? `，其中 ${result.existing} 个秒传` : ''}`
-          : result.existing > 0 ? '已存在，秒传完成' : formatSize(result.bytes)
-        setUploadQueue((current) => current.map((item) => (
-          item.id === queuedEntry.id ? { ...item, state: 'success', detail: summary } : item
-        )))
-        uploaded = true
-      } catch (reason) {
-        setUploadQueue((current) => current.map((item) => (
-          item.id === queuedEntry.id
+    transferActive.current = true
+    setPreparingTransfer(true)
+    setEntryContextMenu(null)
+    if (reportBrowserErrors) setBrowserError('')
+    let transferred = 0
+    const failures: string[] = []
+    try {
+      const { operations, queueItems } = await prepareTransferBatch(
+        rootPath,
+        eligibleEntries,
+        direction,
+      )
+      setTransferQueue(queueItems)
+      setTransferQueueOpen(true)
+      setPreparingTransfer(false)
+
+      const downloadedPaths = new Set<string>()
+      for (const operation of operations) {
+        const operationItemIds = new Set(operation.itemIds)
+        setTransferQueue((current) => current.map((item) => (
+          operationItemIds.has(item.id)
             ? {
               ...item,
-              state: 'error',
-              detail: reason instanceof Error ? reason.message : `“${queuedEntry.name}”上传失败`,
+              state: 'transferring',
+              detail: operation.direction === 'upload' ? '正在上传' : '正在下载',
             }
             : item
         )))
+
+        try {
+          let existing = false
+          if (operation.direction === 'upload') {
+            const result = await FolderService.UploadEntry(operation.rootPath, operation.path)
+            if (!result) throw new Error('SyncNest Server 未返回上传结果')
+            existing = !operation.isDirectory && result.existing > 0
+          } else {
+            const result = await FolderService.DownloadEntry(operation.rootPath, operation.path)
+            if (!result) throw new Error('SyncNest Server 未返回下载结果')
+            downloadedPaths.add(operation.path)
+          }
+          setTransferQueue((current) => current.map((item) => (
+            operationItemIds.has(item.id)
+              ? {
+                ...item,
+                state: 'success',
+                detail: item.isDirectory
+                  ? '空文件夹创建完成'
+                  : existing ? '已存在，秒传完成' : '传输完成',
+              }
+              : item
+          )))
+          transferred += 1
+        } catch (reason) {
+          const message = reason instanceof Error
+            ? reason.message
+            : `“${operation.name}”${operation.direction === 'upload' ? '上传' : '下载'}失败`
+          failures.push(`“${operation.name}”：${message}`)
+          setTransferQueue((current) => current.map((item) => (
+            operationItemIds.has(item.id)
+              ? { ...item, state: 'error', detail: message }
+              : item
+          )))
+        }
       }
+
+      if (downloadedPaths.size > 0) {
+        setEntries((current) => current.map((item) => (
+          downloadedPaths.has(item.path) ? { ...item, local: true, syncStatus: 'synced' } : item
+        )))
+      }
+      if (transferred > 0) setReloadKey((key) => key + 1)
+      if (reportBrowserErrors && failures.length > 0) {
+        setBrowserError(failures.length === 1
+          ? failures[0]
+          : `${failures.length} 个项目传输失败：${failures[0]}`)
+      }
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : '无法准备传输队列'
+      failures.push(message)
+      if (reportBrowserErrors) setBrowserError(message)
+    } finally {
+      transferActive.current = false
+      setPreparingTransfer(false)
     }
-    if (uploaded) setReloadKey((key) => key + 1)
+    return { transferred, failures }
   }
+
+  const uploadEntries = (entriesToUpload: DirectoryEntry[]) => (
+    transferEntries(selectedRoot, entriesToUpload, 'upload')
+  )
 
   const showBrowserMenu = (event: ReactMouseEvent) => {
     event.preventDefault()
+    void refreshClipboardAvailability()
     setEntryContextMenu(null)
     setFolderContextMenu(null)
     setSelectedEntryPaths([])
@@ -1246,37 +1426,9 @@ function App() {
     }
   }
 
-  const downloadEntries = async (entriesToDownload: DirectoryEntry[]) => {
-    const downloadableEntries = entriesToDownload.filter((entry) => entry.syncStatus === 'download')
-    if (downloadableEntries.length === 0 || downloadingEntryPaths.length > 0) return
-    setDownloadingEntryPaths(downloadableEntries.map((entry) => entry.path))
-    setBrowserError('')
-    const downloadedPaths = new Set<string>()
-    const failures: string[] = []
-    for (const entry of downloadableEntries) {
-      try {
-        const result = await FolderService.DownloadEntry(selectedRoot, entry.path)
-        if (!result) throw new Error('SyncNest Server 未返回下载结果')
-        downloadedPaths.add(entry.path)
-      } catch (reason) {
-        const message = reason instanceof Error ? reason.message : '下载失败'
-        failures.push(`“${entry.name}”：${message}`)
-      }
-    }
-    if (downloadedPaths.size > 0) {
-      setEntries((current) => current.map((item) => (
-        downloadedPaths.has(item.path) ? { ...item, local: true, syncStatus: 'synced' } : item
-      )))
-      setReloadKey((key) => key + 1)
-    }
-    if (failures.length > 0) {
-      setBrowserError(failures.length === 1
-        ? failures[0]
-        : `${failures.length} 个项目下载失败：${failures[0]}`)
-    }
-    setEntryContextMenu(null)
-    setDownloadingEntryPaths([])
-  }
+  const downloadEntries = (entriesToDownload: DirectoryEntry[]) => (
+    transferEntries(selectedRoot, entriesToDownload, 'download')
+  )
 
   const openEntryInFileManager = async (entry: DirectoryEntry) => {
     setEntryContextMenu(null)
@@ -1400,17 +1552,37 @@ function App() {
     void setClipboardEntries(selected, mode)
   }
 
-  const pasteClipboard = async (destinationPath: string, destinationName: string) => {
+  const reportPasteError = (message: string, placement: PasteErrorPlacement) => {
+    if (placement === 'top') {
+      setPasteError(message)
+    } else {
+      setBrowserError(message)
+    }
+  }
+
+  const clearPasteError = (placement: PasteErrorPlacement) => {
+    if (placement === 'top') {
+      setPasteError('')
+    } else {
+      setBrowserError('')
+    }
+  }
+
+  const pasteClipboard = async (
+    destinationPath: string,
+    destinationName: string,
+    errorPlacement: PasteErrorPlacement = 'browser',
+  ) => {
     if (!entryClipboard || movingEntry) return
     if (entryClipboard.rootPath !== selectedRoot) {
-      setBrowserError('当前仅支持在同一个同步文件夹内复制或移动')
+      reportPasteError('当前仅支持在同一个同步文件夹内复制或移动', errorPlacement)
       return
     }
 
     setEntryContextMenu(null)
     setBrowserContextMenu(null)
     setMovingEntry(true)
-    setBrowserError('')
+    clearPasteError(errorPlacement)
     try {
       const sourcePaths = entryClipboard.entries.map((entry) => entry.path)
       const result = entryClipboard.mode === 'copy'
@@ -1437,7 +1609,7 @@ function App() {
       }
       setReloadKey((key) => key + 1)
     } catch (reason) {
-      setBrowserError(reason instanceof Error ? reason.message : '粘贴文件失败')
+      reportPasteError(reason instanceof Error ? reason.message : '粘贴文件失败', errorPlacement)
     } finally {
       setMovingEntry(false)
     }
@@ -1448,12 +1620,13 @@ function App() {
     sourcePaths: string[],
     destinationPath: string,
     destinationName: string,
+    errorPlacement: PasteErrorPlacement = 'browser',
   ) => {
     if (movingEntry || rootPath !== selectedRoot || sourcePaths.length === 0) return
     setEntryContextMenu(null)
     setBrowserContextMenu(null)
     setMovingEntry(true)
-    setBrowserError('')
+    clearPasteError(errorPlacement)
     try {
       const result = await FolderService.DropEntries(rootPath, sourcePaths, destinationPath)
       if (result?.conflict) {
@@ -1472,29 +1645,45 @@ function App() {
       selectionAnchorPath.current = ''
       setReloadKey((key) => key + 1)
     } catch (reason) {
-      setBrowserError(reason instanceof Error ? reason.message : '导入文件失败')
+      reportPasteError(reason instanceof Error ? reason.message : '导入文件失败', errorPlacement)
     } finally {
       setMovingEntry(false)
     }
   }
 
-  const pasteFromSystemClipboard = async (destinationPath: string, destinationName: string) => {
+  const pasteFromSystemClipboard = async (
+    destinationPath: string,
+    destinationName: string,
+    errorPlacement: PasteErrorPlacement = 'browser',
+  ) => {
     if (movingEntry) return
     if (entryClipboard) {
-      await pasteClipboard(destinationPath, destinationName)
+      await pasteClipboard(destinationPath, destinationName, errorPlacement)
       return
     }
+    clearPasteError(errorPlacement)
     try {
       const externalPaths = (await FolderService.ClipboardFiles()) ?? []
+      setSystemClipboardHasFiles(externalPaths.length > 0)
       if (externalPaths.length > 0) {
-        await importExternalEntries(selectedRoot, externalPaths, destinationPath, destinationName)
+        await importExternalEntries(
+          selectedRoot,
+          externalPaths,
+          destinationPath,
+          destinationName,
+          errorPlacement,
+        )
         return
       }
     } catch (reason) {
-      setBrowserError(reason instanceof Error ? reason.message : '无法读取系统剪贴板')
+      setSystemClipboardHasFiles(false)
+      reportPasteError(
+        reason instanceof Error ? reason.message : '无法读取系统剪贴板',
+        errorPlacement,
+      )
       return
     }
-    setBrowserError('剪贴板中没有可粘贴的文件')
+    reportPasteError('剪贴板中没有可粘贴的文件', errorPlacement)
   }
 
   useEffect(() => {
@@ -1511,7 +1700,11 @@ function App() {
       } else if (key === 'v' && currentPath && currentDirectoryLocal && !movingEntry) {
         event.preventDefault()
         const segments = currentPath.split(/[\\/]/).filter(Boolean)
-        void pasteFromSystemClipboard(currentPath, segments[segments.length - 1] ?? '当前目录')
+        void pasteFromSystemClipboard(
+          currentPath,
+          segments[segments.length - 1] ?? '当前目录',
+          'top',
+        )
       }
     }
     window.addEventListener('keydown', handleClipboardShortcut)
@@ -2288,6 +2481,20 @@ function App() {
           </div>
         )}
 
+        {pasteError && (
+          <div className="error-banner paste-error-banner" role="alert">
+            <span>{pasteError}</span>
+            <button
+              type="button"
+              onClick={() => setPasteError('')}
+              title="关闭提示"
+              aria-label="关闭提示"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <div className="loading-state"><RefreshCw className="spin" size={20} /> 正在读取...</div>
         ) : folders.length === 0 ? (
@@ -2339,25 +2546,25 @@ function App() {
                     className="upload-selection-button"
                     type="button"
                     onClick={() => void uploadEntries(selectedEntries)}
-                    disabled={uploadQueueActive}
+                    disabled={transferBusy}
                   >
-                    {uploadQueueActive
+                    {transferBusy
                       ? <RefreshCw className="spin" size={14} />
                       : <CloudUpload size={14} />}
                     上传{selectedEntries.length > 1 ? ` ${selectedEntries.length} 项` : ''}
                   </button>
                 )}
-                {uploadQueue.length > 0 && (
+                {transferQueue.length > 0 && (
                   <button
-                    className={`upload-queue-toggle${uploadQueueActive ? ' active' : ''}`}
+                    className={`transfer-queue-toggle${transferQueueActive ? ' active' : ''}`}
                     type="button"
-                    onClick={() => setUploadQueueOpen((open) => !open)}
-                    title="上传队列"
-                    aria-label="上传队列"
-                    aria-expanded={uploadQueueOpen}
+                    onClick={() => setTransferQueueOpen((open) => !open)}
+                    title="传输队列"
+                    aria-label="传输队列"
+                    aria-expanded={transferQueueOpen}
                   >
                     <ListChecks size={15} />
-                    <span>{uploadQueueCompleted}/{uploadQueue.length}</span>
+                    <span>{transferQueueCompleted}/{transferQueue.length}</span>
                   </button>
                 )}
                 <div className="sort-control">
@@ -2389,55 +2596,58 @@ function App() {
               </div>
             </div>
 
-            {uploadQueueOpen && uploadQueue.length > 0 && (
-              <aside className="upload-queue" aria-label="上传队列">
-                <header className="upload-queue-header">
+            {transferQueueOpen && transferQueue.length > 0 && (
+              <aside className="transfer-queue" aria-label="传输队列">
+                <header className="transfer-queue-header">
                   <div>
                     <ListChecks size={17} />
                     <span>
-                      <strong>上传队列</strong>
+                      <strong>传输队列</strong>
                       <small>
-                        {uploadQueueActive
-                          ? `已处理 ${uploadQueueCompleted}/${uploadQueue.length}`
-                          : uploadQueueErrors > 0
-                            ? `已完成，${uploadQueueErrors} 项失败`
-                            : `已完成 ${uploadQueue.length} 项`}
+                        {transferQueueActive
+                          ? `已处理 ${transferQueueCompleted}/${transferQueue.length}`
+                          : transferQueueErrors > 0
+                            ? `已完成，${transferQueueErrors} 项失败`
+                            : `已完成 ${transferQueue.length} 项`}
                       </small>
                     </span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setUploadQueueOpen(false)}
+                    onClick={() => setTransferQueueOpen(false)}
                     title="收起队列"
-                    aria-label="收起上传队列"
+                    aria-label="收起传输队列"
                   >
                     <X size={14} />
                   </button>
                 </header>
                 <div
-                  className="upload-queue-progress"
+                  className="transfer-queue-progress"
                   role="progressbar"
-                  aria-label="上传队列进度"
+                  aria-label="传输队列进度"
                   aria-valuemin={0}
-                  aria-valuemax={uploadQueue.length}
-                  aria-valuenow={uploadQueueCompleted}
+                  aria-valuemax={transferQueue.length}
+                  aria-valuenow={transferQueueCompleted}
                 >
-                  <span style={{ width: `${uploadQueueCompleted / uploadQueue.length * 100}%` }} />
+                  <span style={{ width: `${transferQueueCompleted / transferQueue.length * 100}%` }} />
                 </div>
-                <div className="upload-queue-list">
-                  {uploadQueue.map((item) => (
-                    <div className={`upload-queue-item ${item.state}`} key={item.id}>
-                      <span className={`upload-queue-file-icon${item.isDirectory ? ' directory' : ''}`}>
+                <div className="transfer-queue-list">
+                  {transferQueue.map((item) => (
+                    <div className={`transfer-queue-item ${item.state}`} key={item.id}>
+                      <span className={`transfer-queue-file-icon${item.isDirectory ? ' directory' : ''}`}>
                         {item.isDirectory ? <Folder size={17} /> : <File size={17} />}
                       </span>
-                      <span className="upload-queue-item-copy">
-                        <strong title={item.name}>{item.name}</strong>
-                        <small title={item.detail}>{item.detail}</small>
+                      <span className="transfer-queue-item-copy">
+                        <strong title={item.path}>{relativeTransferPath(item.rootPath, item.path)}</strong>
+                        <small title={item.detail}>
+                          {item.direction === 'upload' ? '上传' : '下载'} · {item.detail}
+                          {!item.isDirectory && ` · ${formatSize(item.size)}`}
+                        </small>
                       </span>
-                      <span className="upload-queue-state" aria-label={item.detail}>
+                      <span className="transfer-queue-state" aria-label={item.detail}>
                         {item.state === 'pending'
                           ? <Clock3 size={14} />
-                          : item.state === 'uploading'
+                          : item.state === 'transferring'
                             ? <RefreshCw className="spin" size={14} />
                             : item.state === 'success'
                               ? <CheckCircle2 size={14} />
@@ -2446,13 +2656,13 @@ function App() {
                     </div>
                   ))}
                 </div>
-                {!uploadQueueActive && (
-                  <footer className="upload-queue-footer">
+                {!transferQueueActive && (
+                  <footer className="transfer-queue-footer">
                     <button
                       type="button"
                       onClick={() => {
-                        setUploadQueue([])
-                        setUploadQueueOpen(false)
+                        setTransferQueue([])
+                        setTransferQueueOpen(false)
                       }}
                     >
                       清除记录
@@ -2616,7 +2826,8 @@ function App() {
               currentPath,
               breadcrumbs[breadcrumbs.length - 1]?.name ?? selectedFolder?.name ?? '当前目录',
             )}
-            disabled={!currentDirectoryLocal || movingEntry}
+            disabled={!currentDirectoryLocal || movingEntry || !pasteAvailable}
+            title={!pasteAvailable ? '剪贴板中没有可粘贴的文件' : undefined}
           >
             <ClipboardPaste size={15} />
             粘贴到当前文件夹
@@ -2765,9 +2976,9 @@ function App() {
                     type="button"
                     role="menuitem"
                     onClick={() => void uploadEntries(contextMenuEntries)}
-                    disabled={uploadQueueActive}
+                    disabled={transferBusy}
                   >
-                    {uploadQueueActive
+                    {transferBusy
                       ? <RefreshCw className="spin" size={15} />
                       : <CloudUpload size={15} />}
                     上传{contextMenuEntries.length > 1
@@ -2798,7 +3009,8 @@ function App() {
                   type="button"
                   role="menuitem"
                   onClick={() => void pasteFromSystemClipboard(entryContextMenu.entry.path, entryContextMenu.entry.name)}
-                  disabled={movingEntry}
+                  disabled={movingEntry || !pasteAvailable}
+                  title={!pasteAvailable ? '剪贴板中没有可粘贴的文件' : undefined}
                 >
                   <ClipboardPaste size={15} />
                   粘贴到此文件夹
@@ -2825,13 +3037,13 @@ function App() {
               type="button"
               role="menuitem"
               onClick={() => void downloadEntries(contextDownloadEntries)}
-              disabled={downloadingEntryPaths.length > 0 || serverConnection !== 'online'}
+              disabled={transferBusy || serverConnection !== 'online'}
               title={serverConnection === 'online' ? undefined : '服务器当前不可用'}
             >
-              {downloadingEntryPaths.length > 0
+              {transferBusy
                 ? <RefreshCw className="spin" size={15} />
                 : <Download size={15} />}
-              {downloadingEntryPaths.length > 0 ? '正在下载' : '下载'}
+              {transferBusy ? '队列执行中' : '下载'}
               {contextDownloadEntries.length > 1 ? ` ${contextDownloadEntries.length} 个项目` : ''}
             </button>
           )}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
 	dbkit "github.com/syncnest-io/syncnest-desktop/pkg/db"
 	"gorm.io/gorm"
 )
@@ -73,7 +74,8 @@ func (s *localStore) initialize() error {
 			indexed_at TEXT,
 			remote_folder_id TEXT NOT NULL DEFAULT '',
 			remote_revision INTEGER NOT NULL DEFAULT 0,
-			remote_modified_at TEXT
+			remote_modified_at TEXT,
+			remote_change_cursor INTEGER NOT NULL DEFAULT 0
 		)`,
 		`CREATE TABLE IF NOT EXISTS file_entries (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,6 +105,11 @@ func (s *localStore) initialize() error {
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {
 			return fmt.Errorf("初始化本地数据库: %w", err)
+		}
+	}
+	if !s.db.db.Migrator().HasColumn(&model.Folder{}, "RemoteChangeCursor") {
+		if err := s.db.db.Migrator().AddColumn(&model.Folder{}, "RemoteChangeCursor"); err != nil {
+			return fmt.Errorf("添加远程变更游标: %w", err)
 		}
 	}
 	return nil

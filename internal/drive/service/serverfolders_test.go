@@ -31,6 +31,8 @@ type testDesktopService struct {
 	wantEntryID      string
 	wantListFolderID string
 	wantListPath     string
+	wantChangeCursor uint64
+	changeResponse   *desktopv1.ListEntryChangesResponse
 	responseErr      error
 }
 
@@ -305,6 +307,23 @@ func (s *testDesktopService) ListDirectory(ctx context.Context, request *desktop
 	}}}, nil
 }
 
+func (s *testDesktopService) ListEntryChanges(ctx context.Context, request *desktopv1.ListEntryChangesRequest) (*desktopv1.ListEntryChangesResponse, error) {
+	s.t.Helper()
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	if request.GetFolderId() != s.wantListFolderID || request.GetAfterSequence() != s.wantChangeCursor {
+		s.t.Fatalf("ListEntryChanges request = %#v", request)
+	}
+	if s.responseErr != nil {
+		return nil, s.responseErr
+	}
+	if s.changeResponse == nil {
+		return &desktopv1.ListEntryChangesResponse{NextSequence: request.GetAfterSequence()}, nil
+	}
+	return s.changeResponse, nil
+}
+
 func TestServerFolderRegistrarCallsConnectAPIWithBearerToken(t *testing.T) {
 	modifiedAt := time.Date(2026, 12, 2, 9, 30, 0, 123000000, time.UTC)
 	transport := newTestDesktopTransport(t, &testDesktopService{
@@ -410,6 +429,30 @@ func TestServerFolderRegistrarTreatsMissingDirectoryAsEmpty(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("entries = %#v, want empty", entries)
+	}
+}
+
+func TestServerFolderRegistrarListsEntryChangesWithCursor(t *testing.T) {
+	changedAt := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	transport := newTestDesktopTransport(t, &testDesktopService{
+		t: t, wantToken: "access-token", wantListFolderID: "42", wantChangeCursor: 7,
+		changeResponse: &desktopv1.ListEntryChangesResponse{
+			Changes: []*desktopv1.EntryChange{{
+				Sequence: 8, EntryId: "99", RelativePath: "notes.txt",
+				Kind: "deleted", EntryKind: "file", Revision: 3,
+				ChangedAt: timestamppb.New(changedAt),
+			}},
+			NextSequence: 8,
+		},
+	})
+	registrar := newServerFolderRegistrar(transport, func() string { return "access-token" })
+	page, err := registrar.ListEntryChanges(context.Background(), "42", 7)
+	if err != nil {
+		t.Fatalf("list entry changes: %v", err)
+	}
+	if len(page.Changes) != 1 || page.NextSequence != 8 || page.Changes[0].EntryID != "99" ||
+		!page.Changes[0].ChangedAt.Equal(changedAt) {
+		t.Fatalf("entry changes = %#v", page)
 	}
 }
 

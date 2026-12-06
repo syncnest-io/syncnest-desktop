@@ -187,6 +187,19 @@ func (s *folderStore) SetIndexedAt(id int64, indexedAt string) error {
 	return nil
 }
 
+func (s *folderStore) SetRemoteChangeCursor(id int64, cursor uint64) error {
+	updated, err := s.dao.Update(context.Background(), &model.FolderFilter{ID: dbkit.Eq(id)}, map[string]any{
+		"remote_change_cursor": cursor,
+	})
+	if err != nil {
+		return fmt.Errorf("保存远程变更游标: %w", err)
+	}
+	if updated == 0 {
+		return os.ErrNotExist
+	}
+	return nil
+}
+
 func (s *folderStore) DeleteFolderByRemoteID(remoteFolderID string) (folderMountChange, error) {
 	record, err := s.dao.FindOne(context.Background(), &model.FolderFilter{RemoteFolderID: dbkit.Eq(remoteFolderID)})
 	if dbkit.IsRecordNotFound(err) {
@@ -336,6 +349,21 @@ func (s *fileEntryStore) EntrySyncBaseline(folderID int64, relativePath string) 
 	return baseline, true, nil
 }
 
+func (s *fileEntryStore) ActiveEntrySyncBaseline(folderID int64, relativePath string) (entrySyncBaseline, string, bool, error) {
+	record, err := s.dao.FindOne(context.Background(), activeEntryFilter(folderID, relativePath))
+	if dbkit.IsRecordNotFound(err) {
+		return entrySyncBaseline{}, "", false, nil
+	}
+	if err != nil {
+		return entrySyncBaseline{}, "", false, fmt.Errorf("读取活动条目同步基线: %w", err)
+	}
+	baseline := syncBaseline(record)
+	if baseline.RemoteEntryID == "" || baseline.RemoteRevision == 0 {
+		return entrySyncBaseline{}, record.EntryType, false, nil
+	}
+	return baseline, record.EntryType, true, nil
+}
+
 func (s *fileEntryStore) DeletedEntrySyncBaseline(folderID int64, relativePath string) (entrySyncBaseline, string, bool, error) {
 	record, err := s.dao.FindOne(context.Background(), &model.FileEntryFilter{
 		FolderID:     dbkit.Eq(folderID),
@@ -366,6 +394,22 @@ func (s *fileEntryStore) AcknowledgeEntryDeletion(folderID int64, relativePath s
 		}
 		if err := query.Delete(&model.FileEntry{}).Error; err != nil {
 			return fmt.Errorf("清理已同步删除条目: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *fileEntryStore) RemoveRemoteDeletedEntry(folderID int64, relativePath string, directory bool) error {
+	return s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		query := tx.Where("folder_id = ? AND relative_path = ?", folderID, relativePath)
+		if directory {
+			query = tx.Where(
+				"folder_id = ? AND (relative_path = ? OR substr(relative_path, 1, length(?) + 1) = ? || '/')",
+				folderID, relativePath, relativePath, relativePath,
+			)
+		}
+		if err := query.Delete(&model.FileEntry{}).Error; err != nil {
+			return fmt.Errorf("清理远程已删除条目: %w", err)
 		}
 		return nil
 	})

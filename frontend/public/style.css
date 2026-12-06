@@ -212,39 +212,39 @@ button { border: 0; }
 .upload-selection-button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 29px; padding: 0 9px; color: #1769b7; background: #eef6fd; border: 1px solid #c8deef; border-radius: 6px; cursor: pointer; font-size: 10px; font-weight: 650; }
 .upload-selection-button:hover:not(:disabled) { background: #e2f0fc; border-color: #a9cae5; }
 .upload-selection-button:disabled { color: #8495a5; cursor: default; opacity: 0.7; }
-.upload-queue-toggle { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 29px; padding: 0 8px; color: #626a73; background: #fff; border: 1px solid #d7dce1; border-radius: 6px; cursor: pointer; font-size: 9px; font-weight: 650; }
-.upload-queue-toggle:hover { color: #2e577b; background: #f3f7fa; }
-.upload-queue-toggle.active { color: #1769b7; border-color: #b8d2e8; }
+.transfer-queue-toggle { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 29px; padding: 0 8px; color: #626a73; background: #fff; border: 1px solid #d7dce1; border-radius: 6px; cursor: pointer; font-size: 9px; font-weight: 650; }
+.transfer-queue-toggle:hover { color: #2e577b; background: #f3f7fa; }
+.transfer-queue-toggle.active { color: #1769b7; border-color: #b8d2e8; }
 
-.upload-queue { position: absolute; z-index: 10; right: 18px; bottom: 42px; display: flex; width: min(340px, calc(100% - 36px)); max-height: min(420px, calc(100% - 96px)); flex-direction: column; overflow: hidden; color: #353b42; background: #fff; border: 1px solid #d8dde2; border-radius: 8px; box-shadow: 0 12px 34px rgba(24, 31, 38, 0.2); --wails-draggable: no-drag; }
-.upload-queue-header { display: flex; flex: 0 0 53px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px 0 13px; border-bottom: 1px solid #e7e9ec; }
-.upload-queue-header > div { display: flex; min-width: 0; align-items: center; gap: 9px; }
-.upload-queue-header > div > svg { flex: 0 0 auto; color: #2877b9; }
-.upload-queue-header span { min-width: 0; }
-.upload-queue-header strong, .upload-queue-header small { display: block; }
-.upload-queue-header strong { margin-bottom: 2px; font-size: 11px; font-weight: 700; }
-.upload-queue-header small { color: #858b93; font-size: 9px; }
-.upload-queue-header > button { display: grid; flex: 0 0 26px; place-items: center; width: 26px; height: 26px; padding: 0; color: #757b83; background: transparent; border-radius: 5px; cursor: pointer; }
-.upload-queue-header > button:hover { color: #34393f; background: #f0f2f4; }
-.upload-queue-progress { flex: 0 0 3px; overflow: hidden; background: #edf0f3; }
-.upload-queue-progress > span { display: block; height: 100%; background: #2b86d1; transition: width 180ms ease; }
-.upload-queue-list { min-height: 0; overflow: auto; }
-.upload-queue-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) 20px; align-items: center; gap: 8px; min-height: 51px; padding: 7px 12px; border-bottom: 1px solid #eef0f2; }
-.upload-queue-item.uploading { background: #f5faff; }
-.upload-queue-file-icon { display: grid; place-items: center; width: 28px; height: 28px; color: #71808f; background: #f0f3f5; border-radius: 5px; }
-.upload-queue-file-icon.directory { color: #5196d6; background: #edf5fd; }
-.upload-queue-item-copy { min-width: 0; }
-.upload-queue-item-copy strong, .upload-queue-item-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.upload-queue-item-copy strong { margin-bottom: 3px; color: #353a40; font-size: 10px; font-weight: 650; }
-.upload-queue-item-copy small { color: #8b9198; font-size: 9px; }
-.upload-queue-item.error .upload-queue-item-copy small, .upload-queue-item.error .upload-queue-state { color: #a13f38; }
-.upload-queue-item.success .upload-queue-state { color: #34815a; }
-.upload-queue-item.uploading .upload-queue-state { color: #2479bd; }
-.upload-queue-item.pending .upload-queue-state { color: #9a7b38; }
-.upload-queue-state { display: grid; place-items: center; }
-.upload-queue-footer { display: flex; flex: 0 0 38px; align-items: center; justify-content: flex-end; padding: 0 10px; background: #fafbfc; }
-.upload-queue-footer button { padding: 4px 6px; color: #64717d; background: transparent; border-radius: 4px; cursor: pointer; font-size: 9px; font-weight: 650; }
-.upload-queue-footer button:hover { color: #344e65; background: #edf2f6; }
+.transfer-queue { position: absolute; z-index: 10; right: 18px; bottom: 42px; display: flex; width: min(390px, calc(100% - 36px)); max-height: min(420px, calc(100% - 96px)); flex-direction: column; overflow: hidden; color: #353b42; background: #fff; border: 1px solid #d8dde2; border-radius: 8px; box-shadow: 0 12px 34px rgba(24, 31, 38, 0.2); --wails-draggable: no-drag; }
+.transfer-queue-header { display: flex; flex: 0 0 53px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px 0 13px; border-bottom: 1px solid #e7e9ec; }
+.transfer-queue-header > div { display: flex; min-width: 0; align-items: center; gap: 9px; }
+.transfer-queue-header > div > svg { flex: 0 0 auto; color: #2877b9; }
+.transfer-queue-header span { min-width: 0; }
+.transfer-queue-header strong, .transfer-queue-header small { display: block; }
+.transfer-queue-header strong { margin-bottom: 2px; font-size: 11px; font-weight: 700; }
+.transfer-queue-header small { color: #858b93; font-size: 9px; }
+.transfer-queue-header > button { display: grid; flex: 0 0 26px; place-items: center; width: 26px; height: 26px; padding: 0; color: #757b83; background: transparent; border-radius: 5px; cursor: pointer; }
+.transfer-queue-header > button:hover { color: #34393f; background: #f0f2f4; }
+.transfer-queue-progress { flex: 0 0 3px; overflow: hidden; background: #edf0f3; }
+.transfer-queue-progress > span { display: block; height: 100%; background: #2b86d1; transition: width 180ms ease; }
+.transfer-queue-list { min-height: 0; overflow: auto; }
+.transfer-queue-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) 20px; align-items: center; gap: 8px; min-height: 51px; padding: 7px 12px; border-bottom: 1px solid #eef0f2; }
+.transfer-queue-item.transferring { background: #f5faff; }
+.transfer-queue-file-icon { display: grid; place-items: center; width: 28px; height: 28px; color: #71808f; background: #f0f3f5; border-radius: 5px; }
+.transfer-queue-file-icon.directory { color: #5196d6; background: #edf5fd; }
+.transfer-queue-item-copy { min-width: 0; }
+.transfer-queue-item-copy strong, .transfer-queue-item-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-queue-item-copy strong { margin-bottom: 3px; color: #353a40; font-size: 10px; font-weight: 650; }
+.transfer-queue-item-copy small { color: #8b9198; font-size: 9px; }
+.transfer-queue-item.error .transfer-queue-item-copy small, .transfer-queue-item.error .transfer-queue-state { color: #a13f38; }
+.transfer-queue-item.success .transfer-queue-state { color: #34815a; }
+.transfer-queue-item.transferring .transfer-queue-state { color: #2479bd; }
+.transfer-queue-item.pending .transfer-queue-state { color: #9a7b38; }
+.transfer-queue-state { display: grid; place-items: center; }
+.transfer-queue-footer { display: flex; flex: 0 0 38px; align-items: center; justify-content: flex-end; padding: 0 10px; background: #fafbfc; }
+.transfer-queue-footer button { padding: 4px 6px; color: #64717d; background: transparent; border-radius: 4px; cursor: pointer; font-size: 9px; font-weight: 650; }
+.transfer-queue-footer button:hover { color: #344e65; background: #edf2f6; }
 .sort-control { display: inline-flex; flex: 0 0 auto; height: 29px; overflow: hidden; background: #fff; border: 1px solid #d7dce1; border-radius: 6px; }
 .sort-control select { min-width: 78px; padding: 0 22px 0 8px; color: #626a73; background: #fff; border: 0; outline: 0; cursor: pointer; font-size: 9px; font-weight: 650; }
 .sort-control button { display: grid; flex: 0 0 28px; place-items: center; width: 28px; padding: 0; color: #626a73; background: #fff; border-left: 1px solid #e2e5e8; cursor: pointer; }
@@ -323,6 +323,8 @@ button { border: 0; }
 
 .error-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 12px 20px 0; padding: 9px 11px; color: #9b3a34; background: #fff1ef; border: 1px solid #f4ccc7; border-radius: 6px; font-size: 11px; }
 .error-banner button { color: #9b3a34; background: transparent; font-weight: 650; cursor: pointer; }
+.paste-error-banner button { display: grid; flex: 0 0 24px; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 4px; }
+.paste-error-banner button:hover { background: #f9dfdc; }
 
 .dialog-backdrop { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(24, 28, 34, 0.34); backdrop-filter: blur(2px); --wails-draggable: no-drag; }
 .confirm-dialog { position: relative; width: min(390px, calc(100vw - 48px)); padding: 22px; color: #30353b; background: #fff; border: 1px solid rgba(32, 38, 45, 0.14); border-radius: 8px; box-shadow: 0 18px 48px rgba(20, 25, 31, 0.24); }

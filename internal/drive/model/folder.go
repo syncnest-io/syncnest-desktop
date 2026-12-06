@@ -8,14 +8,15 @@ import (
 )
 
 type Folder struct {
-	ID               int64          `gorm:"column:id;primaryKey;autoIncrement"`
-	Name             string         `gorm:"column:name"`
-	Path             string         `gorm:"column:path"`
-	AddedAt          string         `gorm:"column:added_at"`
-	IndexedAt        sql.NullString `gorm:"column:indexed_at"`
-	RemoteFolderID   string         `gorm:"column:remote_folder_id"`
-	RemoteRevision   uint64         `gorm:"column:remote_revision"`
-	RemoteModifiedAt string         `gorm:"column:remote_modified_at"`
+	ID                 int64          `gorm:"column:id;primaryKey;autoIncrement"`
+	Name               string         `gorm:"column:name"`
+	Path               string         `gorm:"column:path"`
+	AddedAt            string         `gorm:"column:added_at"`
+	IndexedAt          sql.NullString `gorm:"column:indexed_at"`
+	RemoteFolderID     string         `gorm:"column:remote_folder_id"`
+	RemoteRevision     uint64         `gorm:"column:remote_revision"`
+	RemoteModifiedAt   string         `gorm:"column:remote_modified_at"`
+	RemoteChangeCursor uint64         `gorm:"column:remote_change_cursor;not null;default:0"`
 }
 
 func (Folder) TableName() string { return "folders" }
