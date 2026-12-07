@@ -133,11 +133,11 @@ func TestGetImageThumbnailRejectsInvalidDimensions(t *testing.T) {
 }
 
 func TestThumbnailDimensionsLimit(t *testing.T) {
-	if !validThumbnailDimensions(8_000, 5_000) {
-		t.Fatal("40 megapixel image should be accepted")
+	if !validThumbnailDimensions(10_000, 10_000) {
+		t.Fatal("100 megapixel image should be accepted")
 	}
-	if validThumbnailDimensions(8_001, 5_000) {
-		t.Fatal("image over 40 megapixels should be rejected")
+	if validThumbnailDimensions(10_001, 10_000) {
+		t.Fatal("image over 100 megapixels should be rejected")
 	}
 }
 

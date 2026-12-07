@@ -37,6 +37,7 @@ import {
   Info,
   List,
   ListChecks,
+  LoaderCircle,
   LockKeyhole,
   LogIn,
   LogOut,
@@ -1041,6 +1042,7 @@ function App() {
   const transferQueueCompleted = transferQueue.filter((item) => (
     item.state === 'success' || item.state === 'error'
   )).length
+  const transferQueueSucceeded = transferQueue.filter((item) => item.state === 'success').length
   const transferQueueErrors = transferQueue.filter((item) => item.state === 'error').length
   const transferQueueProgress = transferQueue.length === 0
     ? 0
@@ -3506,7 +3508,7 @@ function App() {
                         {item.state === 'pending'
                           ? <Clock3 size={14} />
                           : item.state === 'transferring'
-                            ? <RefreshCw className="spin" size={14} />
+                            ? <LoaderCircle className="spin" size={14} />
                             : item.state === 'success'
                               ? <CheckCircle2 size={14} />
                               : <CircleAlert size={14} />}
@@ -3514,16 +3516,15 @@ function App() {
                     </div>
                   ))}
                 </div>
-                {!transferQueueActive && (
+                {transferQueueSucceeded > 0 && (
                   <footer className="transfer-queue-footer">
                     <button
                       type="button"
                       onClick={() => {
-                        setTransferQueue([])
-                        setTransferQueueOpen(false)
+                        setTransferQueue((current) => current.filter((item) => item.state !== 'success'))
                       }}
                     >
-                      清除记录
+                      清空已完成
                     </button>
                   </footer>
                 )}

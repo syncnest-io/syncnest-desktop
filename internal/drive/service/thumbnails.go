@@ -24,7 +24,7 @@ const (
 	maxConcurrentThumbnailGenerations = 2
 	maxThumbnailDimension             = 512
 	maxThumbnailSourceSize            = 64 << 20
-	maxThumbnailPixels                = 40_000_000
+	maxThumbnailPixels                = 100_000_000
 )
 
 var thumbnailGenerationSlots = make(chan struct{}, maxConcurrentThumbnailGenerations)
