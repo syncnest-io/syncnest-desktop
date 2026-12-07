@@ -107,9 +107,19 @@ func (s *localStore) initialize() error {
 			return fmt.Errorf("初始化本地数据库: %w", err)
 		}
 	}
-	if !s.db.db.Migrator().HasColumn(&model.Folder{}, "RemoteChangeCursor") {
-		if err := s.db.db.Migrator().AddColumn(&model.Folder{}, "RemoteChangeCursor"); err != nil {
-			return fmt.Errorf("添加远程变更游标: %w", err)
+	folderColumns := []struct {
+		field       string
+		description string
+	}{
+		{field: "RemoteModifiedAt", description: "远程修改时间"},
+		{field: "RemoteChangeCursor", description: "远程变更游标"},
+	}
+	for _, column := range folderColumns {
+		if s.db.db.Migrator().HasColumn(&model.Folder{}, column.field) {
+			continue
+		}
+		if err := s.db.db.Migrator().AddColumn(&model.Folder{}, column.field); err != nil {
+			return fmt.Errorf("添加%s字段: %w", column.description, err)
 		}
 	}
 	return nil

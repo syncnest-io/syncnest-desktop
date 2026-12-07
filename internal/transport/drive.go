@@ -93,6 +93,10 @@ func (s *FolderService) GetRemoteThumbnail(rootPath, path string) (string, error
 	return s.service.GetRemoteThumbnail(rootPath, path)
 }
 
+func (s *FolderService) SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64) {
+	s.service.SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond)
+}
+
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
 	result, err := s.service.UploadEntry(rootPath, path)
 	if err != nil {

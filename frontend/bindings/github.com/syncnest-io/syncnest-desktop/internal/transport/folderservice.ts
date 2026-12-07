@@ -106,6 +106,10 @@ export function SetClipboardFiles(rootPath: string, paths: string[] | null): $Ca
     return $Call.ByID(3117211197, rootPath, paths);
 }
 
+export function SetTransferLimits(uploadBytesPerSecond: number, downloadBytesPerSecond: number): $CancellablePromise<void> {
+    return $Call.ByID(890399323, uploadBytesPerSecond, downloadBytesPerSecond);
+}
+
 export function StartFileDrag(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(54969832, rootPath, paths);
 }

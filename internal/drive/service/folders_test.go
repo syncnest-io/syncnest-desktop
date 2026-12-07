@@ -11,6 +11,7 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,38 @@ type recordingFolderRegistrar struct {
 	getVariantName         string
 }
 
-func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, progress transferProgress) (remoteDirectoryEntry, error) {
+type concurrentDownloadRegistrar struct {
+	*recordingFolderRegistrar
+	started chan string
+	release chan struct{}
+}
+
+func (r *concurrentDownloadRegistrar) ListDirectory(_ context.Context, _ string, relativePath string) ([]remoteDirectoryEntry, error) {
+	return slices.Clone(r.directoryEntriesByPath[relativePath]), r.err
+}
+
+func (r *concurrentDownloadRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, progress transferProgress, _ *bandwidthLimiter) (remoteDirectoryEntry, error) {
+	r.started <- relativePath
+	<-r.release
+	content, ok := r.downloadContents[relativePath]
+	if !ok {
+		return remoteDirectoryEntry{}, errors.New("missing test download")
+	}
+	if _, err := destination.Write(content); err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	if progress != nil {
+		progress(relativePath, int64(len(content)), int64(len(content)), float64(len(content)))
+	}
+	for _, entry := range r.directoryEntriesByPath[""] {
+		if entry.Name == relativePath {
+			return entry, nil
+		}
+	}
+	return remoteDirectoryEntry{}, errors.New("missing test metadata")
+}
+
+func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, progress transferProgress, _ *bandwidthLimiter) (remoteDirectoryEntry, error) {
 	r.downloads = append(r.downloads, relativePath)
 	if r.err != nil {
 		return remoteDirectoryEntry{}, r.err
@@ -685,7 +717,64 @@ func TestDownloadEntryPreservesLocallyChangedFile(t *testing.T) {
 	}
 }
 
-func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ map[string]entrySyncBaseline, _ transferProgress) (*UploadResult, error) {
+func TestDownloadEntriesRunConcurrently(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	firstContent := []byte("first")
+	secondContent := []byte("second")
+	remote := &concurrentDownloadRegistrar{
+		recordingFolderRegistrar: &recordingFolderRegistrar{
+			remoteID: "remote-root",
+			directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+				"": {
+					{ID: "first-file", Name: "first.txt", Size: int64(len(firstContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(firstContent))},
+					{ID: "second-file", Name: "second.txt", Size: int64(len(secondContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(secondContent))},
+				},
+			},
+			downloadContents: map[string][]byte{"first.txt": firstContent, "second.txt": secondContent},
+		},
+		started: make(chan string, 2),
+		release: make(chan struct{}),
+	}
+	released := false
+	defer func() {
+		if !released {
+			close(remote.release)
+		}
+	}()
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	errors := make(chan error, 2)
+	for _, name := range []string{"first.txt", "second.txt"} {
+		go func() {
+			_, err := service.DownloadEntry(rootPath, filepath.Join(rootPath, name))
+			errors <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-remote.started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("downloads did not reach the remote reader concurrently")
+		}
+	}
+	close(remote.release)
+	released = true
+	for range 2 {
+		if err := <-errors; err != nil {
+			t.Fatalf("download entry: %v", err)
+		}
+	}
+}
+
+func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ map[string]entrySyncBaseline, _ transferProgress, _ *bandwidthLimiter) (*UploadResult, error) {
 	r.uploads = append(r.uploads, path)
 	r.uploadParents = append(r.uploadParents, parentID)
 	r.uploadPaths = append(r.uploadPaths, relativeParentPath)

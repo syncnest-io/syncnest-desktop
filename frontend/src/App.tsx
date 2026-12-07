@@ -40,6 +40,7 @@ import {
   LockKeyhole,
   LogIn,
   LogOut,
+  Minus,
   Pencil,
   Plus,
   RefreshCw,
@@ -77,6 +78,7 @@ type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
 type SelectionMarquee = { left: number; top: number; width: number; height: number }
 type TransferDirection = 'upload' | 'download'
+type PreparingTransfers = Record<TransferDirection, number>
 type TransferQueueItem = {
   id: string
   operationId: string
@@ -135,6 +137,10 @@ const preferences = {
   showHiddenFiles: 'syncnest.showHiddenFiles',
   compactList: 'syncnest.compactList',
   autoSync: 'syncnest.autoSync',
+  uploadConcurrency: 'syncnest.uploadConcurrency',
+  downloadConcurrency: 'syncnest.downloadConcurrency',
+  uploadSpeedLimit: 'syncnest.uploadSpeedLimitKB',
+  downloadSpeedLimit: 'syncnest.downloadSpeedLimitKB',
   sortField: 'syncnest.sortField',
   sortDirection: 'syncnest.sortDirection',
   serverURL: 'syncnest.serverUrl',
@@ -152,6 +158,11 @@ const serverCheckRetryMS = 1_500
 const serverCheckMaxAttempts = 2
 const autoSyncIntervalMS = 30_000
 const autoSyncChangeDelayMS = 500
+const defaultTransferConcurrency = 3
+const maxTransferConcurrency = 8
+const defaultTransferSpeedLimitKB = 128
+const maxTransferSpeedLimitKB = 1024 ** 2
+const bytesPerKiB = 1024
 const sortFields: Array<{ value: SortField; label: string }> = [
   { value: 'name', label: '名称' },
   { value: 'kind', label: '种类' },
@@ -166,6 +177,44 @@ const thumbnailCache = new Map<string, string>()
 const thumbnailCacheLimit = 200
 const gridThumbnailWidth = 176
 const gridThumbnailHeight = 128
+let transferBatchSequence = 0
+
+class TransferLimiter {
+  private active = 0
+  private limit: number
+  private readonly queue: Array<() => void> = []
+
+  constructor(limit: number) {
+    this.limit = limit
+  }
+
+  setLimit(limit: number) {
+    this.limit = limit
+    this.drain()
+  }
+
+  run<T>(task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.queue.push(() => {
+        this.active += 1
+        void Promise.resolve()
+          .then(task)
+          .then(resolve, reject)
+          .finally(() => {
+            this.active -= 1
+            this.drain()
+          })
+      })
+      this.drain()
+    })
+  }
+
+  private drain() {
+    while (this.active < this.limit && this.queue.length > 0) {
+      this.queue.shift()?.()
+    }
+  }
+}
 
 function storedSortField(): SortField {
   const value = window.localStorage.getItem(preferences.sortField)
@@ -181,6 +230,26 @@ function storedSortDirection(): SortDirection {
 function storedBoolean(key: string, fallback: boolean) {
   const value = window.localStorage.getItem(key)
   return value === null ? fallback : value === 'true'
+}
+
+function clampTransferConcurrency(value: number) {
+  if (!Number.isFinite(value)) return defaultTransferConcurrency
+  return Math.max(1, Math.min(maxTransferConcurrency, Math.round(value)))
+}
+
+function storedTransferConcurrency(key: string) {
+  const value = Number.parseInt(window.localStorage.getItem(key) ?? '', 10)
+  return clampTransferConcurrency(value)
+}
+
+function clampTransferSpeedLimit(value: number) {
+  if (!Number.isFinite(value)) return 0
+  return Math.max(0, Math.min(maxTransferSpeedLimitKB, Math.round(value)))
+}
+
+function storedTransferSpeedLimit(key: string) {
+  const value = Number.parseInt(window.localStorage.getItem(key) ?? '', 10)
+  return clampTransferSpeedLimit(value)
 }
 
 function compactPath(path: string) {
@@ -242,7 +311,7 @@ async function prepareTransferBatch(
   entries: DirectoryEntry[],
   direction: TransferDirection,
 ) {
-  const batchId = `${Date.now()}-${direction}`
+  const batchId = `${Date.now()}-${direction}-${transferBatchSequence++}`
   const operations: TransferOperation[] = []
   const queueItems: TransferQueueItem[] = []
 
@@ -739,7 +808,9 @@ function App() {
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
   const autoSyncActive = useRef(false)
-  const transferActive = useRef(false)
+  const scheduledTransfers = useRef(new Set<string>())
+  const uploadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.uploadConcurrency)))
+  const downloadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.downloadConcurrency)))
   const clipboardAvailabilityRequest = useRef(0)
   const [appView, setAppView] = useState<AppView>('browser')
   const [authLoading, setAuthLoading] = useState(true)
@@ -775,6 +846,18 @@ function App() {
   ))
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(() => (
     storedBoolean(preferences.autoSync, false)
+  ))
+  const [uploadConcurrency, setUploadConcurrency] = useState(() => (
+    storedTransferConcurrency(preferences.uploadConcurrency)
+  ))
+  const [downloadConcurrency, setDownloadConcurrency] = useState(() => (
+    storedTransferConcurrency(preferences.downloadConcurrency)
+  ))
+  const [uploadSpeedLimit, setUploadSpeedLimit] = useState(() => (
+    storedTransferSpeedLimit(preferences.uploadSpeedLimit)
+  ))
+  const [downloadSpeedLimit, setDownloadSpeedLimit] = useState(() => (
+    storedTransferSpeedLimit(preferences.downloadSpeedLimit)
   ))
   const [sortField, setSortField] = useState<SortField>(storedSortField)
   const [sortDirection, setSortDirection] = useState<SortDirection>(storedSortDirection)
@@ -829,11 +912,16 @@ function App() {
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee | null>(null)
   const [transferQueue, setTransferQueue] = useState<TransferQueueItem[]>([])
   const [transferQueueOpen, setTransferQueueOpen] = useState(false)
-  const [preparingTransfer, setPreparingTransfer] = useState(false)
+  const [preparingTransfers, setPreparingTransfers] = useState<PreparingTransfers>({ upload: 0, download: 0 })
   const transferQueueActive = transferQueue.some((item) => (
     item.state === 'pending' || item.state === 'transferring'
   ))
-  const transferBusy = preparingTransfer || transferQueueActive
+  const uploadBusy = preparingTransfers.upload > 0 || transferQueue.some((item) => (
+    item.direction === 'upload' && (item.state === 'pending' || item.state === 'transferring')
+  ))
+  const downloadBusy = preparingTransfers.download > 0 || transferQueue.some((item) => (
+    item.direction === 'download' && (item.state === 'pending' || item.state === 'transferring')
+  ))
   const transferQueueCompleted = transferQueue.filter((item) => (
     item.state === 'success' || item.state === 'error'
   )).length
@@ -995,6 +1083,25 @@ function App() {
   }, [autoSyncEnabled])
 
   useEffect(() => {
+    window.localStorage.setItem(preferences.uploadConcurrency, String(uploadConcurrency))
+    uploadLimiter.current.setLimit(uploadConcurrency)
+  }, [uploadConcurrency])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.downloadConcurrency, String(downloadConcurrency))
+    downloadLimiter.current.setLimit(downloadConcurrency)
+  }, [downloadConcurrency])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.uploadSpeedLimit, String(uploadSpeedLimit))
+    window.localStorage.setItem(preferences.downloadSpeedLimit, String(downloadSpeedLimit))
+    void FolderService.SetTransferLimits(
+      uploadSpeedLimit * bytesPerKiB,
+      downloadSpeedLimit * bytesPerKiB,
+    )
+  }, [uploadSpeedLimit, downloadSpeedLimit])
+
+  useEffect(() => {
     window.localStorage.setItem(preferences.sortField, sortField)
   }, [sortField])
 
@@ -1101,7 +1208,12 @@ function App() {
       const failures: string[] = []
       const visited = new Set<string>()
 
-      const synchronizeDirectory = async (rootPath: string, path: string): Promise<void> => {
+      const synchronizeDirectory = async (
+        rootPath: string,
+        path: string,
+        uploads: DirectoryEntry[],
+        downloads: DirectoryEntry[],
+      ): Promise<void> => {
         const directoryKey = `${rootPath}\0${path}`
         if (cancelled || visited.has(directoryKey)) return
         visited.add(directoryKey)
@@ -1115,22 +1227,14 @@ function App() {
         }
         for (const entry of directoryEntries) {
           if (cancelled) return
-          try {
-            if (entry.syncStatus === 'upload' && entry.local) {
-              const result = await transferEntries(rootPath, [entry], 'upload', false)
-              changed += result.transferred
-              failures.push(...result.failures)
-            } else if (entry.syncStatus === 'download') {
-              const result = await transferEntries(rootPath, [entry], 'download', false)
-              changed += result.transferred
-              failures.push(...result.failures)
-            } else if (entry.syncStatus === 'conflict') {
-              conflicts += 1
-            } else if (entry.isDirectory) {
-              await synchronizeDirectory(rootPath, entry.path)
-            }
-          } catch (reason) {
-            failures.push(reason instanceof Error ? reason.message : `同步“${entry.name}”失败`)
+          if (entry.syncStatus === 'upload' && entry.local) {
+            uploads.push(entry)
+          } else if (entry.syncStatus === 'download') {
+            downloads.push(entry)
+          } else if (entry.syncStatus === 'conflict') {
+            conflicts += 1
+          } else if (entry.isDirectory) {
+            await synchronizeDirectory(rootPath, entry.path, uploads, downloads)
           }
         }
       }
@@ -1138,7 +1242,18 @@ function App() {
       try {
         for (const rootPath of mountedFolderPaths) {
           if (cancelled) break
-          await synchronizeDirectory(rootPath, rootPath)
+          const uploads: DirectoryEntry[] = []
+          const downloads: DirectoryEntry[] = []
+          await synchronizeDirectory(rootPath, rootPath, uploads, downloads)
+          if (cancelled) break
+          const results = await Promise.all([
+            transferEntries(rootPath, uploads, 'upload', false),
+            transferEntries(rootPath, downloads, 'download', false),
+          ])
+          for (const result of results) {
+            changed += result.transferred
+            failures.push(...result.failures)
+          }
         }
         if (cancelled) return
         if (failures.length > 0) {
@@ -1600,103 +1715,125 @@ function App() {
     direction: TransferDirection,
     reportBrowserErrors = true,
   ) {
-    const eligibleEntries = direction === 'upload'
+    const eligibleEntries = (direction === 'upload'
       ? requestedEntries.filter((entry) => entry.local && entry.syncStatus !== 'download')
-      : requestedEntries.filter((entry) => entry.syncStatus === 'download')
-    if (eligibleEntries.length === 0 || transferActive.current) {
+      : requestedEntries.filter((entry) => entry.syncStatus === 'download'))
+      .filter((entry) => !scheduledTransfers.current.has(
+        `${direction}\0${normalizedTransferPath(rootPath)}\0${normalizedTransferPath(entry.path)}`,
+      ))
+    if (eligibleEntries.length === 0) {
       return { transferred: 0, failures: [] as string[] }
     }
 
-    transferActive.current = true
-    setPreparingTransfer(true)
+    const scheduledKeys = new Map<string, string>()
+    for (const entry of eligibleEntries) {
+      const key = `${direction}\0${normalizedTransferPath(rootPath)}\0${normalizedTransferPath(entry.path)}`
+      scheduledTransfers.current.add(key)
+      scheduledKeys.set(entry.path, key)
+    }
+
+    setPreparingTransfers((current) => ({ ...current, [direction]: current[direction] + 1 }))
     setEntryContextMenu(null)
     if (reportBrowserErrors) setBrowserError('')
     let transferred = 0
     const failures: string[] = []
+    let operations: TransferOperation[] = []
     try {
-      const { operations, queueItems } = await prepareTransferBatch(
+      const batch = await prepareTransferBatch(
         rootPath,
         eligibleEntries,
         direction,
       )
-      setTransferQueue(queueItems)
+      operations = batch.operations
+      setTransferQueue((current) => (
+        current.some((item) => item.state === 'pending' || item.state === 'transferring')
+          ? [...current, ...batch.queueItems]
+          : batch.queueItems
+      ))
       setTransferQueueOpen(true)
-      setPreparingTransfer(false)
-
-      const downloadedPaths = new Set<string>()
-      for (const operation of operations) {
-        const operationItemIds = new Set(operation.itemIds)
-        setTransferQueue((current) => current.map((item) => (
-          operationItemIds.has(item.id)
-            ? {
-              ...item,
-              state: operation.isDirectory && !item.isDirectory ? 'pending' : 'transferring',
-              detail: operation.isDirectory && !item.isDirectory
-                ? '等待传输'
-                : operation.direction === 'upload' ? '正在上传' : '正在下载',
-              transferred: 0,
-              bytesPerSecond: 0,
-            }
-            : item
-        )))
-
-        try {
-          let existing = false
-          if (operation.direction === 'upload') {
-            const result = await FolderService.UploadEntry(operation.rootPath, operation.path)
-            if (!result) throw new Error('SyncNest Server 未返回上传结果')
-            existing = !operation.isDirectory && result.existing > 0
-            await uploadEntryThumbnails(operation)
-          } else {
-            const result = await FolderService.DownloadEntry(operation.rootPath, operation.path)
-            if (!result) throw new Error('SyncNest Server 未返回下载结果')
-            downloadedPaths.add(operation.path)
-          }
-          setTransferQueue((current) => current.map((item) => (
-            operationItemIds.has(item.id)
-              ? {
-                ...item,
-                state: 'success',
-                transferred: item.total,
-                bytesPerSecond: 0,
-                detail: item.isDirectory
-                  ? '空文件夹创建完成'
-                  : existing ? '已存在，秒传完成' : '传输完成',
-              }
-              : item
-          )))
-          transferred += 1
-        } catch (reason) {
-          const message = reason instanceof Error
-            ? reason.message
-            : `“${operation.name}”${operation.direction === 'upload' ? '上传' : '下载'}失败`
-          failures.push(`“${operation.name}”：${message}`)
-          setTransferQueue((current) => current.map((item) => (
-            operationItemIds.has(item.id)
-              ? { ...item, state: 'error', detail: message, bytesPerSecond: 0 }
-              : item
-          )))
-        }
-      }
-
-      if (downloadedPaths.size > 0) {
-        setEntries((current) => current.map((item) => (
-          downloadedPaths.has(item.path) ? { ...item, local: true, syncStatus: 'synced' } : item
-        )))
-      }
-      if (transferred > 0) setReloadKey((key) => key + 1)
-      if (reportBrowserErrors && failures.length > 0) {
-        setBrowserError(failures.length === 1
-          ? failures[0]
-          : `${failures.length} 个项目传输失败：${failures[0]}`)
-      }
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : '无法准备传输队列'
       failures.push(message)
       if (reportBrowserErrors) setBrowserError(message)
+      for (const key of scheduledKeys.values()) scheduledTransfers.current.delete(key)
+      return { transferred, failures }
     } finally {
-      transferActive.current = false
-      setPreparingTransfer(false)
+      setPreparingTransfers((current) => ({
+        ...current,
+        [direction]: Math.max(0, current[direction] - 1),
+      }))
+    }
+
+    const downloadedPaths = new Set<string>()
+    const limiter = direction === 'upload' ? uploadLimiter.current : downloadLimiter.current
+    await Promise.all(operations.map((operation) => limiter.run(async () => {
+      const operationItemIds = new Set(operation.itemIds)
+      setTransferQueue((current) => current.map((item) => (
+        operationItemIds.has(item.id)
+          ? {
+            ...item,
+            state: operation.isDirectory && !item.isDirectory ? 'pending' : 'transferring',
+            detail: operation.isDirectory && !item.isDirectory
+              ? '等待传输'
+              : operation.direction === 'upload' ? '正在上传' : '正在下载',
+            transferred: 0,
+            bytesPerSecond: 0,
+          }
+          : item
+      )))
+
+      try {
+        let existing = false
+        if (operation.direction === 'upload') {
+          const result = await FolderService.UploadEntry(operation.rootPath, operation.path)
+          if (!result) throw new Error('SyncNest Server 未返回上传结果')
+          existing = !operation.isDirectory && result.existing > 0
+          await uploadEntryThumbnails(operation)
+        } else {
+          const result = await FolderService.DownloadEntry(operation.rootPath, operation.path)
+          if (!result) throw new Error('SyncNest Server 未返回下载结果')
+          downloadedPaths.add(operation.path)
+        }
+        setTransferQueue((current) => current.map((item) => (
+          operationItemIds.has(item.id)
+            ? {
+              ...item,
+              state: 'success',
+              transferred: item.total,
+              bytesPerSecond: 0,
+              detail: item.isDirectory
+                ? '空文件夹创建完成'
+                : existing ? '已存在，秒传完成' : '传输完成',
+            }
+            : item
+        )))
+        transferred += 1
+      } catch (reason) {
+        const message = reason instanceof Error
+          ? reason.message
+          : `“${operation.name}”${operation.direction === 'upload' ? '上传' : '下载'}失败`
+        failures.push(`“${operation.name}”：${message}`)
+        setTransferQueue((current) => current.map((item) => (
+          operationItemIds.has(item.id)
+            ? { ...item, state: 'error', detail: message, bytesPerSecond: 0 }
+            : item
+        )))
+      } finally {
+        const key = scheduledKeys.get(operation.path)
+        if (key) scheduledTransfers.current.delete(key)
+      }
+    })))
+
+    if (downloadedPaths.size > 0) {
+      setEntries((current) => current.map((item) => (
+        downloadedPaths.has(item.path) ? { ...item, local: true, syncStatus: 'synced' } : item
+      )))
+    }
+    if (transferred > 0) setReloadKey((key) => key + 1)
+    if (reportBrowserErrors && failures.length > 0) {
+      setBrowserError(failures.length === 1
+        ? failures[0]
+        : `${failures.length} 个项目传输失败：${failures[0]}`)
     }
     return { transferred, failures }
   }
@@ -2728,6 +2865,171 @@ function App() {
                   </div>
                 </section>
 
+                <section className="settings-section" aria-labelledby="transfer-settings-title">
+                  <div className="settings-section-heading">
+                    <h2 id="transfer-settings-title">传输</h2>
+                    <p>分别控制上传、下载任务数量和带宽上限。</p>
+                  </div>
+
+                  <div className="settings-group">
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <CloudUpload size={17} />
+                        <div>
+                          <strong>上传并发数</strong>
+                          <span>同时上传的项目数量，范围 1–{maxTransferConcurrency}</span>
+                        </div>
+                      </div>
+                      <div className="concurrency-stepper" role="group" aria-label="上传并发数">
+                        <button
+                          type="button"
+                          onClick={() => setUploadConcurrency((value) => clampTransferConcurrency(value - 1))}
+                          disabled={uploadConcurrency <= 1}
+                          title="减少上传并发数"
+                          aria-label="减少上传并发数"
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <output aria-live="polite">{uploadConcurrency}</output>
+                        <button
+                          type="button"
+                          onClick={() => setUploadConcurrency((value) => clampTransferConcurrency(value + 1))}
+                          disabled={uploadConcurrency >= maxTransferConcurrency}
+                          title="增加上传并发数"
+                          aria-label="增加上传并发数"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <CloudDownload size={17} />
+                        <div>
+                          <strong>下载并发数</strong>
+                          <span>同时下载的项目数量，范围 1–{maxTransferConcurrency}</span>
+                        </div>
+                      </div>
+                      <div className="concurrency-stepper" role="group" aria-label="下载并发数">
+                        <button
+                          type="button"
+                          onClick={() => setDownloadConcurrency((value) => clampTransferConcurrency(value - 1))}
+                          disabled={downloadConcurrency <= 1}
+                          title="减少下载并发数"
+                          aria-label="减少下载并发数"
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <output aria-live="polite">{downloadConcurrency}</output>
+                        <button
+                          type="button"
+                          onClick={() => setDownloadConcurrency((value) => clampTransferConcurrency(value + 1))}
+                          disabled={downloadConcurrency >= maxTransferConcurrency}
+                          title="增加下载并发数"
+                          aria-label="增加下载并发数"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <ArrowUp size={17} />
+                        <div>
+                          <strong>上传限速</strong>
+                          <span>所有上传任务共享此带宽上限</span>
+                        </div>
+                      </div>
+                      <div className="rate-limit-control" role="radiogroup" aria-label="上传限速">
+                        <label className={uploadSpeedLimit === 0 ? 'active' : ''}>
+                          <input
+                            type="radio"
+                            name="upload-speed-limit-mode"
+                            checked={uploadSpeedLimit === 0}
+                            onChange={() => setUploadSpeedLimit(0)}
+                          />
+                          <span>不限速</span>
+                        </label>
+                        <label className={uploadSpeedLimit > 0 ? 'active' : ''}>
+                          <input
+                            type="radio"
+                            name="upload-speed-limit-mode"
+                            checked={uploadSpeedLimit > 0}
+                            onChange={() => setUploadSpeedLimit(defaultTransferSpeedLimitKB)}
+                          />
+                          <span>限速为</span>
+                        </label>
+                        <span className="rate-limit-value">
+                          <input
+                            type="number"
+                            min={1}
+                            max={maxTransferSpeedLimitKB}
+                            step={1}
+                            value={uploadSpeedLimit || defaultTransferSpeedLimitKB}
+                            disabled={uploadSpeedLimit === 0}
+                            onChange={(event) => {
+                              if (Number.isFinite(event.currentTarget.valueAsNumber)) {
+                                setUploadSpeedLimit(Math.max(1, clampTransferSpeedLimit(event.currentTarget.valueAsNumber)))
+                              }
+                            }}
+                            aria-label="上传速度上限"
+                          />
+                          <span>KB/s</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <ArrowDown size={17} />
+                        <div>
+                          <strong>下载限速</strong>
+                          <span>所有下载任务共享此带宽上限</span>
+                        </div>
+                      </div>
+                      <div className="rate-limit-control" role="radiogroup" aria-label="下载限速">
+                        <label className={downloadSpeedLimit === 0 ? 'active' : ''}>
+                          <input
+                            type="radio"
+                            name="download-speed-limit-mode"
+                            checked={downloadSpeedLimit === 0}
+                            onChange={() => setDownloadSpeedLimit(0)}
+                          />
+                          <span>不限速</span>
+                        </label>
+                        <label className={downloadSpeedLimit > 0 ? 'active' : ''}>
+                          <input
+                            type="radio"
+                            name="download-speed-limit-mode"
+                            checked={downloadSpeedLimit > 0}
+                            onChange={() => setDownloadSpeedLimit(defaultTransferSpeedLimitKB)}
+                          />
+                          <span>限速为</span>
+                        </label>
+                        <span className="rate-limit-value">
+                          <input
+                            type="number"
+                            min={1}
+                            max={maxTransferSpeedLimitKB}
+                            step={1}
+                            value={downloadSpeedLimit || defaultTransferSpeedLimitKB}
+                            disabled={downloadSpeedLimit === 0}
+                            onChange={(event) => {
+                              if (Number.isFinite(event.currentTarget.valueAsNumber)) {
+                                setDownloadSpeedLimit(Math.max(1, clampTransferSpeedLimit(event.currentTarget.valueAsNumber)))
+                              }
+                            }}
+                            aria-label="下载速度上限"
+                          />
+                          <span>KB/s</span>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
                 <section className="settings-section" aria-labelledby="update-settings-title">
                   <div className="settings-section-heading">
                     <h2 id="update-settings-title">软件更新</h2>
@@ -2932,9 +3234,9 @@ function App() {
                     className="upload-selection-button"
                     type="button"
                     onClick={() => void uploadEntries(selectedEntries)}
-                    disabled={transferBusy}
+                    disabled={uploadBusy}
                   >
-                    {transferBusy
+                    {uploadBusy
                       ? <RefreshCw className="spin" size={14} />
                       : <CloudUpload size={14} />}
                     上传{selectedEntries.length > 1 ? ` ${selectedEntries.length} 项` : ''}
@@ -3437,9 +3739,9 @@ function App() {
                     type="button"
                     role="menuitem"
                     onClick={() => void uploadEntries(contextMenuEntries)}
-                    disabled={transferBusy}
+                    disabled={uploadBusy}
                   >
-                    {transferBusy
+                    {uploadBusy
                       ? <RefreshCw className="spin" size={15} />
                       : <CloudUpload size={15} />}
                     上传{contextMenuEntries.length > 1
@@ -3498,13 +3800,13 @@ function App() {
               type="button"
               role="menuitem"
               onClick={() => void downloadEntries(contextDownloadEntries)}
-              disabled={transferBusy || serverConnection !== 'online'}
+              disabled={downloadBusy || serverConnection !== 'online'}
               title={serverConnection === 'online' ? undefined : '服务器当前不可用'}
             >
-              {transferBusy
+              {downloadBusy
                 ? <RefreshCw className="spin" size={15} />
                 : <Download size={15} />}
-              {transferBusy ? '队列执行中' : '下载'}
+              {downloadBusy ? '下载队列执行中' : '下载'}
               {contextDownloadEntries.length > 1 ? ` ${contextDownloadEntries.length} 个项目` : ''}
             </button>
           )}

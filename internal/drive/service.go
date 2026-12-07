@@ -19,6 +19,7 @@ type Service interface {
 	ResolveVideoPreview(token string) (string, bool)
 	UploadThumbnail(rootPath, path, dataURL string, width, height int) error
 	GetRemoteThumbnail(rootPath, path string) (string, error)
+	SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64)
 	UploadEntry(rootPath, path string) (*model.UploadResult, error)
 	DownloadEntry(rootPath, path string) (*model.DownloadResult, error)
 	DeleteEntry(rootPath, path string) error

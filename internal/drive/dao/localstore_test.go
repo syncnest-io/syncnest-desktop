@@ -31,7 +31,7 @@ func TestOpenLocalStoreInitializesCurrentSchema(t *testing.T) {
 	assertIndexExists(t, store.DB(), "folders_remote_id_idx")
 }
 
-func TestOpenLocalStoreMigratesRemoteChangeCursor(t *testing.T) {
+func TestOpenLocalStoreMigratesRemoteFolderColumns(t *testing.T) {
 	dbConn, err := dbkit.OpenSQLite(filepath.Join(t.TempDir(), "syncnest.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -43,13 +43,12 @@ func TestOpenLocalStoreMigratesRemoteChangeCursor(t *testing.T) {
 		added_at TEXT NOT NULL,
 		indexed_at TEXT,
 		remote_folder_id TEXT NOT NULL DEFAULT '',
-		remote_revision INTEGER NOT NULL DEFAULT 0,
-		remote_modified_at TEXT
+		remote_revision INTEGER NOT NULL DEFAULT 0
 	)`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := dbConn.Exec(`INSERT INTO folders(name, path, added_at, remote_folder_id)
-		VALUES('Projects', '/tmp/projects', '2026-12-05T00:00:00Z', 'remote-projects')`).Error; err != nil {
+	if err := dbConn.Exec(`INSERT INTO folders(name, path, added_at, remote_folder_id, remote_revision)
+		VALUES('Projects', '/tmp/projects', '2026-12-05T00:00:00Z', 'remote-projects', 7)`).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -58,12 +57,21 @@ func TestOpenLocalStoreMigratesRemoteChangeCursor(t *testing.T) {
 		t.Fatalf("migrate local store: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	var cursor uint64
-	if err := store.DB().QueryRow(`SELECT remote_change_cursor FROM folders WHERE id = 1`).Scan(&cursor); err != nil {
+	var remoteModifiedAt sql.NullString
+	var cursor, revision uint64
+	if err := store.DB().QueryRow(
+		`SELECT remote_modified_at, remote_change_cursor, remote_revision FROM folders WHERE id = 1`,
+	).Scan(&remoteModifiedAt, &cursor, &revision); err != nil {
 		t.Fatal(err)
+	}
+	if remoteModifiedAt.Valid {
+		t.Fatalf("remote modified at = %q, want NULL", remoteModifiedAt.String)
 	}
 	if cursor != 0 {
 		t.Fatalf("remote change cursor = %d, want 0", cursor)
+	}
+	if revision != 7 {
+		t.Fatalf("remote revision = %d, want 7", revision)
 	}
 }
 

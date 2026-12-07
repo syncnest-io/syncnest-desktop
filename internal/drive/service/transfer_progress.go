@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"io"
 	"time"
 )
@@ -25,12 +26,12 @@ func newProgressReporter(relativePath string, total int64, progress transferProg
 	}
 }
 
-func (r *progressReporter) reader(source io.Reader) io.Reader {
-	return &progressReader{source: source, reporter: r}
+func (r *progressReporter) reader(ctx context.Context, source io.Reader, limiter *bandwidthLimiter) io.Reader {
+	return &progressReader{ctx: ctx, source: source, reporter: r, limiter: limiter}
 }
 
-func (r *progressReporter) writer(destination io.Writer) io.Writer {
-	return &progressWriter{destination: destination, reporter: r}
+func (r *progressReporter) writer(ctx context.Context, destination io.Writer, limiter *bandwidthLimiter) io.Writer {
+	return &progressWriter{ctx: ctx, destination: destination, reporter: r, limiter: limiter}
 }
 
 func (r *progressReporter) add(bytes int) {
@@ -62,22 +63,36 @@ func (r *progressReporter) report(now time.Time) {
 }
 
 type progressReader struct {
+	ctx      context.Context
 	source   io.Reader
 	reporter *progressReporter
+	limiter  *bandwidthLimiter
 }
 
 func (r *progressReader) Read(buffer []byte) (int, error) {
 	read, err := r.source.Read(buffer)
+	if read > 0 && r.limiter != nil {
+		if limitErr := r.limiter.wait(r.ctx, read); limitErr != nil {
+			return 0, limitErr
+		}
+	}
 	r.reporter.add(read)
 	return read, err
 }
 
 type progressWriter struct {
+	ctx         context.Context
 	destination io.Writer
 	reporter    *progressReporter
+	limiter     *bandwidthLimiter
 }
 
 func (w *progressWriter) Write(buffer []byte) (int, error) {
+	if w.limiter != nil {
+		if err := w.limiter.wait(w.ctx, len(buffer)); err != nil {
+			return 0, err
+		}
+	}
 	written, err := w.destination.Write(buffer)
 	w.reporter.add(written)
 	return written, err

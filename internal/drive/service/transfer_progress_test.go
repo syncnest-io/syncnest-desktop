@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ func TestProgressReporterTracksReads(t *testing.T) {
 		}{path: path, transferred: transferred, total: total, speed: speed})
 	})
 
-	content, err := io.ReadAll(reporter.reader(strings.NewReader("content")))
+	content, err := io.ReadAll(reporter.reader(context.Background(), strings.NewReader("content"), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestProgressReporterTracksWrites(t *testing.T) {
 	})
 	var destination bytes.Buffer
 
-	written, err := reporter.writer(&destination).Write([]byte("data"))
+	written, err := reporter.writer(context.Background(), &destination, nil).Write([]byte("data"))
 	if err != nil {
 		t.Fatal(err)
 	}

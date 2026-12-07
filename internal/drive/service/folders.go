@@ -46,8 +46,8 @@ type folderRegistrar interface {
 	DeleteEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64) error
 	ListEntryChanges(ctx context.Context, folderID string, afterSequence uint64) (remoteEntryChangesPage, error)
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
-	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline, progress transferProgress) (*UploadResult, error)
-	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, progress transferProgress) (remoteDirectoryEntry, error)
+	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline, progress transferProgress, limiter *bandwidthLimiter) (*UploadResult, error)
+	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, progress transferProgress, limiter *bandwidthLimiter) (remoteDirectoryEntry, error)
 	PutBlobVariant(ctx context.Context, entryID string, entryRevision uint64, variant blobVariant) error
 	GetBlobVariant(ctx context.Context, folderID, relativePath, variant string) (blobVariant, error)
 }
@@ -64,16 +64,18 @@ type downloadNode struct {
 }
 
 type FolderService struct {
-	app             *application.App
-	folders         *folderStore
-	entries         *fileEntryStore
-	watcher         *folderWatcher
-	remote          folderRegistrar
-	openFileManager func(string, bool) error
-	folderChanged   func(string)
-	mu              sync.Mutex
-	previewMu       sync.Mutex
-	videoPreviews   map[string]videoPreview
+	app               *application.App
+	folders           *folderStore
+	entries           *fileEntryStore
+	watcher           *folderWatcher
+	remote            folderRegistrar
+	openFileManager   func(string, bool) error
+	folderChanged     func(string)
+	mu                sync.Mutex
+	previewMu         sync.Mutex
+	videoPreviews     map[string]videoPreview
+	uploadBandwidth   *bandwidthLimiter
+	downloadBandwidth *bandwidthLimiter
 }
 
 var _ drive.Service = (*FolderService)(nil)
@@ -153,7 +155,13 @@ func newFolderService(app *application.App, databasePath, legacyConfigPath strin
 func newFolderServiceWithDAOs(app *application.App, folders drive.FolderDAO, entries drive.FileEntryDAO) (*FolderService, error) {
 	return &FolderService{
 		app: app, folders: newFolderStore(folders), entries: newFileEntryStore(entries),
+		uploadBandwidth: &bandwidthLimiter{}, downloadBandwidth: &bandwidthLimiter{},
 	}, nil
+}
+
+func (s *FolderService) SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64) {
+	s.uploadBandwidth.setLimit(uploadBytesPerSecond)
+	s.downloadBandwidth.setLimit(downloadBytesPerSecond)
 }
 
 func (s *FolderService) start() error {
@@ -924,6 +932,7 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		func(relativePath string, transferred, total int64, bytesPerSecond float64) {
 			s.emitTransferProgress("upload", rootPath, relativePath, transferred, total, bytesPerSecond)
 		},
+		s.uploadBandwidth,
 	)
 	if err != nil {
 		return nil, err
@@ -959,16 +968,16 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 // last synchronized baseline and the remote file has changed.
 func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	registeredFolder, folderID, err := s.folders.FindFolder(filepath.Clean(rootPath))
+	remote := s.remote
+	s.mu.Unlock()
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("该文件夹尚未添加")
 	}
 	if err != nil {
 		return nil, err
 	}
-	if s.remote == nil {
+	if remote == nil {
 		return nil, errors.New("未配置 SyncNest Server")
 	}
 	if registeredFolder.RemoteFolderID == "" {
@@ -988,13 +997,16 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 		return nil, fmt.Errorf("检查下载目标: %w", targetErr)
 	}
 
-	root, err := buildDownloadNode(context.Background(), s.remote, registeredFolder.RemoteFolderID, relativePath)
+	root, err := buildDownloadNode(context.Background(), remote, registeredFolder.RemoteFolderID, relativePath)
 	if err != nil {
 		return nil, err
 	}
 	if targetExists {
-		if err := s.validateDownloadReplacement(folderID, targetPath, relativePath, root.Remote); err != nil {
-			return nil, err
+		s.mu.Lock()
+		validationErr := s.validateDownloadReplacement(folderID, targetPath, relativePath, root.Remote)
+		s.mu.Unlock()
+		if validationErr != nil {
+			return nil, validationErr
 		}
 	}
 	createdParents, err := ensureDownloadParents(resolvedRoot, filepath.Dir(targetPath))
@@ -1018,9 +1030,11 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	defer os.RemoveAll(stagingDirectory)
 	stagedPath := filepath.Join(stagingDirectory, root.Remote.Name)
 	result := &DownloadResult{}
-	if err := s.writeDownloadNode(context.Background(), registeredFolder.RemoteFolderID, rootPath, root, stagedPath, result); err != nil {
+	if err := s.writeDownloadNode(context.Background(), remote, registeredFolder.RemoteFolderID, rootPath, root, stagedPath, result); err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if targetExists {
 		if err := s.validateDownloadReplacement(folderID, targetPath, relativePath, root.Remote); err != nil {
 			return nil, err
@@ -1216,14 +1230,14 @@ func ensureDownloadParents(rootPath, parentPath string) ([]string, error) {
 	return created, nil
 }
 
-func (s *FolderService) writeDownloadNode(ctx context.Context, folderID, rootPath string, node *downloadNode, destination string, result *DownloadResult) error {
+func (s *FolderService) writeDownloadNode(ctx context.Context, remote folderRegistrar, folderID, rootPath string, node *downloadNode, destination string, result *DownloadResult) error {
 	if node.Remote.IsDirectory {
 		if err := os.Mkdir(destination, 0o755); err != nil {
 			return fmt.Errorf("创建下载文件夹 %q: %w", node.Remote.Name, err)
 		}
 		result.Folders++
 		for _, child := range node.children {
-			if err := s.writeDownloadNode(ctx, folderID, rootPath, child, filepath.Join(destination, child.Remote.Name), result); err != nil {
+			if err := s.writeDownloadNode(ctx, remote, folderID, rootPath, child, filepath.Join(destination, child.Remote.Name), result); err != nil {
 				return err
 			}
 		}
@@ -1239,9 +1253,9 @@ func (s *FolderService) writeDownloadNode(ctx context.Context, folderID, rootPat
 	if err != nil {
 		return fmt.Errorf("创建下载文件 %q: %w", node.Remote.Name, err)
 	}
-	downloaded, downloadErr := s.remote.DownloadFile(ctx, folderID, node.RelativePath, file, func(relativePath string, transferred, total int64, bytesPerSecond float64) {
+	downloaded, downloadErr := remote.DownloadFile(ctx, folderID, node.RelativePath, file, func(relativePath string, transferred, total int64, bytesPerSecond float64) {
 		s.emitTransferProgress("download", rootPath, relativePath, transferred, total, bytesPerSecond)
-	})
+	}, s.downloadBandwidth)
 	closeErr := file.Close()
 	if downloadErr != nil {
 		return downloadErr
