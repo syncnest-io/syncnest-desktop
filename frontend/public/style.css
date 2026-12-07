@@ -172,6 +172,16 @@ button { border: 0; }
 .update-links { display: flex; align-items: center; gap: 8px; min-height: 54px; padding: 10px 20px; background: #fbfcfc; border-top: 1px solid #e2e6e8; }
 .update-links button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 31px; padding: 0 11px; color: #5f676e; background: #fff; border: 1px solid #d7dcdf; border-radius: 6px; cursor: pointer; font-size: 10px; font-weight: 600; }
 .update-links button:hover { color: #23766f; background: #f7faf9; border-color: #b8c9c6; }
+.update-prompt { position: fixed; z-index: 12; right: 18px; bottom: 18px; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto 26px; align-items: center; gap: 10px; width: min(390px, calc(100vw - 36px)); min-height: 62px; padding: 10px 10px 10px 12px; color: #273238; background: #fff; border: 1px solid #cbd8d6; border-radius: 7px; box-shadow: 0 10px 28px rgba(28, 39, 43, 0.2); --wails-draggable: no-drag; }
+.update-prompt-icon { display: grid; place-items: center; width: 34px; height: 34px; color: #23766f; background: #e8f4f1; border-radius: 6px; }
+.update-prompt-copy { min-width: 0; }
+.update-prompt-copy strong, .update-prompt-copy span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-prompt-copy strong { margin-bottom: 4px; font-size: 11px; font-weight: 700; }
+.update-prompt-copy span { color: #737b80; font-size: 10px; }
+.update-prompt-action { height: 30px; padding: 0 11px; color: #fff; background: #23766f; border-radius: 5px; cursor: pointer; font-size: 10px; font-weight: 650; }
+.update-prompt-action:hover { background: #1b665f; }
+.update-prompt-close { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: #7b8388; background: transparent; border-radius: 4px; cursor: pointer; }
+.update-prompt-close:hover { color: #30383d; background: #edf1f1; }
 .account-state { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; color: #287c50; font-size: 10px; font-weight: 650; }
 .account-action { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 10px; }
 .settings-success { display: flex; align-items: center; gap: 6px; margin: 9px 2px 0; color: #287c50; font-size: 10px; font-weight: 650; }

@@ -142,6 +142,7 @@ const projectURL = 'https://github.com/syncnest-io/syncnest-desktop'
 const releasesURL = `${projectURL}/releases`
 const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
 const externalFilesDroppedEvent = 'syncnest:external-files-dropped'
+const updateAvailableEvent = 'syncnest:update-available'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
 const serverCheckMaxAttempts = 2
@@ -782,6 +783,7 @@ function App() {
   const [installingUpdate, setInstallingUpdate] = useState(false)
   const [updateReady, setUpdateReady] = useState(false)
   const [updateNotice, setUpdateNotice] = useState<UpdateNotice | null>(null)
+  const [updatePromptVisible, setUpdatePromptVisible] = useState(false)
   const [entryContextMenu, setEntryContextMenu] = useState<EntryContextMenu | null>(null)
   const [browserContextMenu, setBrowserContextMenu] = useState<BrowserContextMenu | null>(null)
   const [detailsTarget, setDetailsTarget] = useState<DirectoryEntry | null>(null)
@@ -988,6 +990,23 @@ function App() {
       }
     })
   }, [selectedRoot])
+
+  useEffect(() => Events.On(updateAvailableEvent, (event) => {
+    const update = event.data as { version?: unknown } | null
+    if (typeof update?.version !== 'string' || update.version === '') return
+    const version = update.version
+    setUpdateStatus((status) => status
+      ? {
+          ...status,
+          latestVersion: version,
+          state: 'available',
+          updateAvailable: true,
+        }
+      : status)
+    setUpdateNotice({ tone: 'available', message: `发现新版本 v${version}` })
+    setUpdatePromptVisible(true)
+    void UpdateService.GetStatus().then(setUpdateStatus).catch(() => undefined)
+  }), [])
 
   useEffect(() => {
     if (!autoSyncEnabled) {
@@ -3090,6 +3109,35 @@ function App() {
           </>
         )}
       </main>
+
+      {updatePromptVisible && updateStatus?.updateAvailable && (
+        <div className="update-prompt" role="status" aria-live="polite">
+          <div className="update-prompt-icon"><CloudDownload size={17} /></div>
+          <div className="update-prompt-copy">
+            <strong>发现新版本 v{updateStatus.latestVersion}</strong>
+            <span>可在设置中查看并安装更新</span>
+          </div>
+          <button
+            className="update-prompt-action"
+            type="button"
+            onClick={() => {
+              setAppView('settings')
+              setUpdatePromptVisible(false)
+            }}
+          >
+            查看
+          </button>
+          <button
+            className="update-prompt-close"
+            type="button"
+            onClick={() => setUpdatePromptVisible(false)}
+            title="关闭提示"
+            aria-label="关闭更新提示"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {selectionMarquee && (
         <div

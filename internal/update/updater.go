@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
+	"time"
 
 	"github.com/samber/do/v2"
 	"github.com/syncnest-io/syncnest-desktop/internal/config"
@@ -16,6 +18,8 @@ import (
 // Version is overridden at build time for release builds.
 var Version = "0.1.0"
 
+const updateAvailableEvent = "syncnest:update-available"
+
 type UpdateStatus struct {
 	CurrentVersion  string
 	LatestVersion   string
@@ -25,7 +29,11 @@ type UpdateStatus struct {
 }
 
 type UpdateService struct {
-	app *application.App
+	app           *application.App
+	checkInterval time.Duration
+	checkMu       sync.Mutex
+	statusMu      sync.RWMutex
+	latestVersion string
 }
 
 func New(i do.Injector) (*UpdateService, error) {
@@ -34,10 +42,6 @@ func New(i do.Injector) (*UpdateService, error) {
 		return nil, err
 	}
 	updateConfig, err := do.Invoke[config.UpdateConfig](i)
-	if err != nil {
-		return nil, err
-	}
-	appConfig, err := do.Invoke[config.AppConfig](i)
 	if err != nil {
 		return nil, err
 	}
@@ -52,15 +56,17 @@ func New(i do.Injector) (*UpdateService, error) {
 	if err := app.Updater.Init(updater.Config{
 		CurrentVersion: Version,
 		Providers:      []updater.Provider{checksumRequiredProvider{Provider: provider}},
-		CheckInterval:  updateConfig.CheckInterval,
-		Window: &updater.BuiltinWindow{Options: updater.WindowOptions{
-			Title:       fmt.Sprintf("%s 软件更新", appConfig.Name),
-			AlwaysOnTop: true,
-		}},
+		Window:         updater.WindowNone,
 	}); err != nil {
 		return nil, err
 	}
-	return &UpdateService{app: app}, nil
+	service := &UpdateService{app: app, checkInterval: updateConfig.CheckInterval}
+	if updateConfig.CheckInterval > 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		app.OnShutdown(cancel)
+		go service.runAutomaticChecks(ctx, updateConfig.CheckInterval)
+	}
+	return service, nil
 }
 
 func Init(i do.Injector) {
@@ -68,31 +74,80 @@ func Init(i do.Injector) {
 }
 
 func (s *UpdateService) GetStatus() UpdateStatus {
+	s.statusMu.RLock()
+	latestVersion := s.latestVersion
+	s.statusMu.RUnlock()
 	return UpdateStatus{
-		CurrentVersion: s.app.Updater.CurrentVersion(),
-		State:          string(s.app.Updater.State()),
-		Automatic:      true,
+		CurrentVersion:  s.app.Updater.CurrentVersion(),
+		LatestVersion:   latestVersion,
+		State:           string(s.app.Updater.State()),
+		Automatic:       s.checkInterval > 0,
+		UpdateAvailable: latestVersion != "",
 	}
 }
 
 func (s *UpdateService) CheckForUpdates() (UpdateStatus, error) {
-	release, err := s.app.Updater.Check(context.Background())
+	return s.checkForUpdates(context.Background(), false)
+}
+
+func (s *UpdateService) checkForUpdates(ctx context.Context, notify bool) (UpdateStatus, error) {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	if notify && updateCheckInProgress(s.app.Updater.State()) {
+		return s.GetStatus(), nil
+	}
+
+	release, err := s.app.Updater.Check(ctx)
 	status := s.GetStatus()
 	if err != nil {
 		return status, fmt.Errorf("检查更新失败: %w", err)
 	}
+
+	s.statusMu.Lock()
+	previousVersion := s.latestVersion
 	if release != nil {
-		status.LatestVersion = release.Version
-		status.UpdateAvailable = true
+		s.latestVersion = release.Version
+	} else {
+		s.latestVersion = ""
+	}
+	s.statusMu.Unlock()
+
+	status = s.GetStatus()
+	if notify && release != nil && release.Version != previousVersion {
+		s.app.Event.Emit(updateAvailableEvent, map[string]string{"version": release.Version})
 	}
 	return status, nil
 }
 
 func (s *UpdateService) InstallUpdate() error {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
 	if err := s.app.Updater.DownloadAndInstall(context.Background()); err != nil {
 		return fmt.Errorf("安装更新失败: %w", err)
 	}
 	return nil
+}
+
+func (s *UpdateService) runAutomaticChecks(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_, _ = s.checkForUpdates(ctx, true)
+		}
+	}
+}
+
+func updateCheckInProgress(state updater.State) bool {
+	switch state {
+	case updater.StateChecking, updater.StateDownloading, updater.StateVerifying, updater.StateInstalling, updater.StateReady:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *UpdateService) RestartToUpdate() error {
