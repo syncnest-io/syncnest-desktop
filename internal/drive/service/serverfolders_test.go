@@ -581,25 +581,36 @@ func TestServerFolderRegistrarMapsAlreadyExists(t *testing.T) {
 func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 	rootPath := filepath.Join(t.TempDir(), "Package")
 	docsPath := filepath.Join(rootPath, "Docs")
+	internalPath := filepath.Join(rootPath, syncNestInternalDirectoryName, "download-stale")
 	if err := os.MkdirAll(docsPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(internalPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	rootContent := []byte("root file")
 	nestedContent := []byte("nested file")
+	hiddenContent := []byte("hidden file")
 	if err := os.WriteFile(filepath.Join(rootPath, "root.txt"), rootContent, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(docsPath, "readme.md"), nestedContent, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(rootPath, ".env"), hiddenContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(internalPath, "partial.bin"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
 	registrar := newUploadTestRegistrar(t, service)
-	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil, nil)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, true, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("upload directory: %v", err)
 	}
-	if result.Files != 2 || result.Folders != 2 || result.Bytes != int64(len(rootContent)+len(nestedContent)) {
+	if result.Files != 3 || result.Folders != 2 || result.Bytes != int64(len(rootContent)+len(nestedContent)+len(hiddenContent)) {
 		t.Fatalf("upload result = %#v", result)
 	}
 	if len(service.folders) != 2 {
@@ -611,7 +622,7 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 	if service.folders[1].name != "Docs" || service.folders[1].folderID != "root-42" || service.folders[1].parentID != service.folders[0].ID {
 		t.Fatalf("nested folder = %#v", service.folders[1])
 	}
-	if len(service.files) != 2 {
+	if len(service.files) != 3 {
 		t.Fatalf("uploaded files = %#v", service.files)
 	}
 
@@ -621,6 +632,34 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 	}
 	assertUploadedFile(t, filesByName["root.txt"], "root-42", service.folders[0].ID, rootContent)
 	assertUploadedFile(t, filesByName["readme.md"], "root-42", service.folders[1].ID, nestedContent)
+	assertUploadedFile(t, filesByName[".env"], "root-42", service.folders[0].ID, hiddenContent)
+}
+
+func TestServerFolderRegistrarSkipsHiddenDirectoryEntries(t *testing.T) {
+	rootPath := filepath.Join(t.TempDir(), "Package")
+	hiddenDirectory := filepath.Join(rootPath, ".cache")
+	if err := os.MkdirAll(hiddenDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, "visible.txt"), []byte("visible"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rootPath, ".env"), []byte("hidden"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hiddenDirectory, "cached.txt"), []byte("cached"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := &uploadTestDesktopService{wantToken: "access-token"}
+	registrar := newUploadTestRegistrar(t, service)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, false, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("upload directory: %v", err)
+	}
+	if result.Files != 1 || result.Folders != 1 || len(service.files) != 1 || service.files[0].name != "visible.txt" {
+		t.Fatalf("upload result = %#v, folders = %#v, files = %#v", result, service.folders, service.files)
+	}
 }
 
 func TestServerFolderRegistrarRejectsExistingFileWithoutBaseline(t *testing.T) {
@@ -635,7 +674,7 @@ func TestServerFolderRegistrarRejectsExistingFileWithoutBaseline(t *testing.T) {
 		existingNames: map[string]bool{"existing.txt": true},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	_, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil, nil, nil)
+	_, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, nil, nil, nil)
 	if err == nil || err.Error() != "上传文件 \"existing.txt\": SyncNest Server 中已存在同名项目" {
 		t.Fatalf("upload existing file error = %v", err)
 	}
@@ -658,7 +697,7 @@ func TestServerFolderRegistrarUpdatesUsingStoredBaseline(t *testing.T) {
 	baselines := map[string]entrySyncBaseline{
 		"existing.txt": {RemoteEntryID: "file-9", RemoteRevision: 4, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte("previous content")))},
 	}
-	result, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, baselines, nil, nil)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, baselines, nil, nil)
 	if err != nil {
 		t.Fatalf("update existing file: %v", err)
 	}
@@ -680,7 +719,7 @@ func TestServerFolderRegistrarDoesNotAbortAfterCompletionError(t *testing.T) {
 		completeErr: connect.NewError(connect.CodeInternal, "completion response lost"),
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil, nil, nil); err == nil {
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, nil, nil, nil); err == nil {
 		t.Fatal("expected completion error")
 	}
 	if service.abortCalls != 0 {
@@ -703,7 +742,7 @@ func TestServerFolderRegistrarReusesExistingDirectory(t *testing.T) {
 		existingDirs: map[string]string{"Package": "existing-folder"},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil, nil)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, true, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("upload existing directory: %v", err)
 	}
@@ -730,7 +769,7 @@ func TestServerFolderRegistrarUploadsIntoResolvedParentDirectory(t *testing.T) {
 		existingDirs: map[string]string{"Documents": "documents-folder"},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	if _, err := registrar.UploadEntry(context.Background(), "root-42", "Documents", filePath, nil, nil, nil); err != nil {
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "Documents", filePath, true, nil, nil, nil); err != nil {
 		t.Fatalf("upload nested file: %v", err)
 	}
 	if len(service.files) != 1 || service.files[0].parentID != "documents-folder" {
@@ -749,7 +788,7 @@ func TestServerFolderRegistrarRejectsExistingFileAsDirectory(t *testing.T) {
 		existingFiles: map[string]string{"document.txt": "existing-file"},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	_, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil, nil)
+	_, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, true, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "同名项目不是文件夹") {
 		t.Fatalf("upload directory over file error = %v", err)
 	}
@@ -770,7 +809,7 @@ func TestServerFolderRegistrarRejectsSymlinkBeforeRemoteMutation(t *testing.T) {
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
 	registrar := newUploadTestRegistrar(t, service)
-	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil, nil); err == nil {
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, true, nil, nil, nil); err == nil {
 		t.Fatal("expected symlink upload to fail")
 	}
 	if len(service.folders) != 0 || len(service.files) != 0 {

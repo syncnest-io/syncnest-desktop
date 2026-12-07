@@ -35,10 +35,13 @@ type videoPreview struct {
 // GetVideoPreviewURL creates a short-lived opaque URL for a video in a registered root.
 func (s *FolderService) GetVideoPreviewURL(rootPath, path string) (string, error) {
 	s.mu.Lock()
-	_, _, _, resolvedPath, info, err := s.resolveEntry(rootPath, path)
+	_, _, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
 	s.mu.Unlock()
 	if err != nil {
 		return "", err
+	}
+	if isSyncNestInternalPath(resolvedRoot, resolvedPath) {
+		return "", errors.New("不能预览 SyncNest 内部目录中的视频")
 	}
 	if !info.Mode().IsRegular() {
 		return "", errors.New("只能预览普通视频文件")

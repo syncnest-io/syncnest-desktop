@@ -678,6 +678,126 @@ func TestDownloadEntryReplacesUnchangedLocalFileWithRemoteUpdate(t *testing.T) {
 	}
 }
 
+func TestDownloadEntrySkipsHiddenDirectoryEntries(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	visibleContent := []byte("visible")
+	hiddenContent := []byte("hidden")
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+			"": {{ID: "remote-package", Name: "Package", Revision: 1, IsDirectory: true}},
+			"Package": {
+				{ID: "visible-file", Name: "visible.txt", Size: int64(len(visibleContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(visibleContent))},
+				{ID: "hidden-file", Name: ".env", Size: int64(len(hiddenContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(hiddenContent))},
+				{ID: "hidden-directory", Name: ".cache", Revision: 1, IsDirectory: true},
+			},
+			"Package/.cache": {{ID: "cached-file", Name: "cached.txt", Size: int64(len(hiddenContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(hiddenContent))}},
+		},
+		downloadContents: map[string][]byte{
+			"Package/visible.txt":       visibleContent,
+			"Package/.env":              hiddenContent,
+			"Package/.cache/cached.txt": hiddenContent,
+		},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	service.SetSyncHiddenFiles(false)
+
+	result, err := service.DownloadEntry(rootPath, filepath.Join(rootPath, "Package"))
+	if err != nil {
+		t.Fatalf("download directory: %v", err)
+	}
+	if result.Files != 1 || result.Folders != 1 {
+		t.Fatalf("download result = %#v", result)
+	}
+	if contents, err := os.ReadFile(filepath.Join(rootPath, "Package", "visible.txt")); err != nil || string(contents) != string(visibleContent) {
+		t.Fatalf("visible file contents = %q, error = %v", contents, err)
+	}
+	for _, hiddenPath := range []string{
+		filepath.Join(rootPath, "Package", ".env"),
+		filepath.Join(rootPath, "Package", ".cache"),
+	} {
+		if _, err := os.Stat(hiddenPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("hidden path %q exists or returned unexpected error: %v", hiddenPath, err)
+		}
+	}
+}
+
+func TestDownloadEntrySkipsSyncNestDirectoryWhenHiddenFilesEnabled(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	visibleContent := []byte("visible")
+	hiddenContent := []byte("hidden")
+	internalContent := []byte("internal")
+	remote := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+			"":          {{ID: "remote-downloads", Name: "Downloads", Revision: 1, IsDirectory: true}},
+			"Downloads": {{ID: "remote-package", Name: "Package", Revision: 1, IsDirectory: true}},
+			"Downloads/Package": {
+				{ID: "visible-file", Name: "visible.txt", Size: int64(len(visibleContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(visibleContent))},
+				{ID: "hidden-file", Name: ".env", Size: int64(len(hiddenContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(hiddenContent))},
+				{ID: "internal-directory", Name: syncNestInternalDirectoryName, Revision: 1, IsDirectory: true},
+			},
+			"Downloads/Package/.syncnest": {{ID: "internal-file", Name: "state.bin", Size: int64(len(internalContent)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(internalContent))}},
+		},
+		downloadContents: map[string][]byte{
+			"Downloads/Package/visible.txt":         visibleContent,
+			"Downloads/Package/.env":                hiddenContent,
+			"Downloads/Package/.syncnest/state.bin": internalContent,
+		},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	service.SetSyncHiddenFiles(true)
+
+	result, err := service.DownloadEntry(rootPath, filepath.Join(rootPath, "Downloads", "Package"))
+	if err != nil {
+		t.Fatalf("download directory: %v", err)
+	}
+	if result.Files != 2 || result.Folders != 1 {
+		t.Fatalf("download result = %#v", result)
+	}
+	if contents, err := os.ReadFile(filepath.Join(rootPath, "Downloads", "Package", ".env")); err != nil || string(contents) != string(hiddenContent) {
+		t.Fatalf("hidden file contents = %q, error = %v", contents, err)
+	}
+	if _, err := os.Stat(filepath.Join(rootPath, "Downloads", "Package", syncNestInternalDirectoryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("remote internal directory exists or returned unexpected error: %v", err)
+	}
+	internalItems, err := os.ReadDir(filepath.Join(rootPath, "Downloads", syncNestInternalDirectoryName))
+	if err != nil {
+		t.Fatalf("read internal staging directory: %v", err)
+	}
+	if len(internalItems) != 0 {
+		t.Fatalf("internal staging directory contains %d item(s), want empty", len(internalItems))
+	}
+	if _, err := os.Stat(filepath.Join(rootPath, syncNestInternalDirectoryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root internal directory exists or returned unexpected error: %v", err)
+	}
+	listing, err := service.ListDirectory(rootPath, filepath.Join(rootPath, "Downloads"))
+	if err != nil {
+		t.Fatalf("list root directory: %v", err)
+	}
+	for _, entry := range listing.Entries {
+		if entry.Name == syncNestInternalDirectoryName {
+			t.Fatalf("internal directory appeared in listing: %#v", listing.Entries)
+		}
+	}
+}
+
 func TestDownloadEntryPreservesLocallyChangedFile(t *testing.T) {
 	tempDir := t.TempDir()
 	rootPath := filepath.Join(tempDir, "Workspace")
@@ -786,7 +906,7 @@ func TestDownloadEntriesRunConcurrently(t *testing.T) {
 	}
 }
 
-func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ map[string]entrySyncBaseline, _ transferProgress, _ *bandwidthLimiter) (*UploadResult, error) {
+func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ bool, _ map[string]entrySyncBaseline, _ transferProgress, _ *bandwidthLimiter) (*UploadResult, error) {
 	r.uploads = append(r.uploads, path)
 	r.uploadParents = append(r.uploadParents, parentID)
 	r.uploadPaths = append(r.uploadPaths, relativeParentPath)
@@ -1375,6 +1495,32 @@ func TestUploadEntryValidatesRegisteredRootAndCallsServer(t *testing.T) {
 	}
 	if !found || baseline.RemoteEntryID != "remote-file" || baseline.RemoteRevision != 2 || baseline.ContentHash != fmt.Sprintf("%x", notesHash) {
 		t.Fatalf("saved baseline = %#v, found = %v", baseline, found)
+	}
+}
+
+func TestUploadEntryRejectsSyncNestInternalDirectory(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	internalPath := filepath.Join(rootPath, syncNestInternalDirectoryName)
+	filePath := filepath.Join(internalPath, "partial.bin")
+	if err := os.MkdirAll(internalPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filePath, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	remote := &recordingFolderRegistrar{remoteID: "remote-workspace"}
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.UploadEntry(rootPath, filePath); err == nil || !strings.Contains(err.Error(), "内部目录") {
+		t.Fatalf("internal-directory upload error = %v", err)
+	}
+	if len(remote.uploads) != 0 {
+		t.Fatalf("server uploads = %#v, want none", remote.uploads)
 	}
 }
 

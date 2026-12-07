@@ -93,6 +93,10 @@ func (s *FolderService) GetRemoteThumbnail(rootPath, path string) (string, error
 	return s.service.GetRemoteThumbnail(rootPath, path)
 }
 
+func (s *FolderService) SetSyncHiddenFiles(enabled bool) {
+	s.service.SetSyncHiddenFiles(enabled)
+}
+
 func (s *FolderService) SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64) {
 	s.service.SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond)
 }

@@ -106,6 +106,10 @@ export function SetClipboardFiles(rootPath: string, paths: string[] | null): $Ca
     return $Call.ByID(3117211197, rootPath, paths);
 }
 
+export function SetSyncHiddenFiles(enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(507201430, enabled);
+}
+
 export function SetTransferLimits(uploadBytesPerSecond: number, downloadBytesPerSecond: number): $CancellablePromise<void> {
     return $Call.ByID(890399323, uploadBytesPerSecond, downloadBytesPerSecond);
 }

@@ -135,6 +135,7 @@ type NativeDragGesture = {
 const preferences = {
   viewMode: 'syncnest.viewMode',
   showHiddenFiles: 'syncnest.showHiddenFiles',
+  syncHiddenFiles: 'syncnest.syncHiddenFiles',
   compactList: 'syncnest.compactList',
   autoSync: 'syncnest.autoSync',
   uploadConcurrency: 'syncnest.uploadConcurrency',
@@ -173,8 +174,9 @@ const sortFields: Array<{ value: SortField; label: string }> = [
 const nameCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 const imageExtensions = new Set(['avif', 'bmp', 'gif', 'heic', 'heif', 'jpeg', 'jpg', 'png', 'svg', 'tif', 'tiff', 'webp'])
 const videoExtensions = new Set(['avi', 'm4v', 'mkv', 'mov', 'mp4', 'mpeg', 'mpg', 'webm', 'wmv'])
-const thumbnailCache = new Map<string, string>()
+const syncNestInternalDirectoryName = '.syncnest'
 const thumbnailCacheLimit = 200
+const thumbnailGenerationConcurrency = 2
 const gridThumbnailWidth = 176
 const gridThumbnailHeight = 128
 let transferBatchSequence = 0
@@ -214,6 +216,66 @@ class TransferLimiter {
       this.queue.shift()?.()
     }
   }
+}
+
+class LRUCache<K, V> {
+  private readonly entries = new Map<K, V>()
+
+  constructor(private readonly limit: number) {}
+
+  get(key: K) {
+    const value = this.entries.get(key)
+    if (value === undefined) return undefined
+    this.entries.delete(key)
+    this.entries.set(key, value)
+    return value
+  }
+
+  set(key: K, value: V) {
+    this.entries.delete(key)
+    this.entries.set(key, value)
+    if (this.entries.size <= this.limit) return
+    const leastRecentlyUsedKey = this.entries.keys().next().value
+    if (leastRecentlyUsedKey !== undefined) this.entries.delete(leastRecentlyUsedKey)
+  }
+}
+
+const thumbnailGenerationLimiter = new TransferLimiter(thumbnailGenerationConcurrency)
+const thumbnailCache = new LRUCache<string, string>(thumbnailCacheLimit)
+const pendingImageThumbnailRequests = new Map<string, Promise<string>>()
+
+function thumbnailCacheKey(
+  rootPath: string,
+  entry: DirectoryEntry,
+  maxWidth: number,
+  maxHeight: number,
+) {
+  return `${entry.local ? 'local' : 'remote'}:${rootPath}:${entry.path}:${entry.size}:${entry.modifiedAt}:${maxWidth}x${maxHeight}`
+}
+
+function requestImageThumbnail(
+  rootPath: string,
+  entry: DirectoryEntry,
+  maxWidth: number,
+  maxHeight: number,
+) {
+  if (isSyncNestInternalEntry(rootPath, entry)) return Promise.resolve('')
+  const cacheKey = thumbnailCacheKey(rootPath, entry, maxWidth, maxHeight)
+  const cached = thumbnailCache.get(cacheKey)
+  if (cached) return Promise.resolve(cached)
+
+  const pending = pendingImageThumbnailRequests.get(cacheKey)
+  if (pending) return pending
+
+  const request = thumbnailGenerationLimiter
+    .run(() => FolderService.GetImageThumbnail(rootPath, entry.path, maxWidth, maxHeight))
+    .then((dataURL) => {
+      if (dataURL) thumbnailCache.set(cacheKey, dataURL)
+      return dataURL
+    })
+    .finally(() => pendingImageThumbnailRequests.delete(cacheKey))
+  pendingImageThumbnailRequests.set(cacheKey, request)
+  return request
 }
 
 function storedSortField(): SortField {
@@ -262,6 +324,10 @@ function fileNameFromPath(path: string) {
   return segments[segments.length - 1] ?? path
 }
 
+function isHiddenEntry(entry: DirectoryEntry) {
+  return entry.name.startsWith('.')
+}
+
 function relativeTransferPath(rootPath: string, path: string) {
   const normalizedRoot = rootPath.replace(/\\/g, '/').replace(/\/+$/, '')
   const normalizedPath = path.replace(/\\/g, '/')
@@ -270,6 +336,15 @@ function relativeTransferPath(rootPath: string, path: string) {
     return normalizedPath.slice(normalizedRoot.length + 1)
   }
   return fileNameFromPath(path)
+}
+
+function isSyncNestInternalEntry(rootPath: string, entry: DirectoryEntry) {
+  const normalizedRoot = rootPath.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normalizedPath = entry.path.replace(/\\/g, '/').replace(/^\.\//, '')
+  const relativePath = normalizedPath.startsWith(`${normalizedRoot}/`)
+    ? normalizedPath.slice(normalizedRoot.length + 1)
+    : normalizedPath
+  return relativePath.split('/').includes(syncNestInternalDirectoryName)
 }
 
 function transferEntryAvailable(entry: DirectoryEntry, direction: TransferDirection) {
@@ -287,13 +362,17 @@ async function collectTransferDetails(
   rootPath: string,
   entry: DirectoryEntry,
   direction: TransferDirection,
+  syncHiddenFiles: boolean,
 ): Promise<DirectoryEntry[]> {
+  if (isSyncNestInternalEntry(rootPath, entry)) return []
   if (!entry.isDirectory) return [entry]
 
   const files: DirectoryEntry[] = []
   const visitDirectory = async (directory: DirectoryEntry): Promise<void> => {
     const children = (await FolderService.ListDirectory(rootPath, directory.path))?.entries ?? []
     for (const child of children) {
+      if (isSyncNestInternalEntry(rootPath, child)) continue
+      if (!syncHiddenFiles && isHiddenEntry(child)) continue
       if (!transferEntryAvailable(child, direction)) continue
       if (child.isDirectory) {
         await visitDirectory(child)
@@ -310,14 +389,16 @@ async function prepareTransferBatch(
   rootPath: string,
   entries: DirectoryEntry[],
   direction: TransferDirection,
+  syncHiddenFiles: boolean,
 ) {
   const batchId = `${Date.now()}-${direction}-${transferBatchSequence++}`
   const operations: TransferOperation[] = []
   const queueItems: TransferQueueItem[] = []
 
   for (const [operationIndex, entry] of entries.entries()) {
+    if (isSyncNestInternalEntry(rootPath, entry)) continue
     const operationId = `${batchId}-${operationIndex}`
-    const details = await collectTransferDetails(rootPath, entry, direction)
+    const details = await collectTransferDetails(rootPath, entry, direction, syncHiddenFiles)
     const itemIds: string[] = []
     for (const [detailIndex, detail] of details.entries()) {
       const id = `${operationId}-${detailIndex}`
@@ -417,9 +498,9 @@ async function createEntryThumbnail(rootPath: string, entry: DirectoryEntry) {
   let sourceHeight: number
   let mediaType: 'image/png' | 'image/jpeg'
   if (kind === 'image') {
-    const image = await loadThumbnailImage(await FolderService.GetImageThumbnail(
+    const image = await loadThumbnailImage(await requestImageThumbnail(
       rootPath,
-      entry.path,
+      entry,
       gridThumbnailWidth,
       gridThumbnailHeight,
     ))
@@ -668,7 +749,7 @@ function gridPreviewKind(entry: DirectoryEntry): GridPreviewKind | null {
 }
 
 function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: DirectoryEntry; kind: GridPreviewKind }) {
-  const cacheKey = `${entry.local ? 'local' : 'remote'}:${entry.path}:${entry.size}:${entry.modifiedAt}`
+  const cacheKey = thumbnailCacheKey(rootPath, entry, gridThumbnailWidth, gridThumbnailHeight)
   const cacheable = kind === 'image' || !entry.local
   const [thumbnail, setThumbnail] = useState(() => cacheable ? thumbnailCache.get(cacheKey) ?? '' : '')
 
@@ -684,19 +765,13 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
     const request = !entry.local
       ? FolderService.GetRemoteThumbnail(rootPath, entry.path)
       : kind === 'image'
-      ? FolderService.GetImageThumbnail(rootPath, entry.path, 176, 128)
+      ? requestImageThumbnail(rootPath, entry, gridThumbnailWidth, gridThumbnailHeight)
       : FolderService.GetVideoPreviewURL(rootPath, entry.path)
     void request
       .then((dataURL) => {
-        if (cancelled || !dataURL) return
-        if (cacheable) {
-          if (thumbnailCache.size >= thumbnailCacheLimit) {
-            const oldestKey = thumbnailCache.keys().next().value
-            if (oldestKey) thumbnailCache.delete(oldestKey)
-          }
-          thumbnailCache.set(cacheKey, dataURL)
-        }
-        setThumbnail(dataURL)
+        if (!dataURL) return
+        if (cacheable) thumbnailCache.set(cacheKey, dataURL)
+        if (!cancelled) setThumbnail(dataURL)
       })
       .catch(() => undefined)
     return () => {
@@ -736,13 +811,51 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
   )
 }
 
-function GridEntryIcon({ rootPath, entry }: { rootPath: string; entry: DirectoryEntry }) {
-  const previewKind = !entry.isDirectory ? gridPreviewKind(entry) : null
+function ViewportGridEntryPreview({
+  rootPath,
+  entry,
+  kind,
+}: {
+  rootPath: string
+  entry: DirectoryEntry
+  kind: GridPreviewKind
+}) {
+  const containerRef = useRef<HTMLSpanElement>(null)
+  const [inViewport, setInViewport] = useState(false)
+
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container || typeof IntersectionObserver === 'undefined') {
+      setInViewport(true)
+      return
+    }
+    const observer = new IntersectionObserver(([intersection]) => {
+      setInViewport(intersection?.isIntersecting ?? false)
+    }, { threshold: 0.01 })
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [])
+
   return (
-    <span className={`tile-icon${entry.isDirectory ? ' directory' : ''}${previewKind ? ' thumbnail' : ''}`}>
-      {previewKind
-        ? <GridEntryPreview rootPath={rootPath} entry={entry} kind={previewKind} />
+    <span ref={containerRef} className="tile-icon thumbnail">
+      {inViewport
+        ? <GridEntryPreview rootPath={rootPath} entry={entry} kind={kind} />
         : <EntryIcon entry={entry} size={44} />}
+      <TileSyncStatusIcon status={entry.syncStatus} />
+    </span>
+  )
+}
+
+function GridEntryIcon({ rootPath, entry }: { rootPath: string; entry: DirectoryEntry }) {
+  const previewKind = !entry.isDirectory && !isSyncNestInternalEntry(rootPath, entry)
+    ? gridPreviewKind(entry)
+    : null
+  if (previewKind) {
+    return <ViewportGridEntryPreview rootPath={rootPath} entry={entry} kind={previewKind} />
+  }
+  return (
+    <span className={`tile-icon${entry.isDirectory ? ' directory' : ''}`}>
+      <EntryIcon entry={entry} size={44} />
       <TileSyncStatusIcon status={entry.syncStatus} />
     </span>
   )
@@ -840,6 +953,9 @@ function App() {
   ))
   const [showHiddenFiles, setShowHiddenFiles] = useState(() => (
     storedBoolean(preferences.showHiddenFiles, false)
+  ))
+  const [syncHiddenFiles, setSyncHiddenFiles] = useState(() => (
+    storedBoolean(preferences.syncHiddenFiles, false)
   ))
   const [compactList, setCompactList] = useState(() => (
     storedBoolean(preferences.compactList, false)
@@ -1075,6 +1191,11 @@ function App() {
   }, [showHiddenFiles])
 
   useEffect(() => {
+    window.localStorage.setItem(preferences.syncHiddenFiles, String(syncHiddenFiles))
+    void FolderService.SetSyncHiddenFiles(syncHiddenFiles)
+  }, [syncHiddenFiles])
+
+  useEffect(() => {
     window.localStorage.setItem(preferences.compactList, String(compactList))
   }, [compactList])
 
@@ -1227,6 +1348,8 @@ function App() {
         }
         for (const entry of directoryEntries) {
           if (cancelled) return
+          if (isSyncNestInternalEntry(rootPath, entry)) continue
+          if (!syncHiddenFiles && isHiddenEntry(entry)) continue
           if (entry.syncStatus === 'upload' && entry.local) {
             uploads.push(entry)
           } else if (entry.syncStatus === 'download') {
@@ -1287,7 +1410,7 @@ function App() {
       window.clearTimeout(changeTimer)
       stopWatchingChanges()
     }
-  }, [authSession, autoSyncEnabled, mountedFolderPathsKey, serverConnection])
+  }, [authSession, autoSyncEnabled, mountedFolderPathsKey, serverConnection, syncHiddenFiles])
 
   useEffect(() => {
     if (!folderPendingRemoval && !folderPendingDeletion && !folderPendingRename) return
@@ -1721,6 +1844,7 @@ function App() {
     const eligibleEntries = (direction === 'upload'
       ? requestedEntries.filter((entry) => entry.local && entry.syncStatus !== 'download')
       : requestedEntries.filter((entry) => entry.syncStatus === 'download'))
+      .filter((entry) => !isSyncNestInternalEntry(rootPath, entry))
       .filter((entry) => !scheduledTransfers.current.has(
         `${direction}\0${normalizedTransferPath(rootPath)}\0${normalizedTransferPath(entry.path)}`,
       ))
@@ -1746,6 +1870,7 @@ function App() {
         rootPath,
         eligibleEntries,
         direction,
+        syncHiddenFiles,
       )
       operations = batch.operations
       setTransferQueue((current) => (
@@ -2861,6 +2986,35 @@ function App() {
                         aria-checked={compactList}
                         aria-label="紧凑列表"
                         onClick={() => setCompactList((value) => !value)}
+                      >
+                        <span />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="settings-section" aria-labelledby="sync-settings-title">
+                  <div className="settings-section-heading">
+                    <h2 id="sync-settings-title">同步</h2>
+                    <p>控制自动同步包含的文件范围。</p>
+                  </div>
+
+                  <div className="settings-group">
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <Cloud size={17} />
+                        <div>
+                          <strong>同步隐藏文件</strong>
+                          <span>同步名称以“.”开头的文件和文件夹</span>
+                        </div>
+                      </div>
+                      <button
+                        className={`toggle${syncHiddenFiles ? ' active' : ''}`}
+                        type="button"
+                        role="switch"
+                        aria-checked={syncHiddenFiles}
+                        aria-label="同步隐藏文件"
+                        onClick={() => setSyncHiddenFiles((value) => !value)}
                       >
                         <span />
                       </button>

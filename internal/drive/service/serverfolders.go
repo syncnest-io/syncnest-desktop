@@ -628,8 +628,8 @@ func (r *serverFolderRegistrar) resolveDirectoryID(ctx context.Context, folderID
 	return currentID, nil
 }
 
-func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline, progress transferProgress, limiter *bandwidthLimiter) (*UploadResult, error) {
-	root, err := buildUploadNode(path)
+func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, includeHidden bool, baselines map[string]entrySyncBaseline, progress transferProgress, limiter *bandwidthLimiter) (*UploadResult, error) {
+	root, err := buildUploadNode(path, includeHidden)
 	if err != nil {
 		return nil, err
 	}
@@ -645,7 +645,7 @@ func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relat
 }
 
 // buildUploadNode validates the complete tree before the first remote mutation.
-func buildUploadNode(path string) (*uploadNode, error) {
+func buildUploadNode(path string, includeHidden bool) (*uploadNode, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, fmt.Errorf("读取待上传项目: %w", err)
@@ -667,7 +667,13 @@ func buildUploadNode(path string) (*uploadNode, error) {
 		}
 		node.children = make([]*uploadNode, 0, len(items))
 		for _, item := range items {
-			child, err := buildUploadNode(filepath.Join(path, item.Name()))
+			if isSyncNestInternalName(item.Name()) {
+				continue
+			}
+			if !includeHidden && isHiddenName(item.Name()) {
+				continue
+			}
+			child, err := buildUploadNode(filepath.Join(path, item.Name()), includeHidden)
 			if err != nil {
 				return nil, err
 			}
@@ -679,6 +685,10 @@ func buildUploadNode(path string) (*uploadNode, error) {
 		return nil, fmt.Errorf("不支持上传特殊文件 %q", info.Name())
 	}
 	return node, nil
+}
+
+func isHiddenName(name string) bool {
+	return strings.HasPrefix(name, ".") && name != "." && name != ".."
 }
 
 func (r *serverFolderRegistrar) uploadNode(

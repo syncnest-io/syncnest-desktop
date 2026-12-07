@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/samber/do/v2"
@@ -46,7 +47,7 @@ type folderRegistrar interface {
 	DeleteEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64) error
 	ListEntryChanges(ctx context.Context, folderID string, afterSequence uint64) (remoteEntryChangesPage, error)
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
-	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline, progress transferProgress, limiter *bandwidthLimiter) (*UploadResult, error)
+	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, includeHidden bool, baselines map[string]entrySyncBaseline, progress transferProgress, limiter *bandwidthLimiter) (*UploadResult, error)
 	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, progress transferProgress, limiter *bandwidthLimiter) (remoteDirectoryEntry, error)
 	PutBlobVariant(ctx context.Context, entryID string, entryRevision uint64, variant blobVariant) error
 	GetBlobVariant(ctx context.Context, folderID, relativePath, variant string) (blobVariant, error)
@@ -77,6 +78,7 @@ type FolderService struct {
 	videoPreviews     map[string]videoPreview
 	uploadBandwidth   *bandwidthLimiter
 	downloadBandwidth *bandwidthLimiter
+	syncHiddenFiles   atomic.Bool
 }
 
 var _ drive.Service = (*FolderService)(nil)
@@ -163,6 +165,10 @@ func newFolderServiceWithDAOs(app *application.App, folders drive.FolderDAO, ent
 func (s *FolderService) SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64) {
 	s.uploadBandwidth.setLimit(uploadBytesPerSecond)
 	s.downloadBandwidth.setLimit(downloadBytesPerSecond)
+}
+
+func (s *FolderService) SetSyncHiddenFiles(enabled bool) {
+	s.syncHiddenFiles.Store(enabled)
 }
 
 func (s *FolderService) start() error {
@@ -431,6 +437,10 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		s.mu.Unlock()
 		return nil, errors.New("不能浏览已添加文件夹之外的路径")
 	}
+	if isSyncNestInternalPath(resolvedRoot, resolvedPath) {
+		s.mu.Unlock()
+		return nil, errors.New("不能浏览 SyncNest 内部目录")
+	}
 
 	var items []os.DirEntry
 	if localDirectory {
@@ -439,6 +449,7 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 			s.mu.Unlock()
 			return nil, fmt.Errorf("读取目录内容: %w", err)
 		}
+		items = withoutSyncNestInternalEntries(items)
 		if err := s.refreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
 			s.mu.Unlock()
 			return nil, err
@@ -563,6 +574,9 @@ func (s *FolderService) applyRemoteEntryChange(folderID int64, resolvedRoot stri
 		strings.HasPrefix(relativePath, "../") || strings.ContainsRune(relativePath, '\\') {
 		return errors.New("SyncNest Server 返回了无效的删除路径")
 	}
+	if isSyncNestInternalRelativePath(relativePath) {
+		return nil
+	}
 	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(relativePath))
 	if !pathWithinRoot(resolvedRoot, localPath) {
 		return errors.New("SyncNest Server 返回了同步根目录之外的删除路径")
@@ -671,6 +685,9 @@ func (s *FolderService) applySyncStatuses(
 ) ([]DirectoryEntry, error) {
 	remoteByName := make(map[string]remoteDirectoryEntry, len(remoteEntries))
 	for _, entry := range remoteEntries {
+		if isSyncNestInternalName(entry.Name) {
+			continue
+		}
 		remoteByName[entry.Name] = entry
 	}
 	localNames := make(map[string]struct{}, len(entries))
@@ -799,6 +816,9 @@ func (s *FolderService) applySyncStatuses(
 
 	addedRemoteNames := make(map[string]struct{}, len(remoteEntries))
 	for _, remoteEntry := range remoteEntries {
+		if isSyncNestInternalName(remoteEntry.Name) {
+			continue
+		}
 		if _, exists := localNames[remoteEntry.Name]; exists {
 			continue
 		}
@@ -966,6 +986,9 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 	if err != nil {
 		return nil, fmt.Errorf("解析上传路径: %w", err)
 	}
+	if isSyncNestInternalRelativePath(relativePath) {
+		return nil, errors.New("不能上传 SyncNest 内部目录")
+	}
 	relativeParentPath := ""
 	if relativePath != "." {
 		relativeParentPath = filepath.ToSlash(filepath.Dir(relativePath))
@@ -979,6 +1002,7 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		registeredFolder.RemoteFolderID,
 		relativeParentPath,
 		resolvedPath,
+		s.syncHiddenFiles.Load(),
 		baselines,
 		func(relativePath string, transferred, total int64, bytesPerSecond float64) {
 			s.emitTransferProgress("upload", rootPath, relativePath, transferred, total, bytesPerSecond)
@@ -1048,7 +1072,13 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 		return nil, fmt.Errorf("检查下载目标: %w", targetErr)
 	}
 
-	root, err := buildDownloadNode(context.Background(), remote, registeredFolder.RemoteFolderID, relativePath)
+	root, err := buildDownloadNode(
+		context.Background(),
+		remote,
+		registeredFolder.RemoteFolderID,
+		relativePath,
+		s.syncHiddenFiles.Load(),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,7 +1104,11 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 		}
 	}()
 
-	stagingDirectory, err := os.MkdirTemp(filepath.Dir(targetPath), ".syncnest-download-*")
+	internalDirectory, err := ensureSyncNestInternalDirectory(filepath.Dir(targetPath))
+	if err != nil {
+		return nil, err
+	}
+	stagingDirectory, err := os.MkdirTemp(internalDirectory, "download-*")
 	if err != nil {
 		return nil, fmt.Errorf("创建下载临时目录: %w", err)
 	}
@@ -1180,6 +1214,9 @@ func resolveDownloadTarget(registeredRoot, resolvedRoot, requestedPath string) (
 	if !pathWithinRoot(resolvedRoot, targetPath) {
 		return "", "", errors.New("不能下载到已添加文件夹之外")
 	}
+	if isSyncNestInternalRelativePath(relativePath) {
+		return "", "", errors.New("不能下载到 SyncNest 内部目录")
+	}
 
 	ancestor := filepath.Dir(targetPath)
 	for {
@@ -1202,7 +1239,7 @@ func resolveDownloadTarget(registeredRoot, resolvedRoot, requestedPath string) (
 	return targetPath, filepath.ToSlash(relativePath), nil
 }
 
-func buildDownloadNode(ctx context.Context, remote folderRegistrar, folderID, relativePath string) (*downloadNode, error) {
+func buildDownloadNode(ctx context.Context, remote folderRegistrar, folderID, relativePath string, includeHidden bool) (*downloadNode, error) {
 	parentPath := pathpkg.Dir(relativePath)
 	if parentPath == "." {
 		parentPath = ""
@@ -1214,13 +1251,13 @@ func buildDownloadNode(ctx context.Context, remote folderRegistrar, folderID, re
 	}
 	for _, entry := range entries {
 		if entry.Name == name {
-			return buildDownloadNodeFromEntry(ctx, remote, folderID, relativePath, entry)
+			return buildDownloadNodeFromEntry(ctx, remote, folderID, relativePath, entry, includeHidden)
 		}
 	}
 	return nil, errors.New("服务器上的项目已不存在")
 }
 
-func buildDownloadNodeFromEntry(ctx context.Context, remote folderRegistrar, folderID, relativePath string, entry remoteDirectoryEntry) (*downloadNode, error) {
+func buildDownloadNodeFromEntry(ctx context.Context, remote folderRegistrar, folderID, relativePath string, entry remoteDirectoryEntry, includeHidden bool) (*downloadNode, error) {
 	if entry.Name == "" || entry.Name == "." || entry.Name == ".." || filepath.Base(entry.Name) != entry.Name {
 		return nil, errors.New("SyncNest Server 返回了无效的目录条目")
 	}
@@ -1237,12 +1274,21 @@ func buildDownloadNodeFromEntry(ctx context.Context, remote folderRegistrar, fol
 	}
 	seen := make(map[string]struct{}, len(children))
 	for _, child := range children {
+		if child.Name == "" || child.Name == "." || child.Name == ".." || filepath.Base(child.Name) != child.Name {
+			return nil, errors.New("SyncNest Server 返回了无效的目录条目")
+		}
 		if _, exists := seen[child.Name]; exists {
 			return nil, errors.New("SyncNest Server 返回了重复的目录条目")
 		}
 		seen[child.Name] = struct{}{}
+		if isSyncNestInternalName(child.Name) {
+			continue
+		}
+		if !includeHidden && isHiddenName(child.Name) {
+			continue
+		}
 		childPath := pathpkg.Join(relativePath, child.Name)
-		childNode, err := buildDownloadNodeFromEntry(ctx, remote, folderID, childPath, child)
+		childNode, err := buildDownloadNodeFromEntry(ctx, remote, folderID, childPath, child, includeHidden)
 		if err != nil {
 			return nil, err
 		}

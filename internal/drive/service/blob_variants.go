@@ -31,6 +31,9 @@ func (s *FolderService) UploadThumbnail(rootPath, path, dataURL string, width, h
 	if err == nil && !info.Mode().IsRegular() {
 		err = errors.New("只能上传普通文件的缩略图")
 	}
+	if err == nil && isSyncNestInternalPath(resolvedRoot, resolvedPath) {
+		err = errors.New("不能上传 SyncNest 内部目录的缩略图")
+	}
 	var baseline entrySyncBaseline
 	if err == nil {
 		var relativePath string

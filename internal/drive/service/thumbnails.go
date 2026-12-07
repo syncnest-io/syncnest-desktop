@@ -21,10 +21,13 @@ import (
 )
 
 const (
-	maxThumbnailDimension  = 512
-	maxThumbnailSourceSize = 64 << 20
-	maxThumbnailPixels     = 100_000_000
+	maxConcurrentThumbnailGenerations = 2
+	maxThumbnailDimension             = 512
+	maxThumbnailSourceSize            = 64 << 20
+	maxThumbnailPixels                = 40_000_000
 )
+
+var thumbnailGenerationSlots = make(chan struct{}, maxConcurrentThumbnailGenerations)
 
 var browserImageMediaTypes = map[string]string{
 	".avif": "image/avif",
@@ -40,10 +43,13 @@ func (s *FolderService) GetImageThumbnail(rootPath, path string, maxWidth, maxHe
 	}
 
 	s.mu.Lock()
-	_, _, _, resolvedPath, info, err := s.resolveEntry(rootPath, path)
+	_, _, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
 	s.mu.Unlock()
 	if err != nil {
 		return "", err
+	}
+	if isSyncNestInternalPath(resolvedRoot, resolvedPath) {
+		return "", errors.New("不能为 SyncNest 内部目录生成缩略图")
 	}
 	if !info.Mode().IsRegular() {
 		return "", errors.New("只能为普通图片文件生成缩略图")
@@ -52,28 +58,36 @@ func (s *FolderService) GetImageThumbnail(rootPath, path string, maxWidth, maxHe
 		return "", errors.New("图片过大，无法生成缩略图")
 	}
 
-	file, err := os.Open(resolvedPath)
-	if err != nil {
-		return "", fmt.Errorf("打开图片: %w", err)
-	}
-	defer file.Close()
-	contents, err := io.ReadAll(io.LimitReader(file, maxThumbnailSourceSize+1))
-	if err != nil {
-		return "", fmt.Errorf("读取图片: %w", err)
-	}
-	if len(contents) > maxThumbnailSourceSize {
-		return "", errors.New("图片过大，无法生成缩略图")
-	}
-	thumbnail, err := resizeImage(contents, maxWidth, maxHeight)
-	if err == nil {
-		return imageDataURL("image/png", thumbnail), nil
-	}
+	return withThumbnailGenerationSlot(func() (string, error) {
+		file, err := os.Open(resolvedPath)
+		if err != nil {
+			return "", fmt.Errorf("打开图片: %w", err)
+		}
+		defer file.Close()
+		contents, err := io.ReadAll(io.LimitReader(file, maxThumbnailSourceSize+1))
+		if err != nil {
+			return "", fmt.Errorf("读取图片: %w", err)
+		}
+		if len(contents) > maxThumbnailSourceSize {
+			return "", errors.New("图片过大，无法生成缩略图")
+		}
+		thumbnail, err := resizeImage(contents, maxWidth, maxHeight)
+		if err == nil {
+			return imageDataURL("image/png", thumbnail), nil
+		}
 
-	mediaType, ok := browserImageMediaTypes[strings.ToLower(filepath.Ext(resolvedPath))]
-	if !ok {
-		return "", errors.New("不支持该图片格式的缩略图")
-	}
-	return imageDataURL(mediaType, contents), nil
+		mediaType, ok := browserImageMediaTypes[strings.ToLower(filepath.Ext(resolvedPath))]
+		if !ok {
+			return "", errors.New("不支持该图片格式的缩略图")
+		}
+		return imageDataURL(mediaType, contents), nil
+	})
+}
+
+func withThumbnailGenerationSlot(generate func() (string, error)) (string, error) {
+	thumbnailGenerationSlots <- struct{}{}
+	defer func() { <-thumbnailGenerationSlots }()
+	return generate()
 }
 
 func resizeImage(contents []byte, maxWidth, maxHeight int) ([]byte, error) {
@@ -81,7 +95,7 @@ func resizeImage(contents []byte, maxWidth, maxHeight int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > maxThumbnailPixels {
+	if !validThumbnailDimensions(config.Width, config.Height) {
 		return nil, errors.New("图片尺寸无效或过大")
 	}
 	source, _, err := image.Decode(bytes.NewReader(contents))
@@ -98,6 +112,10 @@ func resizeImage(contents []byte, maxWidth, maxHeight int) ([]byte, error) {
 		return nil, fmt.Errorf("编码缩略图: %w", err)
 	}
 	return output.Bytes(), nil
+}
+
+func validThumbnailDimensions(width, height int) bool {
+	return width > 0 && height > 0 && int64(width)*int64(height) <= maxThumbnailPixels
 }
 
 func thumbnailDimensions(width, height, maxWidth, maxHeight int) (int, int) {

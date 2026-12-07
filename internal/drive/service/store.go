@@ -521,6 +521,12 @@ func (s *fileEntryStore) ReplaceFolderIndex(folderID int64, rootPath string) (st
 			if path == rootPath {
 				return nil
 			}
+			if isSyncNestInternalPath(rootPath, path) {
+				if item.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			entry, err := indexedEntryFromPath(rootPath, path, item)
 			if err != nil {
 				return nil
@@ -560,6 +566,9 @@ func (s *fileEntryStore) RefreshDirectory(folderID int64, rootPath, directoryPat
 	scanID, indexedAt := newScanMarker()
 	err = s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
 		for _, item := range items {
+			if isSyncNestInternalName(item.Name()) {
+				continue
+			}
 			path := filepath.Join(directoryPath, item.Name())
 			entry, err := indexedEntryFromPath(rootPath, path, item)
 			if err != nil {

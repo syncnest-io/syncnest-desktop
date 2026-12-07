@@ -97,6 +97,12 @@ func (w *folderWatcher) addDirectoryTree(rootPath string) error {
 			}
 			return nil
 		}
+		if path != rootPath && isSyncNestInternalPath(rootPath, path) {
+			if item.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if item.IsDir() {
 			if err := w.watcher.Add(path); err != nil && path == rootPath {
 				return err
@@ -162,6 +168,11 @@ func (w *folderWatcher) handleEvent(event fsnotify.Event) {
 	defer w.mu.Unlock()
 	if w.closed {
 		return
+	}
+	for _, root := range w.roots {
+		if pathWithinRoot(root.Path, event.Name) && isSyncNestInternalPath(root.Path, event.Name) {
+			return
+		}
 	}
 
 	if event.Has(fsnotify.Create) {
