@@ -239,7 +239,7 @@ button { border: 0; }
 .transfer-queue-progress { flex: 0 0 3px; overflow: hidden; background: #edf0f3; }
 .transfer-queue-progress > span { display: block; height: 100%; background: #2b86d1; transition: width 180ms ease; }
 .transfer-queue-list { min-height: 0; overflow: auto; }
-.transfer-queue-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) 20px; align-items: center; gap: 8px; min-height: 51px; padding: 7px 12px; border-bottom: 1px solid #eef0f2; }
+.transfer-queue-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) 20px; align-items: center; gap: 8px; min-height: 51px; padding: 8px 12px; border-bottom: 1px solid #eef0f2; }
 .transfer-queue-item.transferring { background: #f5faff; }
 .transfer-queue-file-icon { display: grid; place-items: center; width: 28px; height: 28px; color: #71808f; background: #f0f3f5; border-radius: 5px; }
 .transfer-queue-file-icon.directory { color: #5196d6; background: #edf5fd; }
@@ -247,6 +247,11 @@ button { border: 0; }
 .transfer-queue-item-copy strong, .transfer-queue-item-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .transfer-queue-item-copy strong { margin-bottom: 3px; color: #353a40; font-size: 10px; font-weight: 650; }
 .transfer-queue-item-copy small { color: #8b9198; font-size: 9px; }
+.transfer-queue-metrics { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 5px; color: #4f6577; font-size: 9px; font-variant-numeric: tabular-nums; }
+.transfer-queue-metrics > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.transfer-queue-metrics > span:last-child { flex: 0 0 auto; color: #2479bd; font-weight: 650; }
+.transfer-item-progress { display: block; height: 3px; margin-top: 4px; overflow: hidden; background: #dfe8ef; border-radius: 2px; }
+.transfer-item-progress > span { display: block; height: 100%; background: #2b86d1; border-radius: inherit; transition: width 100ms linear; }
 .transfer-queue-item.error .transfer-queue-item-copy small, .transfer-queue-item.error .transfer-queue-state { color: #a13f38; }
 .transfer-queue-item.success .transfer-queue-state { color: #34815a; }
 .transfer-queue-item.transferring .transfer-queue-state { color: #2479bd; }

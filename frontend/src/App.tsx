@@ -88,6 +88,9 @@ type TransferQueueItem = {
   direction: TransferDirection
   state: 'pending' | 'transferring' | 'success' | 'error'
   detail: string
+  transferred: number
+  total: number
+  bytesPerSecond: number
 }
 type TransferOperation = {
   id: string
@@ -143,6 +146,7 @@ const releasesURL = `${projectURL}/releases`
 const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
 const externalFilesDroppedEvent = 'syncnest:external-files-dropped'
 const updateAvailableEvent = 'syncnest:update-available'
+const transferProgressEvent = 'syncnest:transfer-progress'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
 const serverCheckMaxAttempts = 2
@@ -260,6 +264,9 @@ async function prepareTransferBatch(
         direction,
         state: 'pending',
         detail: detail.isDirectory ? '等待创建空文件夹' : '等待传输',
+        transferred: 0,
+        total: detail.size,
+        bytesPerSecond: 0,
       })
     }
     operations.push({
@@ -407,6 +414,22 @@ function formatSize(size: number) {
   if (size < 1024 ** 2) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`
   if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(size < 10 * 1024 ** 2 ? 1 : 0)} MB`
   return `${(size / 1024 ** 3).toFixed(1)} GB`
+}
+
+function formatTransferSpeed(bytesPerSecond: number) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '计算中'
+  return `${formatSize(Math.round(bytesPerSecond))}/s`
+}
+
+function normalizedTransferPath(path: string) {
+  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLocaleLowerCase() : normalized
+}
+
+function transferItemPercent(item: TransferQueueItem) {
+  if (item.state === 'success') return 100
+  if (item.total <= 0) return 0
+  return Math.max(0, Math.min(100, item.transferred / item.total * 100))
 }
 
 function formatDate(value: string) {
@@ -815,6 +838,11 @@ function App() {
     item.state === 'success' || item.state === 'error'
   )).length
   const transferQueueErrors = transferQueue.filter((item) => item.state === 'error').length
+  const transferQueueProgress = transferQueue.length === 0
+    ? 0
+    : transferQueue.reduce((total, item) => (
+        total + (item.state === 'error' ? 100 : transferItemPercent(item))
+      ), 0) / transferQueue.length
   const pasteAvailable = Boolean(entryClipboard) || systemClipboardHasFiles
   const mountedFolderPaths = folders.filter((folder) => folder.mounted).map((folder) => folder.path)
   const mountedFolderPathsKey = mountedFolderPaths.join('\0')
@@ -990,6 +1018,39 @@ function App() {
       }
     })
   }, [selectedRoot])
+
+  useEffect(() => Events.On(transferProgressEvent, (event) => {
+    const progress = event.data as {
+      direction?: unknown
+      rootPath?: unknown
+      path?: unknown
+      transferred?: unknown
+      total?: unknown
+      bytesPerSecond?: unknown
+    } | null
+    if ((progress?.direction !== 'upload' && progress?.direction !== 'download') ||
+      typeof progress.rootPath !== 'string' || typeof progress.path !== 'string' ||
+      typeof progress.transferred !== 'number' || typeof progress.total !== 'number' ||
+      typeof progress.bytesPerSecond !== 'number') return
+
+    const rootKey = normalizedTransferPath(progress.rootPath)
+    const pathKey = normalizedTransferPath(progress.path)
+    setTransferQueue((current) => current.map((item) => (
+      (item.state === 'pending' || item.state === 'transferring') &&
+      item.direction === progress.direction &&
+      normalizedTransferPath(item.rootPath) === rootKey &&
+      normalizedTransferPath(item.path) === pathKey
+        ? {
+            ...item,
+            state: 'transferring',
+            detail: progress.direction === 'upload' ? '正在上传' : '正在下载',
+            transferred: Math.max(0, progress.transferred as number),
+            total: Math.max(0, progress.total as number),
+            bytesPerSecond: Math.max(0, progress.bytesPerSecond as number),
+          }
+        : item
+    )))
+  }), [])
 
   useEffect(() => Events.On(updateAvailableEvent, (event) => {
     const update = event.data as { version?: unknown } | null
@@ -1569,8 +1630,12 @@ function App() {
           operationItemIds.has(item.id)
             ? {
               ...item,
-              state: 'transferring',
-              detail: operation.direction === 'upload' ? '正在上传' : '正在下载',
+              state: operation.isDirectory && !item.isDirectory ? 'pending' : 'transferring',
+              detail: operation.isDirectory && !item.isDirectory
+                ? '等待传输'
+                : operation.direction === 'upload' ? '正在上传' : '正在下载',
+              transferred: 0,
+              bytesPerSecond: 0,
             }
             : item
         )))
@@ -1592,6 +1657,8 @@ function App() {
               ? {
                 ...item,
                 state: 'success',
+                transferred: item.total,
+                bytesPerSecond: 0,
                 detail: item.isDirectory
                   ? '空文件夹创建完成'
                   : existing ? '已存在，秒传完成' : '传输完成',
@@ -1606,7 +1673,7 @@ function App() {
           failures.push(`“${operation.name}”：${message}`)
           setTransferQueue((current) => current.map((item) => (
             operationItemIds.has(item.id)
-              ? { ...item, state: 'error', detail: message }
+              ? { ...item, state: 'error', detail: message, bytesPerSecond: 0 }
               : item
           )))
         }
@@ -2945,10 +3012,10 @@ function App() {
                   role="progressbar"
                   aria-label="传输队列进度"
                   aria-valuemin={0}
-                  aria-valuemax={transferQueue.length}
-                  aria-valuenow={transferQueueCompleted}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(transferQueueProgress)}
                 >
-                  <span style={{ width: `${transferQueueCompleted / transferQueue.length * 100}%` }} />
+                  <span style={{ width: `${transferQueueProgress}%` }} />
                 </div>
                 <div className="transfer-queue-list">
                   {transferQueue.map((item) => (
@@ -2962,6 +3029,19 @@ function App() {
                           {item.direction === 'upload' ? '上传' : '下载'} · {item.detail}
                           {!item.isDirectory && ` · ${formatSize(item.size)}`}
                         </small>
+                        {item.state === 'transferring' && !item.isDirectory && (
+                          <>
+                            <span className="transfer-queue-metrics">
+                              <span>
+                                {Math.round(transferItemPercent(item))}% · {formatSize(item.transferred)} / {formatSize(item.total)}
+                              </span>
+                              <span>{formatTransferSpeed(item.bytesPerSecond)}</span>
+                            </span>
+                            <span className="transfer-item-progress" aria-hidden="true">
+                              <span style={{ width: `${transferItemPercent(item)}%` }} />
+                            </span>
+                          </>
+                        )}
                       </span>
                       <span className="transfer-queue-state" aria-label={item.detail}>
                         {item.state === 'pending'

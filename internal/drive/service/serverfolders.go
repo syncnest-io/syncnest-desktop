@@ -24,14 +24,17 @@ import (
 )
 
 const (
-	serverRequestTimeout = 15 * time.Second
-	uploadRequestTimeout = 30 * time.Minute
-	uploadReadBufferSize = 256 * 1024
+	serverRequestTimeout   = 15 * time.Second
+	uploadRequestTimeout   = 30 * time.Minute
+	uploadReadBufferSize   = 256 * 1024
+	progressReportInterval = 100 * time.Millisecond
 )
 
 var errNotAuthenticated = errors.New("尚未登录 SyncNest Server")
 
 type serverCredentials = drive.Credentials
+
+type transferProgress func(relativePath string, transferred, total int64, bytesPerSecond float64)
 
 type uploadNode struct {
 	Path       string
@@ -382,7 +385,7 @@ func (r *serverFolderRegistrar) ListEntryChanges(ctx context.Context, folderID s
 	return page, nil
 }
 
-func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error) {
+func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, progress transferProgress) (remoteDirectoryEntry, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
 		return remoteDirectoryEntry{}, err
@@ -421,13 +424,13 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 		ContentHash: metadata.GetContentHash(),
 		ModifiedAt:  modifiedAt,
 	}
-	written, checksum, status, err := r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination)
+	written, checksum, status, err := r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, relativePath, entry.Size, progress)
 	if status == http.StatusUnauthorized {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		written, checksum, status, err = r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination)
+		written, checksum, status, err = r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, relativePath, entry.Size, progress)
 	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapFileHTTPError("下载文件", status, err)
@@ -501,7 +504,7 @@ func (r *serverFolderRegistrar) GetBlobVariant(ctx context.Context, folderID, re
 	}, nil
 }
 
-func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token string, destination io.Writer) (int64, string, int, error) {
+func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token string, destination io.Writer, relativePath string, total int64, progress transferProgress) (int64, string, int, error) {
 	fileURL, err := r.resolveFileURL(rawURL)
 	if err != nil {
 		return 0, "", 0, err
@@ -521,10 +524,12 @@ func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token 
 		return 0, "", response.StatusCode, fmt.Errorf("下载文件: SyncNest Server 返回 HTTP %d", response.StatusCode)
 	}
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(destination, hasher), response.Body)
+	reporter := newProgressReporter(relativePath, total, progress)
+	written, err := io.Copy(reporter.writer(io.MultiWriter(destination, hasher)), response.Body)
 	if err != nil {
 		return written, "", response.StatusCode, fmt.Errorf("接收下载内容: %w", err)
 	}
+	reporter.complete()
 	return written, hex.EncodeToString(hasher.Sum(nil)), response.StatusCode, nil
 }
 
@@ -622,7 +627,7 @@ func (r *serverFolderRegistrar) resolveDirectoryID(ctx context.Context, folderID
 	return currentID, nil
 }
 
-func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error) {
+func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline, progress transferProgress) (*UploadResult, error) {
 	root, err := buildUploadNode(path)
 	if err != nil {
 		return nil, err
@@ -632,7 +637,7 @@ func (r *serverFolderRegistrar) UploadEntry(ctx context.Context, folderID, relat
 		return nil, err
 	}
 	result := &UploadResult{}
-	if err := r.uploadNode(ctx, folderID, parentID, relativeParentPath, root, baselines, result); err != nil {
+	if err := r.uploadNode(ctx, folderID, parentID, relativeParentPath, root, baselines, result, progress); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -683,6 +688,7 @@ func (r *serverFolderRegistrar) uploadNode(
 	node *uploadNode,
 	baselines map[string]entrySyncBaseline,
 	result *UploadResult,
+	progress transferProgress,
 ) error {
 	if node.directory {
 		directoryID, err := r.addDirectory(ctx, folderID, parentID, node.name, node.modifiedAt)
@@ -700,14 +706,14 @@ func (r *serverFolderRegistrar) uploadNode(
 		}
 		childParentPath := pathpkg.Join(relativeParentPath, node.name)
 		for _, child := range node.children {
-			if err := r.uploadNode(ctx, folderID, directoryID, childParentPath, child, baselines, result); err != nil {
+			if err := r.uploadNode(ctx, folderID, directoryID, childParentPath, child, baselines, result, progress); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	relativePath := pathpkg.Join(relativeParentPath, node.name)
-	remoteEntry, err := r.uploadFile(ctx, folderID, parentID, node, baselines[relativePath])
+	remoteEntry, err := r.uploadFile(ctx, folderID, parentID, node, baselines[relativePath], relativePath, progress)
 	if err != nil {
 		return fmt.Errorf("上传文件 %q: %w", node.name, err)
 	}
@@ -723,6 +729,8 @@ func (r *serverFolderRegistrar) uploadFile(
 	parentID string,
 	node *uploadNode,
 	baseline entrySyncBaseline,
+	relativePath string,
+	progress transferProgress,
 ) (remoteDirectoryEntry, error) {
 	contentHash, mediaType, err := inspectUploadFile(node)
 	if err != nil {
@@ -761,13 +769,13 @@ func (r *serverFolderRegistrar) uploadFile(
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回有效的上传会话")
 	}
 
-	status, err := r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType)
+	status, err := r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType, relativePath, progress)
 	if status == http.StatusUnauthorized {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType)
+		status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType, relativePath, progress)
 	}
 	if err != nil {
 		_ = callAbortUpload(requestContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
@@ -792,7 +800,7 @@ func (r *serverFolderRegistrar) uploadFile(
 	return remoteEntryFromProto(entry), nil
 }
 
-func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, filePath string, size int64, mediaType string) (int, error) {
+func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, filePath string, size int64, mediaType, relativePath string, progress transferProgress) (int, error) {
 	fileURL, err := r.resolveFileURL(rawURL)
 	if err != nil {
 		return 0, err
@@ -802,7 +810,8 @@ func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, f
 		return 0, fmt.Errorf("打开文件: %w", err)
 	}
 	defer file.Close()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, file)
+	reporter := newProgressReporter(relativePath, size, progress)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, reporter.reader(file))
 	if err != nil {
 		return 0, fmt.Errorf("创建上传请求: %w", err)
 	}
@@ -820,6 +829,7 @@ func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, f
 	if response.StatusCode != http.StatusNoContent {
 		return response.StatusCode, fmt.Errorf("SyncNest Server 返回 HTTP %d", response.StatusCode)
 	}
+	reporter.complete()
 	return response.StatusCode, nil
 }
 

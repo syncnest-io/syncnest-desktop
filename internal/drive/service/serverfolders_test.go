@@ -595,7 +595,7 @@ func TestServerFolderRegistrarUploadsDirectoryTree(t *testing.T) {
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
 	registrar := newUploadTestRegistrar(t, service)
-	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil)
 	if err != nil {
 		t.Fatalf("upload directory: %v", err)
 	}
@@ -635,7 +635,7 @@ func TestServerFolderRegistrarRejectsExistingFileWithoutBaseline(t *testing.T) {
 		existingNames: map[string]bool{"existing.txt": true},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	_, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil)
+	_, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil, nil)
 	if err == nil || err.Error() != "上传文件 \"existing.txt\": SyncNest Server 中已存在同名项目" {
 		t.Fatalf("upload existing file error = %v", err)
 	}
@@ -658,7 +658,7 @@ func TestServerFolderRegistrarUpdatesUsingStoredBaseline(t *testing.T) {
 	baselines := map[string]entrySyncBaseline{
 		"existing.txt": {RemoteEntryID: "file-9", RemoteRevision: 4, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte("previous content")))},
 	}
-	result, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, baselines)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, baselines, nil)
 	if err != nil {
 		t.Fatalf("update existing file: %v", err)
 	}
@@ -680,7 +680,7 @@ func TestServerFolderRegistrarDoesNotAbortAfterCompletionError(t *testing.T) {
 		completeErr: connect.NewError(connect.CodeInternal, "completion response lost"),
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil); err == nil {
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, nil, nil); err == nil {
 		t.Fatal("expected completion error")
 	}
 	if service.abortCalls != 0 {
@@ -703,7 +703,7 @@ func TestServerFolderRegistrarReusesExistingDirectory(t *testing.T) {
 		existingDirs: map[string]string{"Package": "existing-folder"},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil)
 	if err != nil {
 		t.Fatalf("upload existing directory: %v", err)
 	}
@@ -730,7 +730,7 @@ func TestServerFolderRegistrarUploadsIntoResolvedParentDirectory(t *testing.T) {
 		existingDirs: map[string]string{"Documents": "documents-folder"},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	if _, err := registrar.UploadEntry(context.Background(), "root-42", "Documents", filePath, nil); err != nil {
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "Documents", filePath, nil, nil); err != nil {
 		t.Fatalf("upload nested file: %v", err)
 	}
 	if len(service.files) != 1 || service.files[0].parentID != "documents-folder" {
@@ -749,7 +749,7 @@ func TestServerFolderRegistrarRejectsExistingFileAsDirectory(t *testing.T) {
 		existingFiles: map[string]string{"document.txt": "existing-file"},
 	}
 	registrar := newUploadTestRegistrar(t, service)
-	_, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil)
+	_, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "同名项目不是文件夹") {
 		t.Fatalf("upload directory over file error = %v", err)
 	}
@@ -770,7 +770,7 @@ func TestServerFolderRegistrarRejectsSymlinkBeforeRemoteMutation(t *testing.T) {
 
 	service := &uploadTestDesktopService{wantToken: "access-token"}
 	registrar := newUploadTestRegistrar(t, service)
-	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil); err == nil {
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", rootPath, nil, nil); err == nil {
 		t.Fatal("expected symlink upload to fail")
 	}
 	if len(service.folders) != 0 || len(service.files) != 0 {

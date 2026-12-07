@@ -62,7 +62,7 @@ type recordingFolderRegistrar struct {
 	getVariantName         string
 }
 
-func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer) (remoteDirectoryEntry, error) {
+func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, progress transferProgress) (remoteDirectoryEntry, error) {
 	r.downloads = append(r.downloads, relativePath)
 	if r.err != nil {
 		return remoteDirectoryEntry{}, r.err
@@ -73,6 +73,9 @@ func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, rel
 	}
 	if _, err := destination.Write(content); err != nil {
 		return remoteDirectoryEntry{}, err
+	}
+	if progress != nil {
+		progress(relativePath, int64(len(content)), int64(len(content)), float64(len(content)))
 	}
 	parentPath := pathpkg.Dir(relativePath)
 	if parentPath == "." {
@@ -682,7 +685,7 @@ func TestDownloadEntryPreservesLocallyChangedFile(t *testing.T) {
 	}
 }
 
-func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ map[string]entrySyncBaseline) (*UploadResult, error) {
+func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, relativeParentPath, path string, _ map[string]entrySyncBaseline, _ transferProgress) (*UploadResult, error) {
 	r.uploads = append(r.uploads, path)
 	r.uploadParents = append(r.uploadParents, parentID)
 	r.uploadPaths = append(r.uploadPaths, relativeParentPath)

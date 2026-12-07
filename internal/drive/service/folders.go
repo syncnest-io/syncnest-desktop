@@ -46,8 +46,8 @@ type folderRegistrar interface {
 	DeleteEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64) error
 	ListEntryChanges(ctx context.Context, folderID string, afterSequence uint64) (remoteEntryChangesPage, error)
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
-	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline) (*UploadResult, error)
-	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer) (remoteDirectoryEntry, error)
+	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, baselines map[string]entrySyncBaseline, progress transferProgress) (*UploadResult, error)
+	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, progress transferProgress) (remoteDirectoryEntry, error)
 	PutBlobVariant(ctx context.Context, entryID string, entryRevision uint64, variant blobVariant) error
 	GetBlobVariant(ctx context.Context, folderID, relativePath, variant string) (blobVariant, error)
 }
@@ -79,6 +79,7 @@ type FolderService struct {
 var _ drive.Service = (*FolderService)(nil)
 
 const folderContentsChangedEvent = "syncnest:folder-contents-changed"
+const transferProgressEvent = "syncnest:transfer-progress"
 
 func New(i do.Injector) (*FolderService, error) {
 	app, err := do.Invoke[*application.App](i)
@@ -920,6 +921,9 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		relativeParentPath,
 		resolvedPath,
 		baselines,
+		func(relativePath string, transferred, total int64, bytesPerSecond float64) {
+			s.emitTransferProgress("upload", rootPath, relativePath, transferred, total, bytesPerSecond)
+		},
 	)
 	if err != nil {
 		return nil, err
@@ -1014,7 +1018,7 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	defer os.RemoveAll(stagingDirectory)
 	stagedPath := filepath.Join(stagingDirectory, root.Remote.Name)
 	result := &DownloadResult{}
-	if err := s.writeDownloadNode(context.Background(), registeredFolder.RemoteFolderID, root, stagedPath, result); err != nil {
+	if err := s.writeDownloadNode(context.Background(), registeredFolder.RemoteFolderID, rootPath, root, stagedPath, result); err != nil {
 		return nil, err
 	}
 	if targetExists {
@@ -1212,14 +1216,14 @@ func ensureDownloadParents(rootPath, parentPath string) ([]string, error) {
 	return created, nil
 }
 
-func (s *FolderService) writeDownloadNode(ctx context.Context, folderID string, node *downloadNode, destination string, result *DownloadResult) error {
+func (s *FolderService) writeDownloadNode(ctx context.Context, folderID, rootPath string, node *downloadNode, destination string, result *DownloadResult) error {
 	if node.Remote.IsDirectory {
 		if err := os.Mkdir(destination, 0o755); err != nil {
 			return fmt.Errorf("创建下载文件夹 %q: %w", node.Remote.Name, err)
 		}
 		result.Folders++
 		for _, child := range node.children {
-			if err := s.writeDownloadNode(ctx, folderID, child, filepath.Join(destination, child.Remote.Name), result); err != nil {
+			if err := s.writeDownloadNode(ctx, folderID, rootPath, child, filepath.Join(destination, child.Remote.Name), result); err != nil {
 				return err
 			}
 		}
@@ -1235,7 +1239,9 @@ func (s *FolderService) writeDownloadNode(ctx context.Context, folderID string, 
 	if err != nil {
 		return fmt.Errorf("创建下载文件 %q: %w", node.Remote.Name, err)
 	}
-	downloaded, downloadErr := s.remote.DownloadFile(ctx, folderID, node.RelativePath, file)
+	downloaded, downloadErr := s.remote.DownloadFile(ctx, folderID, node.RelativePath, file, func(relativePath string, transferred, total int64, bytesPerSecond float64) {
+		s.emitTransferProgress("download", rootPath, relativePath, transferred, total, bytesPerSecond)
+	})
 	closeErr := file.Close()
 	if downloadErr != nil {
 		return downloadErr
@@ -1254,6 +1260,20 @@ func (s *FolderService) writeDownloadNode(ctx context.Context, folderID string, 
 	result.Files++
 	result.Bytes += downloaded.Size
 	return nil
+}
+
+func (s *FolderService) emitTransferProgress(direction, rootPath, relativePath string, transferred, total int64, bytesPerSecond float64) {
+	if s.app == nil {
+		return
+	}
+	s.app.Event.Emit(transferProgressEvent, map[string]any{
+		"direction":      direction,
+		"rootPath":       rootPath,
+		"path":           filepath.Join(rootPath, filepath.FromSlash(relativePath)),
+		"transferred":    transferred,
+		"total":          total,
+		"bytesPerSecond": bytesPerSecond,
+	})
 }
 
 func (s *FolderService) saveDownloadBaselines(folderID int64, resolvedRoot string, node *downloadNode) error {
