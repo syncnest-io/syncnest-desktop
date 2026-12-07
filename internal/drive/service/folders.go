@@ -72,6 +72,7 @@ type FolderService struct {
 	openFileManager   func(string, bool) error
 	folderChanged     func(string)
 	mu                sync.Mutex
+	remoteChangeMu    sync.Mutex
 	previewMu         sync.Mutex
 	videoPreviews     map[string]videoPreview
 	uploadBandwidth   *bandwidthLimiter
@@ -376,28 +377,46 @@ func (s *FolderService) DeleteFolder(remoteFolderID string, expectedRevision uin
 // ListDirectory returns the direct children of path. Both rootPath and path
 // must remain inside a folder that the user previously registered.
 func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	rootPath = filepath.Clean(rootPath)
+
+	s.mu.Lock()
 	registeredFolder, folderID, err := s.folders.FindFolder(rootPath)
 	if errors.Is(err, os.ErrNotExist) {
+		s.mu.Unlock()
 		return nil, errors.New("该文件夹尚未添加")
 	}
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
-	registeredRoot := registeredFolder.Path
-
-	resolvedRoot, err := filepath.EvalSymlinks(registeredRoot)
+	remote := s.remote
+	resolvedRoot, err := filepath.EvalSymlinks(registeredFolder.Path)
+	s.mu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("读取根文件夹: %w", err)
 	}
-	if s.remote != nil && registeredFolder.RemoteFolderID != "" {
+	if remote != nil && registeredFolder.RemoteFolderID != "" {
 		registeredFolder, err = s.applyRemoteEntryChanges(registeredFolder, folderID, resolvedRoot)
 		if err != nil {
 			return nil, err
 		}
+	}
+
+	s.mu.Lock()
+	registeredFolder, folderID, err = s.folders.FindFolder(rootPath)
+	if errors.Is(err, os.ErrNotExist) {
+		s.mu.Unlock()
+		return nil, errors.New("该文件夹尚未添加")
+	}
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	registeredRoot := registeredFolder.Path
+	resolvedRoot, err = filepath.EvalSymlinks(registeredRoot)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("读取根文件夹: %w", err)
 	}
 	requestedPath := path
 	if requestedPath == "" {
@@ -405,9 +424,11 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	}
 	resolvedPath, localDirectory, err := resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath)
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
 	if !pathWithinRoot(resolvedRoot, resolvedPath) {
+		s.mu.Unlock()
 		return nil, errors.New("不能浏览已添加文件夹之外的路径")
 	}
 
@@ -415,9 +436,11 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	if localDirectory {
 		items, err = os.ReadDir(resolvedPath)
 		if err != nil {
+			s.mu.Unlock()
 			return nil, fmt.Errorf("读取目录内容: %w", err)
 		}
 		if err := s.refreshDirectory(folderID, resolvedRoot, resolvedPath, items); err != nil {
+			s.mu.Unlock()
 			return nil, err
 		}
 	}
@@ -431,10 +454,12 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		if item.IsDir() {
 			relativePath, err := filepath.Rel(resolvedRoot, filepath.Join(resolvedPath, item.Name()))
 			if err != nil {
+				s.mu.Unlock()
 				return nil, fmt.Errorf("解析文件夹相对路径: %w", err)
 			}
 			size, err = s.entries.DirectorySize(folderID, filepath.ToSlash(relativePath))
 			if err != nil {
+				s.mu.Unlock()
 				return nil, err
 			}
 		}
@@ -447,7 +472,11 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 			ModifiedAt:  info.ModTime().Format(time.RFC3339Nano),
 		})
 	}
-	if s.remote != nil && registeredFolder.RemoteFolderID != "" {
+	remote = s.remote
+	remoteFolderID := registeredFolder.RemoteFolderID
+	s.mu.Unlock()
+
+	if remote != nil && remoteFolderID != "" {
 		relativePath, err := filepath.Rel(resolvedRoot, resolvedPath)
 		if err != nil {
 			return nil, fmt.Errorf("解析远端目录相对路径: %w", err)
@@ -455,11 +484,13 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 		if relativePath == "." {
 			relativePath = ""
 		}
-		remoteEntries, err := s.remote.ListDirectory(context.Background(), registeredFolder.RemoteFolderID, filepath.ToSlash(relativePath))
+		remoteEntries, err := remote.ListDirectory(context.Background(), remoteFolderID, filepath.ToSlash(relativePath))
 		if err != nil {
 			return nil, err
 		}
-		entries, err = s.applySyncStatuses(folderID, registeredFolder.RemoteFolderID, resolvedRoot, resolvedPath, entries, remoteEntries)
+		s.mu.Lock()
+		entries, err = s.applySyncStatuses(folderID, remoteFolderID, resolvedRoot, resolvedPath, entries, remoteEntries)
+		s.mu.Unlock()
 		if err != nil {
 			return nil, err
 		}
@@ -475,27 +506,47 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 }
 
 func (s *FolderService) applyRemoteEntryChanges(folder Folder, folderID int64, resolvedRoot string) (Folder, error) {
+	s.remoteChangeMu.Lock()
+	defer s.remoteChangeMu.Unlock()
+
+	s.mu.Lock()
+	currentFolder, currentFolderID, err := s.folders.FindFolder(filepath.Clean(folder.Path))
+	remote := s.remote
+	s.mu.Unlock()
+	if err != nil {
+		return folder, err
+	}
+	if remote == nil || currentFolder.RemoteFolderID == "" {
+		return currentFolder, nil
+	}
+	folder = currentFolder
+	folderID = currentFolderID
 	cursor := folder.RemoteChangeCursor
 	for {
-		page, err := s.remote.ListEntryChanges(context.Background(), folder.RemoteFolderID, cursor)
+		page, err := remote.ListEntryChanges(context.Background(), folder.RemoteFolderID, cursor)
 		if err != nil {
 			return folder, err
 		}
+		s.mu.Lock()
 		for _, change := range page.Changes {
 			if err := s.applyRemoteEntryChange(folderID, resolvedRoot, change); err != nil {
+				s.mu.Unlock()
 				return folder, err
 			}
 		}
 		if page.NextSequence < cursor || (page.HasMore && page.NextSequence == cursor) {
+			s.mu.Unlock()
 			return folder, errors.New("SyncNest Server 返回了无效的变更游标")
 		}
 		if page.NextSequence != cursor {
 			if err := s.folders.SetRemoteChangeCursor(folderID, page.NextSequence); err != nil {
+				s.mu.Unlock()
 				return folder, err
 			}
 			cursor = page.NextSequence
 			folder.RemoteChangeCursor = cursor
 		}
+		s.mu.Unlock()
 		if !page.HasMore {
 			return folder, nil
 		}

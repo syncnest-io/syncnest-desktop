@@ -1370,13 +1370,15 @@ function App() {
     const directoryChanged = loadedDirectory.current !== directoryKey
     loadedDirectory.current = directoryKey
     if (directoryChanged) {
-      setBrowserLoading(true)
+      setEntries([])
       setCurrentDirectoryLocal(false)
       setSelectedEntryPaths([])
       selectionAnchorPath.current = ''
     }
+    setBrowserLoading(true)
     setBrowserError('')
-    void FolderService.ListDirectory(selectedRoot, currentPath)
+    const request = FolderService.ListDirectory(selectedRoot, currentPath)
+    void request
       .then((listing) => {
         if (!cancelled) {
           const nextEntries = listing?.entries ?? []
@@ -1390,7 +1392,7 @@ function App() {
       .catch((reason) => {
         if (!cancelled) {
           setCurrentDirectoryLocal(false)
-          setEntries([])
+          if (directoryChanged) setEntries([])
           setBrowserError(reason instanceof Error ? reason.message : '无法读取目录内容')
         }
       })
@@ -1400,6 +1402,7 @@ function App() {
 
     return () => {
       cancelled = true
+      void request.cancel()
     }
   }, [selectedRoot, currentPath, reloadKey])
 
@@ -3373,13 +3376,13 @@ function App() {
               </aside>
             )}
 
-            {browserError ? (
+            {browserError && visibleEntries.length === 0 ? (
               <div className="browser-message error-message">
                 <FolderOpen size={28} />
                 <span>{browserError}</span>
                 <button type="button" onClick={() => setReloadKey((key) => key + 1)}>重新读取</button>
               </div>
-            ) : browserLoading ? (
+            ) : browserLoading && visibleEntries.length === 0 ? (
               <div className="loading-state"><RefreshCw className="spin" size={20} /> 正在读取目录...</div>
             ) : visibleEntries.length === 0 ? (
               <div className="browser-message">

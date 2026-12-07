@@ -69,6 +69,18 @@ type concurrentDownloadRegistrar struct {
 	release chan struct{}
 }
 
+type blockingDirectoryRegistrar struct {
+	*recordingFolderRegistrar
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingDirectoryRegistrar) ListDirectory(_ context.Context, _ string, _ string) ([]remoteDirectoryEntry, error) {
+	close(r.started)
+	<-r.release
+	return nil, r.err
+}
+
 func (r *concurrentDownloadRegistrar) ListDirectory(_ context.Context, _ string, relativePath string) ([]remoteDirectoryEntry, error) {
 	return slices.Clone(r.directoryEntriesByPath[relativePath]), r.err
 }
@@ -2585,6 +2597,58 @@ func TestListDirectoryRefreshesIndex(t *testing.T) {
 	}
 	if count != 2 {
 		t.Fatalf("deleted subtree count = %d, want 2", count)
+	}
+}
+
+func TestListDirectoryDoesNotHoldServiceLockDuringRemoteRequest(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	remote := &blockingDirectoryRegistrar{
+		recordingFolderRegistrar: &recordingFolderRegistrar{},
+		started:                  make(chan struct{}),
+		release:                  make(chan struct{}),
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = remote
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	listed := make(chan error, 1)
+	go func() {
+		_, err := service.ListDirectory(rootPath, rootPath)
+		listed <- err
+	}()
+	select {
+	case <-remote.started:
+	case <-time.After(time.Second):
+		t.Fatal("remote directory request did not start")
+	}
+
+	lockAcquired := make(chan struct{})
+	go func() {
+		service.mu.Lock()
+		service.mu.Unlock()
+		close(lockAcquired)
+	}()
+	select {
+	case <-lockAcquired:
+	case <-time.After(time.Second):
+		t.Fatal("service lock remained held during remote directory request")
+	}
+
+	close(remote.release)
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Fatalf("list directory: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("directory request did not finish")
 	}
 }
 
