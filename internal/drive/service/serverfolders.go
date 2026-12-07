@@ -525,6 +525,7 @@ func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token 
 	}
 	hasher := sha256.New()
 	reporter := newProgressReporter(relativePath, total, progress)
+	defer reporter.stop()
 	written, err := io.Copy(reporter.writer(ctx, io.MultiWriter(destination, hasher), limiter), response.Body)
 	if err != nil {
 		return written, "", response.StatusCode, fmt.Errorf("接收下载内容: %w", err)
@@ -813,6 +814,7 @@ func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, f
 	}
 	defer file.Close()
 	reporter := newProgressReporter(relativePath, size, progress)
+	defer reporter.stop()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, reporter.reader(ctx, file, limiter))
 	if err != nil {
 		return 0, fmt.Errorf("创建上传请求: %w", err)

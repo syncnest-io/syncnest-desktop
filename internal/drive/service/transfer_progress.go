@@ -3,27 +3,45 @@ package service
 import (
 	"context"
 	"io"
+	"sync"
 	"time"
 )
 
+const transferSpeedWindow = time.Second
+
+type transferSample struct {
+	at          time.Time
+	transferred int64
+}
+
 type progressReporter struct {
+	mu           sync.Mutex
 	relativePath string
 	total        int64
 	transferred  int64
 	startedAt    time.Time
-	lastReportAt time.Time
 	progress     transferProgress
+	samples      []transferSample
+	stopCh       chan struct{}
+	stoppedCh    chan struct{}
+	stopOnce     sync.Once
 }
 
 func newProgressReporter(relativePath string, total int64, progress transferProgress) *progressReporter {
 	now := time.Now()
-	return &progressReporter{
+	reporter := &progressReporter{
 		relativePath: relativePath,
 		total:        total,
 		startedAt:    now,
-		lastReportAt: now,
 		progress:     progress,
+		samples:      []transferSample{{at: now}},
 	}
+	if progress != nil {
+		reporter.stopCh = make(chan struct{})
+		reporter.stoppedCh = make(chan struct{})
+		go reporter.run()
+	}
+	return reporter
 }
 
 func (r *progressReporter) reader(ctx context.Context, source io.Reader, limiter *bandwidthLimiter) io.Reader {
@@ -38,28 +56,57 @@ func (r *progressReporter) add(bytes int) {
 	if bytes <= 0 {
 		return
 	}
+	r.mu.Lock()
 	r.transferred += int64(bytes)
-	now := time.Now()
-	if r.transferred >= r.total || now.Sub(r.lastReportAt) >= progressReportInterval {
-		r.report(now)
-	}
+	r.mu.Unlock()
 }
 
 func (r *progressReporter) complete() {
+	r.stop()
 	r.report(time.Now())
+}
+
+func (r *progressReporter) stop() {
+	if r.stopCh == nil {
+		return
+	}
+	r.stopOnce.Do(func() { close(r.stopCh) })
+	<-r.stoppedCh
+}
+
+func (r *progressReporter) run() {
+	ticker := time.NewTicker(progressReportInterval)
+	defer ticker.Stop()
+	defer close(r.stoppedCh)
+	for {
+		select {
+		case now := <-ticker.C:
+			r.report(now)
+		case <-r.stopCh:
+			return
+		}
+	}
 }
 
 func (r *progressReporter) report(now time.Time) {
 	if r.progress == nil {
 		return
 	}
-	elapsed := now.Sub(r.startedAt).Seconds()
+	r.mu.Lock()
+	r.samples = append(r.samples, transferSample{at: now, transferred: r.transferred})
+	cutoff := now.Add(-transferSpeedWindow)
+	for len(r.samples) > 1 && !r.samples[1].at.After(cutoff) {
+		r.samples = r.samples[1:]
+	}
+	baseline := r.samples[0]
+	elapsed := now.Sub(baseline.at).Seconds()
 	bytesPerSecond := 0.0
 	if elapsed > 0 {
-		bytesPerSecond = float64(r.transferred) / elapsed
+		bytesPerSecond = float64(r.transferred-baseline.transferred) / elapsed
 	}
-	r.progress(r.relativePath, r.transferred, r.total, bytesPerSecond)
-	r.lastReportAt = now
+	transferred := r.transferred
+	r.mu.Unlock()
+	r.progress(r.relativePath, transferred, r.total, bytesPerSecond)
 }
 
 type progressReader struct {
