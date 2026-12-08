@@ -16,6 +16,8 @@ const (
 	maxBlobVariantEdge  = 512
 )
 
+var errRemoteBlobVariantNotFound = errors.New("服务器缩略图不存在")
+
 func (s *FolderService) UploadThumbnail(rootPath, path, dataURL string, width, height int) error {
 	mediaType, contents, err := decodeThumbnailDataURL(dataURL)
 	if err != nil {
@@ -57,6 +59,15 @@ func (s *FolderService) UploadThumbnail(rootPath, path, dataURL string, width, h
 		Name: gridBlobVariantName, Content: contents, MediaType: mediaType,
 		Width: uint32(width), Height: uint32(height),
 	})
+}
+
+func (s *FolderService) UploadThumbnailIfMissing(rootPath, path, dataURL string, width, height int) error {
+	if _, err := s.GetRemoteThumbnail(rootPath, path); err == nil {
+		return nil
+	} else if !errors.Is(err, errRemoteBlobVariantNotFound) {
+		return err
+	}
+	return s.UploadThumbnail(rootPath, path, dataURL, width, height)
 }
 
 func (s *FolderService) GetRemoteThumbnail(rootPath, path string) (string, error) {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,6 +71,81 @@ func TestUploadThumbnailUsesSyncedEntryBaseline(t *testing.T) {
 	if variant.Name != gridBlobVariantName || variant.MediaType != "image/png" || variant.Width != 1 || variant.Height != 1 {
 		t.Fatalf("variant = %#v", variant)
 	}
+}
+
+func TestUploadThumbnailIfMissingSkipsExistingVariant(t *testing.T) {
+	service, rootPath, imagePath := newThumbnailUploadTestService(t)
+	remote := &recordingFolderRegistrar{getVariant: blobVariant{
+		Name: gridBlobVariantName, Content: []byte("existing"), MediaType: "image/png", Width: 1, Height: 1,
+	}}
+	service.remote = remote
+
+	if err := service.UploadThumbnailIfMissing(rootPath, imagePath, testPNGDataURL, 1, 1); err != nil {
+		t.Fatalf("upload thumbnail if missing: %v", err)
+	}
+	if len(remote.putVariants) != 0 {
+		t.Fatalf("uploaded variants = %#v", remote.putVariants)
+	}
+}
+
+func TestUploadThumbnailIfMissingUploadsAbsentVariant(t *testing.T) {
+	service, rootPath, imagePath := newThumbnailUploadTestService(t)
+	remote := &recordingFolderRegistrar{getVariantErr: errRemoteBlobVariantNotFound}
+	service.remote = remote
+
+	if err := service.UploadThumbnailIfMissing(rootPath, imagePath, testPNGDataURL, 1, 1); err != nil {
+		t.Fatalf("upload thumbnail if missing: %v", err)
+	}
+	if len(remote.putVariants) != 1 {
+		t.Fatalf("uploaded variants = %#v", remote.putVariants)
+	}
+}
+
+func TestUploadThumbnailIfMissingPreservesRemoteErrors(t *testing.T) {
+	service, rootPath, imagePath := newThumbnailUploadTestService(t)
+	remoteError := errors.New("remote unavailable")
+	remote := &recordingFolderRegistrar{getVariantErr: remoteError}
+	service.remote = remote
+
+	err := service.UploadThumbnailIfMissing(rootPath, imagePath, testPNGDataURL, 1, 1)
+	if !errors.Is(err, remoteError) {
+		t.Fatalf("upload thumbnail if missing error = %v", err)
+	}
+	if len(remote.putVariants) != 0 {
+		t.Fatalf("uploaded variants = %#v", remote.putVariants)
+	}
+}
+
+func newThumbnailUploadTestService(t *testing.T) (*FolderService, string, string) {
+	t.Helper()
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	imagePath := filepath.Join(rootPath, "cover.png")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(testPNGDataURL, "data:image/png;base64,"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(imagePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := testStoreDB(t, service).Exec(`UPDATE folders SET remote_folder_id = 'remote-root' WHERE path = ?`, rootPath); err != nil {
+		t.Fatal(err)
+	}
+	_, folderID, err := service.folders.FindFolder(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.entries.SaveEntrySyncBaseline(folderID, "cover.png", "remote-entry", 4, "hash", int64(len(content)), "2026-12-06T12:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	return service, rootPath, imagePath
 }
 
 func TestGetRemoteThumbnailFetchesOnlyBlobVariant(t *testing.T) {

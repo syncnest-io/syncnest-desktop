@@ -1018,7 +1018,7 @@ func mapBlobVariantError(err error, fallback string) error {
 	case connect.CodeUnauthenticated:
 		return errors.New("SyncNest Server 访问令牌无效或已过期")
 	case connect.CodeNotFound:
-		return errors.New("服务器缩略图不存在")
+		return errRemoteBlobVariantNotFound
 	case connect.CodeInvalidArgument:
 		return errors.New("服务器拒绝了缩略图")
 	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:

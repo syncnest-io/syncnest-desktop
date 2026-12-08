@@ -57,7 +57,9 @@ type recordingFolderRegistrar struct {
 	putVariants            []blobVariant
 	putVariantEntryIDs     []string
 	putVariantRevisions    []uint64
+	putVariantErr          error
 	getVariant             blobVariant
+	getVariantErr          error
 	getVariantFolderID     string
 	getVariantPath         string
 	getVariantName         string
@@ -137,6 +139,9 @@ func (r *recordingFolderRegistrar) PutBlobVariant(_ context.Context, entryID str
 	r.putVariantEntryIDs = append(r.putVariantEntryIDs, entryID)
 	r.putVariantRevisions = append(r.putVariantRevisions, revision)
 	r.putVariants = append(r.putVariants, variant)
+	if r.putVariantErr != nil {
+		return r.putVariantErr
+	}
 	return r.err
 }
 
@@ -144,6 +149,9 @@ func (r *recordingFolderRegistrar) GetBlobVariant(_ context.Context, folderID, r
 	r.getVariantFolderID = folderID
 	r.getVariantPath = relativePath
 	r.getVariantName = variantName
+	if r.getVariantErr != nil {
+		return blobVariant{}, r.getVariantErr
+	}
 	if r.err != nil {
 		return blobVariant{}, r.err
 	}

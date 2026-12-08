@@ -244,6 +244,8 @@ class LRUCache<K, V> {
 const thumbnailGenerationLimiter = new TransferLimiter(thumbnailGenerationConcurrency)
 const thumbnailCache = new LRUCache<string, string>(thumbnailCacheLimit)
 const pendingImageThumbnailRequests = new Map<string, Promise<string>>()
+const thumbnailSyncCache = new LRUCache<string, true>(thumbnailCacheLimit)
+const pendingThumbnailSyncs = new Map<string, Promise<void>>()
 
 function thumbnailCacheKey(
   rootPath: string,
@@ -532,6 +534,38 @@ async function createEntryThumbnail(rootPath: string, entry: DirectoryEntry) {
   }
 }
 
+function syncLocalThumbnailIfMissing(
+  rootPath: string,
+  entry: DirectoryEntry,
+  kind: GridPreviewKind,
+  previewSource: string,
+) {
+  if (entry.syncStatus !== 'synced') return
+  const cacheKey = thumbnailCacheKey(rootPath, entry, gridThumbnailWidth, gridThumbnailHeight)
+  if (thumbnailSyncCache.get(cacheKey) || pendingThumbnailSyncs.has(cacheKey)) return
+
+  const request = (async () => {
+    const thumbnail = kind === 'image'
+      ? await loadThumbnailImage(previewSource).then((image) => ({
+          dataURL: previewSource,
+          width: image.naturalWidth,
+          height: image.naturalHeight,
+        }))
+      : await createEntryThumbnail(rootPath, entry)
+    if (!thumbnail) return
+    await FolderService.UploadThumbnailIfMissing(
+      rootPath,
+      entry.path,
+      thumbnail.dataURL,
+      thumbnail.width,
+      thumbnail.height,
+    )
+    thumbnailSyncCache.set(cacheKey, true)
+  })().finally(() => pendingThumbnailSyncs.delete(cacheKey))
+  pendingThumbnailSyncs.set(cacheKey, request)
+  void request.catch(() => undefined)
+}
+
 async function uploadEntryThumbnails(operation: TransferOperation) {
   for (const entry of operation.previewEntries) {
     try {
@@ -758,6 +792,7 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
     const cached = cacheable ? thumbnailCache.get(cacheKey) : undefined
     if (cached) {
       setThumbnail(cached)
+      if (entry.local) syncLocalThumbnailIfMissing(rootPath, entry, kind, cached)
       return
     }
 
@@ -773,12 +808,13 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
         if (!dataURL) return
         if (cacheable) thumbnailCache.set(cacheKey, dataURL)
         if (!cancelled) setThumbnail(dataURL)
+        if (entry.local) syncLocalThumbnailIfMissing(rootPath, entry, kind, dataURL)
       })
       .catch(() => undefined)
     return () => {
       cancelled = true
     }
-  }, [cacheKey, cacheable, entry.local, entry.path, kind, rootPath])
+  }, [cacheKey, cacheable, entry.local, entry.path, entry.syncStatus, kind, rootPath])
 
   if (!thumbnail) return <EntryIcon entry={entry} size={44} />
   if (kind === 'image' || !entry.local) return (

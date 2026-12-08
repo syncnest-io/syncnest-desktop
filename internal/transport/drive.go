@@ -89,6 +89,10 @@ func (s *FolderService) UploadThumbnail(rootPath, path, dataURL string, width, h
 	return s.service.UploadThumbnail(rootPath, path, dataURL, width, height)
 }
 
+func (s *FolderService) UploadThumbnailIfMissing(rootPath, path, dataURL string, width, height int) error {
+	return s.service.UploadThumbnailIfMissing(rootPath, path, dataURL, width, height)
+}
+
 func (s *FolderService) GetRemoteThumbnail(rootPath, path string) (string, error) {
 	return s.service.GetRemoteThumbnail(rootPath, path)
 }

@@ -125,3 +125,7 @@ export function UploadEntry(rootPath: string, path: string): $CancellablePromise
 export function UploadThumbnail(rootPath: string, path: string, dataURL: string, width: number, height: number): $CancellablePromise<void> {
     return $Call.ByID(62490295, rootPath, path, dataURL, width, height);
 }
+
+export function UploadThumbnailIfMissing(rootPath: string, path: string, dataURL: string, width: number, height: number): $CancellablePromise<void> {
+    return $Call.ByID(1675367796, rootPath, path, dataURL, width, height);
+}

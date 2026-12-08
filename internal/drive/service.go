@@ -18,6 +18,7 @@ type Service interface {
 	GetVideoPreviewURL(rootPath, path string) (string, error)
 	ResolveVideoPreview(token string) (string, bool)
 	UploadThumbnail(rootPath, path, dataURL string, width, height int) error
+	UploadThumbnailIfMissing(rootPath, path, dataURL string, width, height int) error
 	GetRemoteThumbnail(rootPath, path string) (string, error)
 	SetSyncHiddenFiles(enabled bool)
 	SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64)
