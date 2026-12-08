@@ -733,7 +733,7 @@ function LoginView({
       <div className="login-drag-region" aria-hidden="true" />
       <section className="login-panel" aria-labelledby="login-title">
         <div className="login-brand">
-          <div className="login-brand-mark"><Cloud size={23} strokeWidth={2.3} /></div>
+          <div className="login-brand-mark"><img src="/brand/syncnest-mark.png" alt="" /></div>
           <div>
             <strong>SyncNest</strong>
             <span>桌面客户端</span>
@@ -2739,7 +2739,7 @@ function App() {
     return (
       <main className="login-shell login-loading" aria-label="正在恢复登录">
         <div className="login-drag-region" aria-hidden="true" />
-        <div className="login-loading-mark"><Cloud size={25} /><RefreshCw className="spin" size={17} /></div>
+        <div className="login-loading-mark"><img src="/brand/syncnest-mark.png" alt="" /><RefreshCw className="spin" size={17} /></div>
       </main>
     )
   }
@@ -2778,7 +2778,7 @@ function App() {
       <aside className="sidebar" onContextMenu={(event) => event.preventDefault()}>
         <div className="window-drag-region" aria-hidden="true" />
         <div className="brand-row">
-          <div className="brand-mark"><Cloud size={17} strokeWidth={2.4} /></div>
+          <div className="brand-mark"><img src="/brand/syncnest-mark.png" alt="" /></div>
           <div className="brand-copy">
             <strong className="brand-name">SyncNest</strong>
             <span className="brand-version">
@@ -3231,7 +3231,7 @@ function App() {
 
                   <div className="update-panel">
                     <div className="update-panel-main">
-                      <div className="update-app-mark"><Cloud size={22} strokeWidth={2.3} /></div>
+                      <div className="update-app-mark"><img src="/brand/syncnest-mark.png" alt="" /></div>
                       <div className="update-details">
                         <strong>SyncNest</strong>
                         <span>版本 {updateStatus ? `v${updateStatus.currentVersion}` : '读取中'}</span>

@@ -28,7 +28,8 @@ button { border: 0; }
 .login-drag-region { position: absolute; inset: 0 0 auto; height: 52px; --wails-draggable: drag; }
 .login-panel { width: min(368px, 100%); padding: 28px; background: #fff; border: 1px solid #d9dee4; border-radius: 7px; box-shadow: 0 10px 28px rgba(28, 35, 43, 0.11); }
 .login-brand { display: flex; align-items: center; gap: 11px; padding-bottom: 22px; border-bottom: 1px solid #eceef1; }
-.login-brand-mark { display: grid; flex: 0 0 42px; place-items: center; width: 42px; height: 42px; color: #fff; background: #1675e5; border-radius: 7px; box-shadow: 0 2px 8px rgba(20, 105, 205, 0.22); }
+.login-brand-mark { display: grid; flex: 0 0 42px; place-items: center; width: 42px; height: 42px; padding: 3px; overflow: hidden; background: #061226; border-radius: 7px; box-shadow: 0 2px 10px rgba(16, 112, 241, 0.3); }
+.login-brand-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .login-brand strong, .login-brand span { display: block; }
 .login-brand strong { margin-bottom: 3px; color: #252a30; font-size: 16px; letter-spacing: 0; }
 .login-brand span { color: #858b93; font-size: 10px; }
@@ -47,7 +48,8 @@ button { border: 0; }
 .login-submit:hover:not(:disabled) { background: #0869d7; }
 .login-submit:disabled { cursor: default; opacity: 0.62; }
 .login-loading { overflow: hidden; }
-.login-loading-mark { position: relative; display: grid; place-items: center; width: 56px; height: 56px; color: #fff; background: #1675e5; border-radius: 7px; box-shadow: 0 7px 20px rgba(20, 105, 205, 0.2); }
+.login-loading-mark { position: relative; display: grid; place-items: center; width: 56px; height: 56px; padding: 4px; color: #fff; background: #061226; border-radius: 7px; box-shadow: 0 7px 20px rgba(16, 112, 241, 0.24); }
+.login-loading-mark > img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .login-loading-mark > svg:last-child { position: absolute; right: -8px; bottom: -8px; padding: 4px; width: 25px; height: 25px; color: #176fc7; background: #fff; border: 1px solid #d9dee4; border-radius: 50%; }
 
 .app-shell {
@@ -72,7 +74,8 @@ button { border: 0; }
 
 .window-drag-region { position: absolute; inset: 0 0 auto 0; height: 52px; --wails-draggable: drag; }
 .brand-row { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 9px; margin-bottom: 15px; color: #20242a; }
-.brand-mark { display: grid; flex: 0 0 28px; place-items: center; width: 28px; height: 28px; color: white; background: #1675e5; border-radius: 7px; box-shadow: 0 2px 8px rgba(20, 105, 205, 0.22); }
+.brand-mark { display: grid; flex: 0 0 28px; place-items: center; width: 28px; height: 28px; padding: 2px; overflow: hidden; background: #061226; border-radius: 7px; box-shadow: 0 2px 8px rgba(16, 112, 241, 0.26); }
+.brand-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .brand-copy { display: grid; min-width: 0; grid-template-rows: 17px 12px; row-gap: 2px; align-content: center; }
 .brand-name { display: block; overflow: hidden; color: #20242a; font-size: 15px; line-height: 17px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .brand-version { display: block; overflow: hidden; color: #7f8790; font-size: 9px; line-height: 12px; font-weight: 500; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
@@ -170,7 +173,8 @@ button { border: 0; }
 .toggle.active > span { transform: translateX(14px); }
 .update-panel { overflow: hidden; }
 .update-panel-main { display: flex; align-items: center; gap: 14px; min-height: 94px; padding: 18px 20px; }
-.update-app-mark { display: grid; flex: 0 0 48px; place-items: center; width: 48px; height: 48px; color: #1769b7; background: #eaf3fb; border-radius: 7px; }
+.update-app-mark { display: grid; flex: 0 0 48px; place-items: center; width: 48px; height: 48px; padding: 4px; overflow: hidden; background: #061226; border-radius: 7px; box-shadow: 0 3px 12px rgba(16, 112, 241, 0.24); }
+.update-app-mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .update-details { flex: 1; min-width: 0; }
 .update-details strong, .update-details span { display: block; }
 .update-details strong { margin-bottom: 6px; color: #252a30; font-size: 14px; font-weight: 650; }
