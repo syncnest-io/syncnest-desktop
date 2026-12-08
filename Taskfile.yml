@@ -1,7 +1,9 @@
 version: '3'
 
 vars:
+  # Keep filesystem/package identifiers lowercase; use PRODUCT_NAME for labels and app bundles.
   APP_NAME: "syncnest"
+  PRODUCT_NAME: "SyncNest"
   APP_VERSION: '{{.APP_VERSION | default "0.1.0"}}'
   BIN_DIR: "bin"
   PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
