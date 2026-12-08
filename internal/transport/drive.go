@@ -81,6 +81,14 @@ func (s *FolderService) GetImageThumbnail(rootPath, path string, maxWidth, maxHe
 	return s.service.GetImageThumbnail(rootPath, path, maxWidth, maxHeight)
 }
 
+func (s *FolderService) GetPreviewThumbnail(rootPath, path string, maxWidth, maxHeight int) (string, error) {
+	return s.service.GetPreviewThumbnail(rootPath, path, maxWidth, maxHeight)
+}
+
+func (s *FolderService) SavePreviewThumbnail(rootPath, path, dataURL string, maxWidth, maxHeight int) error {
+	return s.service.SavePreviewThumbnail(rootPath, path, dataURL, maxWidth, maxHeight)
+}
+
 func (s *FolderService) GetVideoPreviewURL(rootPath, path string) (string, error) {
 	return s.service.GetVideoPreviewURL(rootPath, path)
 }

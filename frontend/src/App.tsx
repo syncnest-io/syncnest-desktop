@@ -243,7 +243,7 @@ class LRUCache<K, V> {
 
 const thumbnailGenerationLimiter = new TransferLimiter(thumbnailGenerationConcurrency)
 const thumbnailCache = new LRUCache<string, string>(thumbnailCacheLimit)
-const pendingImageThumbnailRequests = new Map<string, Promise<string>>()
+const pendingPreviewThumbnailRequests = new Map<string, Promise<string>>()
 const thumbnailSyncCache = new LRUCache<string, true>(thumbnailCacheLimit)
 const pendingThumbnailSyncs = new Map<string, Promise<void>>()
 
@@ -256,7 +256,7 @@ function thumbnailCacheKey(
   return `${entry.local ? 'local' : 'remote'}:${rootPath}:${entry.path}:${entry.size}:${entry.modifiedAt}:${maxWidth}x${maxHeight}`
 }
 
-function requestImageThumbnail(
+function requestPreviewThumbnail(
   rootPath: string,
   entry: DirectoryEntry,
   maxWidth: number,
@@ -267,17 +267,17 @@ function requestImageThumbnail(
   const cached = thumbnailCache.get(cacheKey)
   if (cached) return Promise.resolve(cached)
 
-  const pending = pendingImageThumbnailRequests.get(cacheKey)
+  const pending = pendingPreviewThumbnailRequests.get(cacheKey)
   if (pending) return pending
 
   const request = thumbnailGenerationLimiter
-    .run(() => FolderService.GetImageThumbnail(rootPath, entry.path, maxWidth, maxHeight))
+    .run(() => FolderService.GetPreviewThumbnail(rootPath, entry.path, maxWidth, maxHeight))
     .then((dataURL) => {
       if (dataURL) thumbnailCache.set(cacheKey, dataURL)
       return dataURL
     })
-    .finally(() => pendingImageThumbnailRequests.delete(cacheKey))
-  pendingImageThumbnailRequests.set(cacheKey, request)
+    .finally(() => pendingPreviewThumbnailRequests.delete(cacheKey))
+  pendingPreviewThumbnailRequests.set(cacheKey, request)
   return request
 }
 
@@ -496,28 +496,41 @@ async function createEntryThumbnail(rootPath: string, entry: DirectoryEntry) {
   const kind = gridPreviewKind(entry)
   if (!kind) return null
 
+  const cachedSource = await requestPreviewThumbnail(
+    rootPath,
+    entry,
+    gridThumbnailWidth,
+    gridThumbnailHeight,
+  )
   let source: CanvasImageSource
   let sourceWidth: number
   let sourceHeight: number
   let mediaType: 'image/png' | 'image/jpeg'
-  if (kind === 'image') {
-    const image = await loadThumbnailImage(await requestImageThumbnail(
-      rootPath,
-      entry,
-      gridThumbnailWidth,
-      gridThumbnailHeight,
-    ))
+  if (cachedSource) {
+    const image = await loadThumbnailImage(cachedSource)
+    const expectedMediaType = kind === 'image' ? 'image/png' : 'image/jpeg'
+    if (
+      cachedSource.startsWith(`data:${expectedMediaType};base64,`) &&
+      image.naturalWidth <= gridThumbnailWidth &&
+      image.naturalHeight <= gridThumbnailHeight
+    ) {
+      return {
+        dataURL: cachedSource,
+        width: image.naturalWidth,
+        height: image.naturalHeight,
+      }
+    }
     source = image
     sourceWidth = image.naturalWidth
     sourceHeight = image.naturalHeight
-    mediaType = 'image/png'
   } else {
+    if (kind !== 'video') return null
     const video = await loadThumbnailVideo(await FolderService.GetVideoPreviewURL(rootPath, entry.path))
     source = video
     sourceWidth = video.videoWidth
     sourceHeight = video.videoHeight
-    mediaType = 'image/jpeg'
   }
+  mediaType = kind === 'image' ? 'image/png' : 'image/jpeg'
   if (sourceWidth <= 0 || sourceHeight <= 0) throw new Error('缩略图尺寸无效')
 
   const dimensions = containedDimensions(sourceWidth, sourceHeight, gridThumbnailWidth, gridThumbnailHeight)
@@ -528,8 +541,20 @@ async function createEntryThumbnail(rootPath: string, entry: DirectoryEntry) {
   if (!context) throw new Error('无法创建缩略图画布')
   context.drawImage(source, 0, 0, dimensions.width, dimensions.height)
   if (source instanceof HTMLVideoElement) source.remove()
+  const dataURL = canvas.toDataURL(mediaType, mediaType === 'image/jpeg' ? 0.82 : undefined)
+  try {
+    await FolderService.SavePreviewThumbnail(
+      rootPath,
+      entry.path,
+      dataURL,
+      gridThumbnailWidth,
+      gridThumbnailHeight,
+    )
+  } catch {
+    // A cache write failure must not prevent displaying a generated preview.
+  }
   return {
-    dataURL: canvas.toDataURL(mediaType, mediaType === 'image/jpeg' ? 0.82 : undefined),
+    dataURL,
     ...dimensions,
   }
 }
@@ -537,7 +562,6 @@ async function createEntryThumbnail(rootPath: string, entry: DirectoryEntry) {
 function syncLocalThumbnailIfMissing(
   rootPath: string,
   entry: DirectoryEntry,
-  kind: GridPreviewKind,
   previewSource: string,
 ) {
   if (entry.syncStatus !== 'synced') return
@@ -545,14 +569,11 @@ function syncLocalThumbnailIfMissing(
   if (thumbnailSyncCache.get(cacheKey) || pendingThumbnailSyncs.has(cacheKey)) return
 
   const request = (async () => {
-    const thumbnail = kind === 'image'
-      ? await loadThumbnailImage(previewSource).then((image) => ({
-          dataURL: previewSource,
-          width: image.naturalWidth,
-          height: image.naturalHeight,
-        }))
-      : await createEntryThumbnail(rootPath, entry)
-    if (!thumbnail) return
+    const thumbnail = await loadThumbnailImage(previewSource).then((image) => ({
+      dataURL: previewSource,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+    }))
     await FolderService.UploadThumbnailIfMissing(
       rootPath,
       entry.path,
@@ -785,14 +806,13 @@ function gridPreviewKind(entry: DirectoryEntry): GridPreviewKind | null {
 
 function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: DirectoryEntry; kind: GridPreviewKind }) {
   const cacheKey = thumbnailCacheKey(rootPath, entry, gridThumbnailWidth, gridThumbnailHeight)
-  const cacheable = kind === 'image' || !entry.local
-  const [thumbnail, setThumbnail] = useState(() => cacheable ? thumbnailCache.get(cacheKey) ?? '' : '')
+  const [thumbnail, setThumbnail] = useState(() => thumbnailCache.get(cacheKey) ?? '')
 
   useEffect(() => {
-    const cached = cacheable ? thumbnailCache.get(cacheKey) : undefined
+    const cached = thumbnailCache.get(cacheKey)
     if (cached) {
       setThumbnail(cached)
-      if (entry.local) syncLocalThumbnailIfMissing(rootPath, entry, kind, cached)
+      if (entry.local) syncLocalThumbnailIfMissing(rootPath, entry, cached)
       return
     }
 
@@ -800,24 +820,22 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
     setThumbnail('')
     const request = !entry.local
       ? FolderService.GetRemoteThumbnail(rootPath, entry.path)
-      : kind === 'image'
-      ? requestImageThumbnail(rootPath, entry, gridThumbnailWidth, gridThumbnailHeight)
-      : FolderService.GetVideoPreviewURL(rootPath, entry.path)
+      : createEntryThumbnail(rootPath, entry).then((result) => result?.dataURL ?? '')
     void request
       .then((dataURL) => {
         if (!dataURL) return
-        if (cacheable) thumbnailCache.set(cacheKey, dataURL)
+        thumbnailCache.set(cacheKey, dataURL)
         if (!cancelled) setThumbnail(dataURL)
-        if (entry.local) syncLocalThumbnailIfMissing(rootPath, entry, kind, dataURL)
+        if (entry.local) syncLocalThumbnailIfMissing(rootPath, entry, dataURL)
       })
       .catch(() => undefined)
     return () => {
       cancelled = true
     }
-  }, [cacheKey, cacheable, entry.local, entry.path, entry.syncStatus, kind, rootPath])
+  }, [cacheKey, entry.local, entry.path, entry.syncStatus, kind, rootPath])
 
   if (!thumbnail) return <EntryIcon entry={entry} size={44} />
-  if (kind === 'image' || !entry.local) return (
+  return (
     <img
       className="tile-thumbnail"
       src={thumbnail}
@@ -825,26 +843,6 @@ function GridEntryPreview({ rootPath, entry, kind }: { rootPath: string; entry: 
       draggable={false}
       onError={() => setThumbnail('')}
     />
-  )
-  return (
-    <>
-      <video
-        className="tile-thumbnail"
-        src={thumbnail}
-        preload="metadata"
-        muted
-        playsInline
-        draggable={false}
-        aria-hidden="true"
-        onLoadedMetadata={(event) => {
-          const video = event.currentTarget
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            video.currentTime = Math.min(1, video.duration / 10)
-          }
-        }}
-        onError={() => setThumbnail('')}
-      />
-    </>
   )
 }
 

@@ -15,6 +15,8 @@ type Service interface {
 	ListDirectory(rootPath, path string) (*model.DirectoryListing, error)
 	GetFileDetails(rootPath, path string) (*model.FileDetails, error)
 	GetImageThumbnail(rootPath, path string, maxWidth, maxHeight int) (string, error)
+	GetPreviewThumbnail(rootPath, path string, maxWidth, maxHeight int) (string, error)
+	SavePreviewThumbnail(rootPath, path, dataURL string, maxWidth, maxHeight int) error
 	GetVideoPreviewURL(rootPath, path string) (string, error)
 	ResolveVideoPreview(token string) (string, bool)
 	UploadThumbnail(rootPath, path, dataURL string, width, height int) error

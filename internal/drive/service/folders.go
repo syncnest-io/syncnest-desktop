@@ -75,6 +75,7 @@ type FolderService struct {
 	mu                sync.Mutex
 	remoteChangeMu    sync.Mutex
 	previewMu         sync.Mutex
+	previewCacheMu    sync.Mutex
 	videoPreviews     map[string]videoPreview
 	uploadBandwidth   *bandwidthLimiter
 	downloadBandwidth *bandwidthLimiter

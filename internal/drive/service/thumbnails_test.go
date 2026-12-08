@@ -3,8 +3,10 @@ package service
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -58,6 +60,181 @@ func TestGetImageThumbnailResizesImage(t *testing.T) {
 	if config.Width != 160 || config.Height != 80 {
 		t.Fatalf("thumbnail dimensions = %dx%d, want 160x80", config.Width, config.Height)
 	}
+	cacheItems, err := os.ReadDir(filepath.Join(rootPath, syncNestInternalDirectoryName, previewCacheDirectoryName, previewCacheVersionDirectoryName))
+	if err != nil {
+		t.Fatalf("read preview cache: %v", err)
+	}
+	if len(cacheItems) != 1 || filepath.Ext(cacheItems[0].Name()) != ".png" {
+		t.Fatalf("preview cache items = %#v", cacheItems)
+	}
+}
+
+func TestGetImageThumbnailStoresCacheBesideNestedSource(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	directoryPath := filepath.Join(rootPath, "Documents")
+	imagePath := filepath.Join(directoryPath, "small.png")
+	if err := os.MkdirAll(directoryPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, imagePath, 20, 10)
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.GetPreviewThumbnail(rootPath, imagePath, 176, 128); err != nil {
+		t.Fatalf("get preview thumbnail: %v", err)
+	}
+	cacheDirectory := filepath.Join(directoryPath, syncNestInternalDirectoryName, previewCacheDirectoryName, previewCacheVersionDirectoryName)
+	items, err := os.ReadDir(cacheDirectory)
+	if err != nil {
+		t.Fatalf("read nested preview cache: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("nested preview cache contains %d items, want 1", len(items))
+	}
+	if _, err := os.Stat(filepath.Join(rootPath, syncNestInternalDirectoryName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("root preview cache unexpectedly exists: %v", err)
+	}
+}
+
+func TestPreviewThumbnailCacheInvalidatesWhenSourceChanges(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	imagePath := filepath.Join(rootPath, "image.png")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, imagePath, 20, 10)
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.GetPreviewThumbnail(rootPath, imagePath, 176, 128); err != nil {
+		t.Fatalf("get first preview thumbnail: %v", err)
+	}
+	writeTestPNG(t, imagePath, 30, 10)
+	modifiedAt := time.Now().Add(time.Second)
+	if err := os.Chtimes(imagePath, modifiedAt, modifiedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.GetPreviewThumbnail(rootPath, imagePath, 176, 128); err != nil {
+		t.Fatalf("get changed preview thumbnail: %v", err)
+	}
+	items, err := os.ReadDir(filepath.Join(rootPath, syncNestInternalDirectoryName, previewCacheDirectoryName, previewCacheVersionDirectoryName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("preview cache contains %d items, want 2 versions", len(items))
+	}
+}
+
+func TestSaveAndGetVideoPreviewThumbnail(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	videoPath := filepath.Join(rootPath, "clip.mp4")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(videoPath, []byte("video fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if dataURL, err := service.GetPreviewThumbnail(rootPath, videoPath, 176, 128); err != nil || dataURL != "" {
+		t.Fatalf("uncached video preview = %q, %v", dataURL, err)
+	}
+	dataURL := testJPEGDataURL(t, 160, 90)
+	if err := service.SavePreviewThumbnail(rootPath, videoPath, dataURL, 176, 128); err != nil {
+		t.Fatalf("save video preview: %v", err)
+	}
+	result, err := service.GetPreviewThumbnail(rootPath, videoPath, 176, 128)
+	if err != nil {
+		t.Fatalf("get cached video preview: %v", err)
+	}
+	if result != dataURL {
+		t.Fatal("cached video preview differs from saved data")
+	}
+}
+
+func TestPreviewThumbnailRejectsSymlinkedCacheDirectory(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	imagePath := filepath.Join(rootPath, "image.png")
+	internalPath := filepath.Join(rootPath, syncNestInternalDirectoryName)
+	if err := os.MkdirAll(internalPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, imagePath, 20, 10)
+	if err := os.Symlink(t.TempDir(), filepath.Join(internalPath, previewCacheDirectoryName)); err != nil {
+		t.Skipf("create symlink: %v", err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	if _, err := service.GetPreviewThumbnail(rootPath, imagePath, 176, 128); err == nil || !strings.Contains(err.Error(), "普通文件夹") {
+		t.Fatalf("symlinked cache error = %v", err)
+	}
+}
+
+func TestPreviewCachePruningDoesNotTouchDownloadStaging(t *testing.T) {
+	parentPath := t.TempDir()
+	versionPath := filepath.Join(parentPath, syncNestInternalDirectoryName, previewCacheDirectoryName, previewCacheVersionDirectoryName)
+	downloadPath := filepath.Join(parentPath, syncNestInternalDirectoryName, "download-stale")
+	if err := os.MkdirAll(versionPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(downloadPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldCachePath := filepath.Join(versionPath, "old.png")
+	stagedPath := filepath.Join(downloadPath, "partial.bin")
+	if err := os.WriteFile(oldCachePath, []byte("old cache"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stagedPath, []byte("partial download"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-previewCacheMaxAge - time.Hour)
+	if err := os.Chtimes(oldCachePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	prunePreviewCache(versionPath, "", time.Now())
+	if _, err := os.Stat(oldCachePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old preview cache still exists: %v", err)
+	}
+	if contents, err := os.ReadFile(stagedPath); err != nil || string(contents) != "partial download" {
+		t.Fatalf("download staging changed: %q, %v", contents, err)
+	}
+}
+
+func writeTestPNG(t *testing.T, path string, width, height int) {
+	t.Helper()
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, width, height))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testJPEGDataURL(t *testing.T, width, height int) string {
+	t.Helper()
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, width, height)), nil); err != nil {
+		t.Fatal(err)
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(encoded.Bytes())
 }
 
 func TestGetImageThumbnailRejectsPathOutsideRegisteredRoot(t *testing.T) {

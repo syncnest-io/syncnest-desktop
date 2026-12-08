@@ -36,52 +36,34 @@ var browserImageMediaTypes = map[string]string{
 	".svg":  "image/svg+xml",
 }
 
-// GetImageThumbnail returns a data URL for an image inside a registered root.
+// GetImageThumbnail returns a cached or newly generated data URL for an image.
 func (s *FolderService) GetImageThumbnail(rootPath, path string, maxWidth, maxHeight int) (string, error) {
-	if maxWidth <= 0 || maxWidth > maxThumbnailDimension || maxHeight <= 0 || maxHeight > maxThumbnailDimension {
-		return "", fmt.Errorf("缩略图尺寸必须在 1 到 %d 像素之间", maxThumbnailDimension)
-	}
+	return s.getPreviewThumbnail(rootPath, path, maxWidth, maxHeight, true)
+}
 
-	s.mu.Lock()
-	_, _, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
-	s.mu.Unlock()
+func generateImageThumbnail(path string, maxWidth, maxHeight int) (string, []byte, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", nil, fmt.Errorf("打开图片: %w", err)
 	}
-	if isSyncNestInternalPath(resolvedRoot, resolvedPath) {
-		return "", errors.New("不能为 SyncNest 内部目录生成缩略图")
+	defer file.Close()
+	contents, err := io.ReadAll(io.LimitReader(file, maxThumbnailSourceSize+1))
+	if err != nil {
+		return "", nil, fmt.Errorf("读取图片: %w", err)
 	}
-	if !info.Mode().IsRegular() {
-		return "", errors.New("只能为普通图片文件生成缩略图")
+	if len(contents) > maxThumbnailSourceSize {
+		return "", nil, errors.New("图片过大，无法生成缩略图")
 	}
-	if info.Size() > maxThumbnailSourceSize {
-		return "", errors.New("图片过大，无法生成缩略图")
+	thumbnail, err := resizeImage(contents, maxWidth, maxHeight)
+	if err == nil {
+		return "image/png", thumbnail, nil
 	}
 
-	return withThumbnailGenerationSlot(func() (string, error) {
-		file, err := os.Open(resolvedPath)
-		if err != nil {
-			return "", fmt.Errorf("打开图片: %w", err)
-		}
-		defer file.Close()
-		contents, err := io.ReadAll(io.LimitReader(file, maxThumbnailSourceSize+1))
-		if err != nil {
-			return "", fmt.Errorf("读取图片: %w", err)
-		}
-		if len(contents) > maxThumbnailSourceSize {
-			return "", errors.New("图片过大，无法生成缩略图")
-		}
-		thumbnail, err := resizeImage(contents, maxWidth, maxHeight)
-		if err == nil {
-			return imageDataURL("image/png", thumbnail), nil
-		}
-
-		mediaType, ok := browserImageMediaTypes[strings.ToLower(filepath.Ext(resolvedPath))]
-		if !ok {
-			return "", errors.New("不支持该图片格式的缩略图")
-		}
-		return imageDataURL(mediaType, contents), nil
-	})
+	mediaType, ok := browserImageMediaTypes[strings.ToLower(filepath.Ext(path))]
+	if !ok {
+		return "", nil, errors.New("不支持该图片格式的缩略图")
+	}
+	return mediaType, contents, nil
 }
 
 func withThumbnailGenerationSlot(generate func() (string, error)) (string, error) {

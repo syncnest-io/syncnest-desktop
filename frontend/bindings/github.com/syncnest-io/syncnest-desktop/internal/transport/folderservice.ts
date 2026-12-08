@@ -50,6 +50,10 @@ export function GetImageThumbnail(rootPath: string, path: string, maxWidth: numb
     return $Call.ByID(1500031055, rootPath, path, maxWidth, maxHeight);
 }
 
+export function GetPreviewThumbnail(rootPath: string, path: string, maxWidth: number, maxHeight: number): $CancellablePromise<string> {
+    return $Call.ByID(977650592, rootPath, path, maxWidth, maxHeight);
+}
+
 export function GetRemoteThumbnail(rootPath: string, path: string): $CancellablePromise<string> {
     return $Call.ByID(2247475198, rootPath, path);
 }
@@ -100,6 +104,10 @@ export function RenameEntry(rootPath: string, path: string, name: string): $Canc
 
 export function RenameFolder(remoteFolderID: string, name: string): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(1198749094, remoteFolderID, name);
+}
+
+export function SavePreviewThumbnail(rootPath: string, path: string, dataURL: string, maxWidth: number, maxHeight: number): $CancellablePromise<void> {
+    return $Call.ByID(2174246977, rootPath, path, dataURL, maxWidth, maxHeight);
 }
 
 export function SetClipboardFiles(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
