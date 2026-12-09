@@ -549,8 +549,36 @@ func TestListDirectoryPropagatesLocalDeletionToUnchangedRemoteEntry(t *testing.T
 	).Scan(&tombstones); err != nil {
 		t.Fatal(err)
 	}
+	if tombstones != 1 {
+		t.Fatalf("remaining deletion tombstones = %d, want 1 until remote absence is confirmed", tombstones)
+	}
+
+	listing, err = service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("list stale remote deletion: %v", err)
+	}
+	if len(listing.Entries) != 0 {
+		t.Fatalf("listing stale remote entries = %#v, want deleted entry suppressed", listing.Entries)
+	}
+	if len(remote.entryDeletions) != 1 {
+		t.Fatalf("remote deletions = %#v, want deletion submitted once", remote.entryDeletions)
+	}
+
+	remote.directoryEntries = nil
+	listing, err = service.ListDirectory(rootPath, rootPath)
+	if err != nil {
+		t.Fatalf("confirm remote deletion: %v", err)
+	}
+	if len(listing.Entries) != 0 {
+		t.Fatalf("listing entries after confirmation = %#v, want empty", listing.Entries)
+	}
+	if err := testStoreDB(t, service).QueryRow(
+		`SELECT COUNT(*) FROM file_entries WHERE relative_path = 'notes.txt' AND deleted_at IS NOT NULL`,
+	).Scan(&tombstones); err != nil {
+		t.Fatal(err)
+	}
 	if tombstones != 0 {
-		t.Fatalf("remaining deletion tombstones = %d, want 0", tombstones)
+		t.Fatalf("remaining deletion tombstones after confirmation = %d, want 0", tombstones)
 	}
 }
 

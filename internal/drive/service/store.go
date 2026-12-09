@@ -41,6 +41,12 @@ type indexedEntryDetails struct {
 	indexedAt   string
 }
 
+type deletedEntrySyncState struct {
+	relativePath string
+	name         string
+	entryType    string
+}
+
 type folderMountChange struct {
 	id   int64
 	path string
@@ -364,23 +370,59 @@ func (s *fileEntryStore) ActiveEntrySyncBaseline(folderID int64, relativePath st
 	return baseline, record.EntryType, true, nil
 }
 
-func (s *fileEntryStore) DeletedEntrySyncBaseline(folderID int64, relativePath string) (entrySyncBaseline, string, bool, error) {
+func (s *fileEntryStore) DeletedEntrySyncBaseline(folderID int64, relativePath string) (entrySyncBaseline, string, string, bool, error) {
 	record, err := s.dao.FindOne(context.Background(), &model.FileEntryFilter{
 		FolderID:     dbkit.Eq(folderID),
 		RelativePath: dbkit.Eq(relativePath),
 		DeletedAt:    dbkit.NewF[string]([]string{"%s IS NOT NULL"}),
 	})
 	if dbkit.IsRecordNotFound(err) {
-		return entrySyncBaseline{}, "", false, nil
+		return entrySyncBaseline{}, "", "", false, nil
 	}
 	if err != nil {
-		return entrySyncBaseline{}, "", false, fmt.Errorf("读取已删除条目同步基线: %w", err)
+		return entrySyncBaseline{}, "", "", false, fmt.Errorf("读取已删除条目同步基线: %w", err)
 	}
 	baseline := syncBaseline(record)
 	if baseline.RemoteEntryID == "" || baseline.RemoteRevision == 0 {
-		return entrySyncBaseline{}, record.EntryType, false, nil
+		return entrySyncBaseline{}, record.EntryType, record.SyncStatus, false, nil
 	}
-	return baseline, record.EntryType, true, nil
+	return baseline, record.EntryType, record.SyncStatus, true, nil
+}
+
+func (s *fileEntryStore) DeletedEntriesInDirectory(folderID int64, parentPath string) ([]deletedEntrySyncState, error) {
+	var records []model.FileEntry
+	err := s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		return tx.Where(
+			"folder_id = ? AND parent_path = ? AND deleted_at IS NOT NULL AND remote_entry_id <> '' AND remote_revision > 0",
+			folderID,
+			parentPath,
+		).Find(&records).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("读取待确认删除条目: %w", err)
+	}
+
+	states := make([]deletedEntrySyncState, 0, len(records))
+	for _, record := range records {
+		states = append(states, deletedEntrySyncState{
+			relativePath: record.RelativePath,
+			name:         record.Name,
+			entryType:    record.EntryType,
+		})
+	}
+	return states, nil
+}
+
+func (s *fileEntryStore) SetDeletedEntrySyncStatus(folderID int64, relativePath, status string) error {
+	filter := &model.FileEntryFilter{
+		FolderID:     dbkit.Eq(folderID),
+		RelativePath: dbkit.Eq(relativePath),
+		DeletedAt:    dbkit.NewF[string]([]string{"%s IS NOT NULL"}),
+	}
+	if _, err := s.dao.Update(context.Background(), filter, map[string]any{"sync_status": status}); err != nil {
+		return fmt.Errorf("更新已删除条目同步状态: %w", err)
+	}
+	return nil
 }
 
 func (s *fileEntryStore) AcknowledgeEntryDeletion(folderID int64, relativePath string, directory bool) error {

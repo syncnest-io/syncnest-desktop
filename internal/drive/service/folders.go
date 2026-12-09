@@ -684,6 +684,20 @@ func (s *FolderService) applySyncStatuses(
 	entries []DirectoryEntry,
 	remoteEntries []remoteDirectoryEntry,
 ) ([]DirectoryEntry, error) {
+	parentPath, err := filepath.Rel(resolvedRoot, resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析同步目录相对路径: %w", err)
+	}
+	if parentPath == "." {
+		parentPath = ""
+	} else {
+		parentPath = filepath.ToSlash(parentPath)
+	}
+	deletedEntries, err := s.entries.DeletedEntriesInDirectory(folderID, parentPath)
+	if err != nil {
+		return nil, err
+	}
+
 	remoteByName := make(map[string]remoteDirectoryEntry, len(remoteEntries))
 	for _, entry := range remoteEntries {
 		if isSyncNestInternalName(entry.Name) {
@@ -835,7 +849,7 @@ func (s *FolderService) applySyncStatuses(
 			return nil, fmt.Errorf("解析已删除条目相对路径: %w", err)
 		}
 		relativePath = filepath.ToSlash(relativePath)
-		baseline, entryType, deletedLocally, err := s.entries.DeletedEntrySyncBaseline(folderID, relativePath)
+		baseline, entryType, deletionStatus, deletedLocally, err := s.entries.DeletedEntrySyncBaseline(folderID, relativePath)
 		if err != nil {
 			return nil, err
 		}
@@ -845,11 +859,13 @@ func (s *FolderService) applySyncStatuses(
 				baseline.RemoteRevision == remoteEntry.Revision &&
 				(remoteEntry.IsDirectory || baseline.ContentHash == remoteEntry.ContentHash)
 			if kindMatches && remoteUnchanged {
-				if err := s.remote.DeleteEntry(context.Background(), remoteFolderID, remoteEntry.ID, remoteEntry.Revision); err != nil {
-					return nil, err
-				}
-				if err := s.entries.AcknowledgeEntryDeletion(folderID, relativePath, remoteEntry.IsDirectory); err != nil {
-					return nil, err
+				if deletionStatus != "deleting" {
+					if err := s.remote.DeleteEntry(context.Background(), remoteFolderID, remoteEntry.ID, remoteEntry.Revision); err != nil {
+						return nil, err
+					}
+					if err := s.entries.SetDeletedEntrySyncStatus(folderID, relativePath, "deleting"); err != nil {
+						return nil, err
+					}
 				}
 				continue
 			}
@@ -873,6 +889,18 @@ func (s *FolderService) applySyncStatuses(
 			}(),
 		})
 		addedRemoteNames[remoteEntry.Name] = struct{}{}
+	}
+	for _, deletedEntry := range deletedEntries {
+		if _, stillRemote := remoteByName[deletedEntry.name]; stillRemote {
+			continue
+		}
+		if err := s.entries.AcknowledgeEntryDeletion(
+			folderID,
+			deletedEntry.relativePath,
+			deletedEntry.entryType == "directory",
+		); err != nil {
+			return nil, err
+		}
 	}
 	return entries, nil
 }
