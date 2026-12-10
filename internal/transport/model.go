@@ -47,6 +47,7 @@ type Folder struct {
 	RemoteRevision   uint64 `json:"remoteRevision"`
 	RemoteModifiedAt string `json:"remoteModifiedAt"`
 	Mounted          bool   `json:"mounted"`
+	Available        bool   `json:"available"`
 }
 
 type DirectoryEntry struct {
@@ -156,6 +157,7 @@ func folderFromModel(folder model.Folder) Folder {
 		RemoteRevision:   folder.RemoteRevision,
 		RemoteModifiedAt: folder.RemoteModifiedAt,
 		Mounted:          folder.IsMounted(),
+		Available:        folder.IsAvailable(),
 	}
 }
 

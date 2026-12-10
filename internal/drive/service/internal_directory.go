@@ -17,7 +17,7 @@ func isSyncNestInternalName(name string) bool {
 
 func isSyncNestInternalRelativePath(relativePath string) bool {
 	cleaned := pathpkg.Clean(filepath.ToSlash(relativePath))
-	for _, name := range strings.Split(cleaned, "/") {
+	for name := range strings.SplitSeq(cleaned, "/") {
 		if isSyncNestInternalName(name) {
 			return true
 		}

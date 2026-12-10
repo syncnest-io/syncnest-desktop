@@ -41,6 +41,7 @@ import {
   LockKeyhole,
   LogIn,
   LogOut,
+  Menu,
   Minus,
   Pencil,
   Plus,
@@ -62,6 +63,7 @@ import {
   type DirectoryEntry,
   type FileDetails,
   FolderService,
+  SystemService,
   type Folder as SyncedFolder,
   type ServerStatus,
   UpdateService,
@@ -146,6 +148,7 @@ const preferences = {
   sortField: 'syncnest.sortField',
   sortDirection: 'syncnest.sortDirection',
   serverURL: 'syncnest.serverUrl',
+  showInMenuBar: 'syncnest.showInMenuBar',
 } as const
 
 const defaultServerURL = 'http://127.0.0.1:8081'
@@ -155,6 +158,7 @@ const folderContentsChangedEvent = 'syncnest:folder-contents-changed'
 const externalFilesDroppedEvent = 'syncnest:external-files-dropped'
 const updateAvailableEvent = 'syncnest:update-available'
 const transferProgressEvent = 'syncnest:transfer-progress'
+const openSettingsEvent = 'syncnest:open-settings'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
 const serverCheckMaxAttempts = 2
@@ -998,6 +1002,9 @@ function App() {
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(() => (
     storedBoolean(preferences.autoSync, false)
   ))
+  const [showInMenuBar, setShowInMenuBar] = useState(() => (
+    storedBoolean(preferences.showInMenuBar, true)
+  ))
   const [uploadConcurrency, setUploadConcurrency] = useState(() => (
     storedTransferConcurrency(preferences.uploadConcurrency)
   ))
@@ -1084,7 +1091,7 @@ function App() {
         total + (item.state === 'error' ? 100 : transferItemPercent(item))
       ), 0) / transferQueue.length
   const pasteAvailable = Boolean(entryClipboard) || systemClipboardHasFiles
-  const mountedFolderPaths = folders.filter((folder) => folder.mounted).map((folder) => folder.path)
+  const mountedFolderPaths = folders.filter((folder) => folder.mounted && folder.available).map((folder) => folder.path)
   const mountedFolderPathsKey = mountedFolderPaths.join('\0')
 
   const loadFolders = async () => {
@@ -1100,8 +1107,8 @@ function App() {
   }
 
   useEffect(() => {
-    const selection = folders.find((folder) => folder.mounted && folder.path === selectedRoot)
-      ?? folders.find((folder) => folder.mounted)
+    const selection = folders.find((folder) => folder.mounted && folder.available && folder.path === selectedRoot)
+      ?? folders.find((folder) => folder.mounted && folder.available)
     const nextPath = selection?.path ?? ''
     if (nextPath === selectedRoot) return
     setSelectedRoot(nextPath)
@@ -1110,6 +1117,16 @@ function App() {
     setSelectedEntryPaths([])
     setQuery('')
   }, [folders, selectedRoot])
+
+  useEffect(() => {
+    if (!authSession) return
+    const interval = window.setInterval(() => {
+      void FolderService.ListFolders().then((result) => {
+        setFolders(result ?? [])
+      }).catch(() => undefined)
+    }, serverCheckIntervalMS)
+    return () => window.clearInterval(interval)
+  }, [authSession])
 
   useEffect(() => {
     const serverURL = window.localStorage.getItem(preferences.serverURL) ?? defaultServerURL
@@ -1240,6 +1257,15 @@ function App() {
   }, [autoSyncEnabled])
 
   useEffect(() => {
+    window.localStorage.setItem(preferences.showInMenuBar, String(showInMenuBar))
+    void SystemService.SetMenuBarVisible(showInMenuBar)
+  }, [showInMenuBar])
+
+  useEffect(() => Events.On(openSettingsEvent, () => {
+    setAppView('settings')
+  }), [])
+
+  useEffect(() => {
     window.localStorage.setItem(preferences.uploadConcurrency, String(uploadConcurrency))
     uploadLimiter.current.setLimit(uploadConcurrency)
   }, [uploadConcurrency])
@@ -1277,6 +1303,9 @@ function App() {
   useEffect(() => {
     return Events.On(folderContentsChangedEvent, (event) => {
       const change = event.data as { rootPath?: unknown } | null
+      void FolderService.ListFolders().then((result) => {
+        setFolders(result ?? [])
+      }).catch(() => undefined)
       if (change?.rootPath === selectedRoot) {
         setReloadKey((key) => key + 1)
       }
@@ -1691,7 +1720,7 @@ function App() {
   }
 
   const openRoot = async (folder: SyncedFolder) => {
-    if (!folder.mounted) {
+    if (!folder.mounted || !folder.available) {
       setMountingFolderID(folder.remoteFolderId)
       setError('')
       try {
@@ -2805,13 +2834,13 @@ function App() {
           {folders.map((folder) => (
             <div className="source-row" key={folder.remoteFolderId || folder.path}>
               <button
-                className={`source-item${folder.mounted ? '' : ' unmounted'}${appView === 'browser' && folder.mounted && folder.path === selectedRoot ? ' active' : ''}`}
+                className={`source-item${folder.mounted && folder.available ? '' : ' unmounted'}${appView === 'browser' && folder.mounted && folder.available && folder.path === selectedRoot ? ' active' : ''}`}
                 type="button"
                 onClick={() => void openRoot(folder)}
                 onContextMenu={(event) => showFolderMenu(event, folder)}
-                title={folder.mounted ? folder.path : '未关联本地目录，点击选择目录'}
+                title={folder.mounted && folder.available ? folder.path : folder.mounted ? '本地目录不可用，点击重新关联' : '未关联本地目录，点击选择目录'}
               >
-                {folder.mounted
+                {folder.mounted && folder.available
                   ? <Folder size={17} fill="currentColor" strokeWidth={1.7} />
                   : mountingFolderID === folder.remoteFolderId
                     ? <RefreshCw className="spin" size={16} />
@@ -3022,6 +3051,35 @@ function App() {
                         aria-checked={compactList}
                         aria-label="紧凑列表"
                         onClick={() => setCompactList((value) => !value)}
+                      >
+                        <span />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="settings-section" aria-labelledby="general-settings-title">
+                  <div className="settings-section-heading">
+                    <h2 id="general-settings-title">通用</h2>
+                    <p>控制 SyncNest 在桌面环境中的显示方式。</p>
+                  </div>
+
+                  <div className="settings-group">
+                    <div className="settings-row">
+                      <div className="settings-label">
+                        <Menu size={17} />
+                        <div>
+                          <strong>显示在菜单栏</strong>
+                          <span>在系统菜单栏保留 SyncNest 图标，点击可快速打开应用</span>
+                        </div>
+                      </div>
+                      <button
+                        className={`toggle${showInMenuBar ? ' active' : ''}`}
+                        type="button"
+                        role="switch"
+                        aria-checked={showInMenuBar}
+                        aria-label="显示在菜单栏"
+                        onClick={() => setShowInMenuBar((value) => !value)}
                       >
                         <span />
                       </button>
@@ -3762,7 +3820,7 @@ function App() {
           style={{ left: folderContextMenu.x, top: folderContextMenu.y }}
           onMouseDown={(event) => event.stopPropagation()}
         >
-          {folderContextMenu.folder.mounted && entryClipboard && entryClipboard.rootPath === folderContextMenu.folder.path && (
+          {folderContextMenu.folder.mounted && folderContextMenu.folder.available && entryClipboard && entryClipboard.rootPath === folderContextMenu.folder.path && (
             <>
               <button
                 type="button"
@@ -3775,7 +3833,7 @@ function App() {
               <div className="context-separator" />
             </>
           )}
-          {folderContextMenu.folder.mounted ? (
+          {folderContextMenu.folder.mounted && folderContextMenu.folder.available ? (
             <button
               type="button"
               role="menuitem"

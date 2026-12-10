@@ -91,6 +91,21 @@ func (s *folderStore) ListFolders() ([]Folder, error) {
 	return folders, nil
 }
 
+func (s *folderStore) ListFoldersWithAvailability() ([]Folder, error) {
+	folders, err := s.ListFolders()
+	if err != nil {
+		return nil, err
+	}
+	for index := range folders {
+		if !folders[index].IsMounted() {
+			continue
+		}
+		info, statErr := os.Stat(folders[index].Path)
+		folders[index].Available = statErr == nil && info.IsDir()
+	}
+	return folders, nil
+}
+
 func (s *folderStore) FindFolder(path string) (Folder, int64, error) {
 	record, err := s.dao.FindOne(context.Background(), &model.FolderFilter{Path: dbkit.Eq(path)})
 	if dbkit.IsRecordNotFound(err) {

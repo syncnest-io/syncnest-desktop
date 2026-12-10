@@ -2950,6 +2950,44 @@ func TestFolderWatcherTracksFileChanges(t *testing.T) {
 	})
 }
 
+func TestFolderWatcherMarksMissingRootUnavailableWithoutDeletingEntries(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := filepath.Join(rootPath, "keep.txt")
+	if err := os.WriteFile(filePath, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	service := newTestFolderService(t, tempDir)
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+	watcher, err := newFolderWatcher(service)
+	if err != nil {
+		t.Fatalf("start watcher: %v", err)
+	}
+	service.watcher = watcher
+	t.Cleanup(watcher.close)
+
+	if err := os.RemoveAll(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	waitForIndex(t, func() bool {
+		folders, listErr := service.ListFolders()
+		if listErr != nil || len(folders) != 1 || folders[0].Available {
+			return false
+		}
+		var deletedAt sql.NullString
+		queryErr := testStoreDB(t, service).QueryRow(
+			`SELECT deleted_at FROM file_entries WHERE relative_path = 'keep.txt'`,
+		).Scan(&deletedAt)
+		return queryErr == nil && !deletedAt.Valid
+	})
+}
+
 func waitForIndex(t *testing.T, condition func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

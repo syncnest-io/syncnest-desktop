@@ -3,10 +3,12 @@
 
 import * as AuthService from "./authservice.js";
 import * as FolderService from "./folderservice.js";
+import * as SystemService from "./systemservice.js";
 import * as UpdateService from "./updateservice.js";
 export {
     AuthService,
     FolderService,
+    SystemService,
     UpdateService
 };
 

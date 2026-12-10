@@ -60,10 +60,7 @@ func (l *bandwidthLimiter) reserve(bytes int64, now time.Time) (time.Duration, <
 		l.nextAvailable = now
 	}
 	start := l.nextAvailable
-	duration := time.Duration(float64(bytes) / float64(l.bytesPerSecond) * float64(time.Second))
-	if duration < time.Nanosecond {
-		duration = time.Nanosecond
-	}
+	duration := max(time.Duration(float64(bytes)/float64(l.bytesPerSecond)*float64(time.Second)), time.Nanosecond)
 	l.nextAvailable = l.nextAvailable.Add(duration)
 	return start.Sub(now), l.changed
 }

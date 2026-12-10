@@ -260,7 +260,7 @@ func (s *FolderService) ListFolders() ([]Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.folders.ListFolders()
+	return s.folders.ListFoldersWithAvailability()
 }
 
 // RefreshFolders reconciles the local folder list with the server's authoritative roots.
@@ -268,7 +268,7 @@ func (s *FolderService) RefreshFolders() ([]Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.remote == nil {
-		return s.folders.ListFolders()
+		return s.folders.ListFoldersWithAvailability()
 	}
 	remoteFolders, err := s.remote.ListFolders(context.Background())
 	if err != nil {
@@ -283,7 +283,7 @@ func (s *FolderService) RefreshFolders() ([]Folder, error) {
 			s.watcher.removeRoot(folder.id)
 		}
 	}
-	return s.folders.ListFolders()
+	return s.folders.ListFoldersWithAvailability()
 }
 
 // RenameFolder updates the shared server name without renaming the directory on disk.
@@ -323,6 +323,8 @@ func (s *FolderService) RenameFolder(remoteFolderID, name string) (*Folder, erro
 	folder.Name = renamed.Name
 	folder.RemoteRevision = renamed.Revision
 	folder.RemoteModifiedAt = renamed.ModifiedAt.Format(time.RFC3339Nano)
+	info, statErr := os.Stat(folder.Path)
+	folder.Available = statErr == nil && info.IsDir()
 	return &folder, nil
 }
 
@@ -2228,6 +2230,7 @@ func (s *FolderService) mountFolder(remoteFolderID, path string) (*Folder, error
 	if s.watcher != nil {
 		_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
 	}
+	folder.Available = true
 	return &folder, nil
 }
 
@@ -2258,6 +2261,7 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		if s.watcher != nil {
 			_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
 		}
+		folder.Available = true
 		return &folder, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -2290,6 +2294,7 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 	if s.watcher != nil {
 		_ = s.watcher.addRoot(folderID, folder.Path, resolvedPath)
 	}
+	folder.Available = true
 	return &folder, nil
 }
 

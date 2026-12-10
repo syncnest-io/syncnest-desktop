@@ -17,11 +17,16 @@ type Folder struct {
 	RemoteRevision     uint64         `gorm:"column:remote_revision"`
 	RemoteModifiedAt   string         `gorm:"column:remote_modified_at"`
 	RemoteChangeCursor uint64         `gorm:"column:remote_change_cursor;not null;default:0"`
+	Available          bool           `gorm:"-"`
 }
 
 func (Folder) TableName() string { return "folders" }
 
 func (f Folder) IsMounted() bool { return f.Path != "" }
+
+// IsAvailable reports whether the associated local path was present during the
+// most recent folder health check. Detached folders are never available.
+func (f Folder) IsAvailable() bool { return f.IsMounted() && f.Available }
 
 type FolderFilter struct {
 	ID             db.F[int64]

@@ -215,8 +215,6 @@ func (w *folderWatcher) rescan(root watchedRoot, generation uint64) {
 	info, statErr := os.Stat(root.Path)
 	if statErr == nil && info.IsDir() {
 		_ = w.service.replaceFolderIndex(root.folderID, root.Path)
-	} else {
-		_ = w.service.markFolderEntriesDeleted(root.folderID)
 	}
 	w.service.mu.Unlock()
 

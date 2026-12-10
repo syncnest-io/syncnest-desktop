@@ -66,6 +66,7 @@ export interface Folder {
     "remoteRevision": number;
     "remoteModifiedAt": string;
     "mounted": boolean;
+    "available": boolean;
 }
 
 export interface MoveEntryResult {
