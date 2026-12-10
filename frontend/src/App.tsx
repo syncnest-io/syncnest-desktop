@@ -2845,7 +2845,7 @@ function App() {
                   : mountingFolderID === folder.remoteFolderId
                     ? <RefreshCw className="spin" size={16} />
                     : <CloudDownload size={17} strokeWidth={1.8} />}
-                <span>{folder.name}</span>
+                <span>{folder.name}{folder.mounted && !folder.available ? '（本地目录不可用）' : ''}</span>
               </button>
             </div>
           ))}
@@ -3856,7 +3856,7 @@ function App() {
               {mountingFolderID === folderContextMenu.folder.remoteFolderId
                 ? <RefreshCw className="spin" size={15} />
                 : <CloudDownload size={15} />}
-              关联本地目录
+              {folderContextMenu.folder.mounted ? '重新关联本地目录' : '关联本地目录'}
             </button>
           )}
           <div className="context-separator" />

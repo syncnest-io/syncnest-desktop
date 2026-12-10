@@ -4,7 +4,6 @@ import (
 	"embed"
 	"log"
 	"net/http"
-	"runtime"
 	"strings"
 
 	"github.com/samber/do/v2"
@@ -16,11 +15,13 @@ import (
 	"github.com/syncnest-io/syncnest-desktop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
-	"github.com/wailsapp/wails/v3/pkg/icons"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
+
+//go:embed frontend/public/brand/syncnest-mark.png
+var menuBarIcon []byte
 
 func previewAssetHandler(assetFiles http.Handler, resolve func(string) (string, bool)) http.Handler {
 	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -67,7 +68,7 @@ func main() {
 			Handler: assetHandler,
 		},
 		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 	})
 	do.ProvideValue(injector, app)
@@ -115,26 +116,35 @@ func main() {
 		EnableFileDrop:   true,
 	})
 
-	menuBar := app.SystemTray.New()
-	if runtime.GOOS == "darwin" {
-		menuBar.SetTemplateIcon(icons.SystrayMacTemplate)
-	} else {
-		menuBar.SetIcon(icons.SystrayLight)
+	var quitting bool
+	showWindow := func() {
+		window.Show().Focus()
 	}
+	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		if quitting {
+			return
+		}
+		window.Hide()
+		event.Cancel()
+	})
+
+	menuBar := app.SystemTray.New()
+	menuBar.SetIcon(menuBarIcon).SetIconPosition(application.NSImageOnly)
 	menuBar.SetTooltip(appConfig.Name)
 	menuBar.OnClick(func() {
-		window.Show().Focus()
+		showWindow()
 	})
 	menu := app.Menu.New()
 	menu.Add("打开 SyncNest").OnClick(func(ctx *application.Context) {
-		window.Show().Focus()
+		showWindow()
 	})
 	menu.Add("设置").OnClick(func(ctx *application.Context) {
-		window.Show().Focus()
+		showWindow()
 		app.Event.Emit("syncnest:open-settings", nil)
 	})
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(ctx *application.Context) {
+		quitting = true
 		app.Quit()
 	})
 	menuBar.SetMenu(menu)

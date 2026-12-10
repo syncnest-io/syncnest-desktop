@@ -778,21 +778,24 @@ func (r *serverFolderRegistrar) uploadFile(
 	if err != nil {
 		return remoteDirectoryEntry{}, mapUploadError(err)
 	}
-	if prepared.GetUploadId() == "" || prepared.GetUploadUrl() == "" {
+	if prepared.GetUploadId() == "" || (!prepared.GetUploadSkipped() && prepared.GetUploadUrl() == "") {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回有效的上传会话")
 	}
 
-	status, err := r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType, relativePath, progress, limiter)
-	if status == http.StatusUnauthorized {
-		token, refreshErr := r.credentials.ForceRefresh(requestContext)
-		if refreshErr != nil {
-			return remoteDirectoryEntry{}, refreshErr
-		}
+	var status int
+	if !prepared.GetUploadSkipped() {
 		status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType, relativePath, progress, limiter)
-	}
-	if err != nil {
-		_ = callAbortUpload(requestContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
-		return remoteDirectoryEntry{}, mapFileHTTPError("上传文件", status, err)
+		if status == http.StatusUnauthorized {
+			token, refreshErr := r.credentials.ForceRefresh(requestContext)
+			if refreshErr != nil {
+				return remoteDirectoryEntry{}, refreshErr
+			}
+			status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType, relativePath, progress, limiter)
+		}
+		if err != nil {
+			_ = callAbortUpload(requestContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
+			return remoteDirectoryEntry{}, mapFileHTTPError("上传文件", status, err)
+		}
 	}
 
 	completed, err := callCompleteUpload(requestContext, client, token, &desktopv1.CompleteUploadRequest{UploadId: prepared.GetUploadId()})

@@ -131,6 +131,8 @@ type uploadTestDesktopService struct {
 	uploads       map[string]*uploadedFile
 	completeErr   error
 	abortCalls    int
+	skipUpload    bool
+	putCalls      int
 }
 
 func (s *uploadTestDesktopService) AddDirectory(ctx context.Context, request *desktopv1.AddDirectoryRequest) (*desktopv1.AddDirectoryResponse, error) {
@@ -199,7 +201,11 @@ func (s *uploadTestDesktopService) PrepareUpload(ctx context.Context, metadata *
 	}
 	uploadID := fmt.Sprintf("upload-%d", len(s.uploads)+1)
 	s.uploads[uploadID] = &file
-	return &desktopv1.PrepareUploadResponse{UploadId: uploadID, UploadUrl: "/files/uploads/" + uploadID}, nil
+	uploadURL := "/files/uploads/" + uploadID
+	if s.skipUpload {
+		uploadURL = ""
+	}
+	return &desktopv1.PrepareUploadResponse{UploadId: uploadID, UploadUrl: uploadURL, UploadSkipped: s.skipUpload}, nil
 }
 
 func (s *uploadTestDesktopService) CompleteUpload(ctx context.Context, request *desktopv1.CompleteUploadRequest) (*desktopv1.CompleteUploadResponse, error) {
@@ -709,6 +715,23 @@ func TestServerFolderRegistrarUpdatesUsingStoredBaseline(t *testing.T) {
 	}
 }
 
+func TestServerFolderRegistrarSkipsDataUploadWhenServerReusesContent(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "reused.txt")
+	content := []byte("already stored")
+	if err := os.WriteFile(filePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := &uploadTestDesktopService{wantToken: "access-token", skipUpload: true}
+	registrar := newUploadTestRegistrar(t, service)
+	result, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("upload reused file: %v", err)
+	}
+	if result.Files != 1 || len(service.files) != 1 || service.putCalls != 0 {
+		t.Fatalf("result = %#v, files = %#v, put calls = %d", result, service.files, service.putCalls)
+	}
+}
+
 func TestServerFolderRegistrarDoesNotAbortAfterCompletionError(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "commit-lost.txt")
 	if err := os.WriteFile(filePath, []byte("committed content"), 0o600); err != nil {
@@ -835,6 +858,7 @@ func newUploadTestRegistrar(t *testing.T, service *uploadTestDesktopService) *se
 	t.Helper()
 	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
 	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		service.putCalls++
 		if request.Method != http.MethodPut || request.Header.Get("Authorization") != "Bearer "+service.wantToken {
 			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
 		}

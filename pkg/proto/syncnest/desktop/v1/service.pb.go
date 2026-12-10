@@ -255,8 +255,11 @@ type PrepareUploadResponse struct {
 	UploadId string                 `protobuf:"bytes,1,opt,name=upload_id,json=uploadId,proto3" json:"upload_id,omitempty"`
 	// Relative HTTP URL on the desktop endpoint. The request body is the raw
 	// file content and must include the same bearer token used for RPC calls.
-	UploadUrl     string                 `protobuf:"bytes,2,opt,name=upload_url,json=uploadUrl,proto3" json:"upload_url,omitempty"`
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	UploadUrl string                 `protobuf:"bytes,2,opt,name=upload_url,json=uploadUrl,proto3" json:"upload_url,omitempty"`
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// True when the server already has the requested content and the client
+	// should skip the HTTP PUT and only complete the upload session.
+	UploadSkipped bool `protobuf:"varint,4,opt,name=upload_skipped,json=uploadSkipped,proto3" json:"upload_skipped,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -310,6 +313,13 @@ func (x *PrepareUploadResponse) GetExpiresAt() *timestamppb.Timestamp {
 		return x.ExpiresAt
 	}
 	return nil
+}
+
+func (x *PrepareUploadResponse) GetUploadSkipped() bool {
+	if x != nil {
+		return x.UploadSkipped
+	}
+	return false
 }
 
 type CompleteUploadRequest struct {
@@ -1754,13 +1764,14 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x11expected_revision\x18\b \x01(\x04R\x10expectedRevision\x12*\n" +
 	"\x11expected_entry_id\x18\t \x01(\tR\x0fexpectedEntryId\x122\n" +
 	"\x15expected_content_hash\x18\n" +
-	" \x01(\tR\x13expectedContentHash\"\x8e\x01\n" +
+	" \x01(\tR\x13expectedContentHash\"\xb5\x01\n" +
 	"\x15PrepareUploadResponse\x12\x1b\n" +
 	"\tupload_id\x18\x01 \x01(\tR\buploadId\x12\x1d\n" +
 	"\n" +
 	"upload_url\x18\x02 \x01(\tR\tuploadUrl\x129\n" +
 	"\n" +
-	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"4\n" +
+	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12%\n" +
+	"\x0eupload_skipped\x18\x04 \x01(\bR\ruploadSkipped\"4\n" +
 	"\x15CompleteUploadRequest\x12\x1b\n" +
 	"\tupload_id\x18\x01 \x01(\tR\buploadId\"O\n" +
 	"\x16CompleteUploadResponse\x125\n" +
