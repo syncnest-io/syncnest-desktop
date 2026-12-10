@@ -169,6 +169,7 @@ const maxTransferConcurrency = 8
 const defaultTransferSpeedLimitKB = 128
 const maxTransferSpeedLimitKB = 1024 ** 2
 const bytesPerKiB = 1024
+const platformClassName = System.IsMac() ? ' platform-mac' : ''
 const sortFields: Array<{ value: SortField; label: string }> = [
   { value: 'name', label: '名称' },
   { value: 'kind', label: '种类' },
@@ -733,7 +734,7 @@ function LoginView({
   }
 
   return (
-    <main className="login-shell">
+    <main className={`login-shell${platformClassName}`}>
       <div className="login-drag-region" aria-hidden="true" />
       <section className="login-panel" aria-labelledby="login-title">
         <div className="login-brand">
@@ -2766,7 +2767,7 @@ function App() {
 
   if (authLoading) {
     return (
-      <main className="login-shell login-loading" aria-label="正在恢复登录">
+      <main className={`login-shell login-loading${platformClassName}`} aria-label="正在恢复登录">
         <div className="login-drag-region" aria-hidden="true" />
         <div className="login-loading-mark"><img src="/brand/syncnest-mark.png" alt="" /><RefreshCw className="spin" size={17} /></div>
       </main>
@@ -2803,7 +2804,7 @@ function App() {
   )
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${platformClassName}`}>
       <aside className="sidebar" onContextMenu={(event) => event.preventDefault()}>
         <div className="window-drag-region" aria-hidden="true" />
         <div className="brand-row">

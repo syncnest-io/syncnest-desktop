@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"net/http"
+	"runtime"
 	"strings"
 
 	"github.com/samber/do/v2"
@@ -107,6 +108,9 @@ func main() {
 		MinWidth:  760,
 		MinHeight: 520,
 		Mac: application.MacWindow{
+			// macOS uses the native drag area. The matching frontend drag
+			// regions are disabled there to avoid starting a second drag through
+			// the asynchronous Wails bridge for the same mouse gesture.
 			InvisibleTitleBarHeight: 52,
 			Backdrop:                application.MacBackdropTranslucent,
 			TitleBar:                application.MacTitleBarHiddenInset,
@@ -118,7 +122,9 @@ func main() {
 
 	var quitting bool
 	showWindow := func() {
-		window.Show().Focus()
+		window.UnMinimise()
+		window.Show()
+		window.Focus()
 	}
 	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 		if quitting {
@@ -129,7 +135,12 @@ func main() {
 	})
 
 	menuBar := app.SystemTray.New()
-	menuBar.SetIcon(menuBarIcon).SetIconPosition(application.NSImageOnly)
+	if runtime.GOOS == "darwin" {
+		menuBar.SetTemplateIcon(menuBarIcon)
+	} else {
+		menuBar.SetIcon(menuBarIcon)
+	}
+	menuBar.SetIconPosition(application.NSImageOnly)
 	menuBar.SetTooltip(appConfig.Name)
 	menuBar.OnClick(func() {
 		showWindow()
