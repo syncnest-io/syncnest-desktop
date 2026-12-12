@@ -34,6 +34,15 @@ const (
 	// DesktopAuthServiceChangePasswordProcedure is the procedure name of the DesktopAuthService's
 	// ChangePassword RPC.
 	DesktopAuthServiceChangePasswordProcedure = "/syncnest.desktop.v1.DesktopAuthService/ChangePassword"
+	// DesktopAuthServiceListSessionsProcedure is the procedure name of the DesktopAuthService's
+	// ListSessions RPC.
+	DesktopAuthServiceListSessionsProcedure = "/syncnest.desktop.v1.DesktopAuthService/ListSessions"
+	// DesktopAuthServiceRevokeSessionProcedure is the procedure name of the DesktopAuthService's
+	// RevokeSession RPC.
+	DesktopAuthServiceRevokeSessionProcedure = "/syncnest.desktop.v1.DesktopAuthService/RevokeSession"
+	// DesktopAuthServiceRevokeOtherSessionsProcedure is the procedure name of the DesktopAuthService's
+	// RevokeOtherSessions RPC.
+	DesktopAuthServiceRevokeOtherSessionsProcedure = "/syncnest.desktop.v1.DesktopAuthService/RevokeOtherSessions"
 	// DesktopAuthServiceLogoutProcedure is the procedure name of the DesktopAuthService's Logout RPC.
 	DesktopAuthServiceLogoutProcedure = "/syncnest.desktop.v1.DesktopAuthService/Logout"
 )
@@ -67,6 +76,27 @@ var (
 			Procedure:  DesktopAuthServiceChangePasswordProcedure,
 		}
 	})
+	desktopAuthServiceListSessionsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("ListSessions"),
+			Procedure:  DesktopAuthServiceListSessionsProcedure,
+		}
+	})
+	desktopAuthServiceRevokeSessionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("RevokeSession"),
+			Procedure:  DesktopAuthServiceRevokeSessionProcedure,
+		}
+	})
+	desktopAuthServiceRevokeOtherSessionsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("RevokeOtherSessions"),
+			Procedure:  DesktopAuthServiceRevokeOtherSessionsProcedure,
+		}
+	})
 	desktopAuthServiceLogoutSpec = sync.OnceValue(func() connect.Spec {
 		return connect.Spec{
 			StreamType: connect.StreamTypeUnary,
@@ -82,6 +112,9 @@ type DesktopAuthServiceClient interface {
 	RefreshToken(context.Context, *DesktopAuthServiceRefreshTokenRequest) (*DesktopAuthServiceRefreshTokenResponse, error)
 	GetCurrentUser(context.Context, *DesktopAuthServiceGetCurrentUserRequest) (*DesktopAuthServiceGetCurrentUserResponse, error)
 	ChangePassword(context.Context, *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error)
+	ListSessions(context.Context, *DesktopAuthServiceListSessionsRequest) (*DesktopAuthServiceListSessionsResponse, error)
+	RevokeSession(context.Context, *DesktopAuthServiceRevokeSessionRequest) (*DesktopAuthServiceRevokeSessionResponse, error)
+	RevokeOtherSessions(context.Context, *DesktopAuthServiceRevokeOtherSessionsRequest) (*DesktopAuthServiceRevokeOtherSessionsResponse, error)
 	Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error)
 }
 
@@ -98,6 +131,9 @@ type DesktopAuthServiceHandler interface {
 	RefreshToken(context.Context, *DesktopAuthServiceRefreshTokenRequest) (*DesktopAuthServiceRefreshTokenResponse, error)
 	GetCurrentUser(context.Context, *DesktopAuthServiceGetCurrentUserRequest) (*DesktopAuthServiceGetCurrentUserResponse, error)
 	ChangePassword(context.Context, *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error)
+	ListSessions(context.Context, *DesktopAuthServiceListSessionsRequest) (*DesktopAuthServiceListSessionsResponse, error)
+	RevokeSession(context.Context, *DesktopAuthServiceRevokeSessionRequest) (*DesktopAuthServiceRevokeSessionResponse, error)
+	RevokeOtherSessions(context.Context, *DesktopAuthServiceRevokeOtherSessionsRequest) (*DesktopAuthServiceRevokeOtherSessionsResponse, error)
 	Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error)
 }
 
@@ -110,6 +146,9 @@ func RegisterDesktopAuthServiceHandler(server *connect.Server, svc DesktopAuthSe
 		connect.Method{Spec: desktopAuthServiceRefreshTokenSpec(), Handler: adapter.refreshToken},
 		connect.Method{Spec: desktopAuthServiceGetCurrentUserSpec(), Handler: adapter.getCurrentUser},
 		connect.Method{Spec: desktopAuthServiceChangePasswordSpec(), Handler: adapter.changePassword},
+		connect.Method{Spec: desktopAuthServiceListSessionsSpec(), Handler: adapter.listSessions},
+		connect.Method{Spec: desktopAuthServiceRevokeSessionSpec(), Handler: adapter.revokeSession},
+		connect.Method{Spec: desktopAuthServiceRevokeOtherSessionsSpec(), Handler: adapter.revokeOtherSessions},
 		connect.Method{Spec: desktopAuthServiceLogoutSpec(), Handler: adapter.logout},
 	)
 }
@@ -131,6 +170,18 @@ func (UnimplementedDesktopAuthServiceHandler) GetCurrentUser(context.Context, *D
 
 func (UnimplementedDesktopAuthServiceHandler) ChangePassword(context.Context, *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.ChangePassword is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) ListSessions(context.Context, *DesktopAuthServiceListSessionsRequest) (*DesktopAuthServiceListSessionsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.ListSessions is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) RevokeSession(context.Context, *DesktopAuthServiceRevokeSessionRequest) (*DesktopAuthServiceRevokeSessionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.RevokeSession is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) RevokeOtherSessions(context.Context, *DesktopAuthServiceRevokeOtherSessionsRequest) (*DesktopAuthServiceRevokeOtherSessionsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.RevokeOtherSessions is not implemented")
 }
 
 func (UnimplementedDesktopAuthServiceHandler) Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error) {
@@ -168,6 +219,30 @@ func (c *desktopAuthServiceClient) GetCurrentUser(ctx context.Context, req *Desk
 func (c *desktopAuthServiceClient) ChangePassword(ctx context.Context, req *DesktopAuthServiceChangePasswordRequest) (*DesktopAuthServiceChangePasswordResponse, error) {
 	var res DesktopAuthServiceChangePasswordResponse
 	if err := c.client.CallUnary(ctx, desktopAuthServiceChangePasswordSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) ListSessions(ctx context.Context, req *DesktopAuthServiceListSessionsRequest) (*DesktopAuthServiceListSessionsResponse, error) {
+	var res DesktopAuthServiceListSessionsResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceListSessionsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) RevokeSession(ctx context.Context, req *DesktopAuthServiceRevokeSessionRequest) (*DesktopAuthServiceRevokeSessionResponse, error) {
+	var res DesktopAuthServiceRevokeSessionResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceRevokeSessionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) RevokeOtherSessions(ctx context.Context, req *DesktopAuthServiceRevokeOtherSessionsRequest) (*DesktopAuthServiceRevokeOtherSessionsResponse, error) {
+	var res DesktopAuthServiceRevokeOtherSessionsResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceRevokeOtherSessionsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -225,6 +300,42 @@ func (h desktopAuthServiceHandler) changePassword(ctx context.Context, _ connect
 		return err
 	}
 	res, err := h.svc.ChangePassword(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) listSessions(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req DesktopAuthServiceListSessionsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListSessions(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) revokeSession(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req DesktopAuthServiceRevokeSessionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RevokeSession(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) revokeOtherSessions(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req DesktopAuthServiceRevokeOtherSessionsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RevokeOtherSessions(ctx, &req)
 	if err != nil {
 		return err
 	}

@@ -22,6 +22,10 @@ export function CheckServerStatus(): $CancellablePromise<$models.ServerStatus> {
     return $Call.ByID(3946835355);
 }
 
+export function ListDeviceSessions(): $CancellablePromise<$models.DeviceSession[] | null> {
+    return $Call.ByID(3277842625);
+}
+
 export function Login(serverURL: string, username: string, password: string): $CancellablePromise<$models.AuthSession | null> {
     return $Call.ByID(2262922299, serverURL, username, password);
 }
@@ -32,4 +36,12 @@ export function Logout(): $CancellablePromise<void> {
 
 export function RestoreSession(serverURL: string): $CancellablePromise<$models.AuthSession | null> {
     return $Call.ByID(2418793592, serverURL);
+}
+
+export function RevokeDeviceSession(sessionID: string): $CancellablePromise<void> {
+    return $Call.ByID(2570125834, sessionID);
+}
+
+export function RevokeOtherDeviceSessions(): $CancellablePromise<$models.AuthSession | null> {
+    return $Call.ByID(2754925277);
 }

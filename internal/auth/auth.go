@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/samber/do/v2"
 	"github.com/syncnest-io/syncnest-desktop/internal/config"
+	"github.com/syncnest-io/syncnest-desktop/internal/update"
 	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -170,9 +173,13 @@ func (s *AuthService) Login(serverURL, username, password string) (*AuthSession,
 
 	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
 	defer cancel()
+	deviceName, platform, appVersion := loginDeviceMetadata()
 	response, err := s.newClient(normalizedURL).Login(ctx, &desktopv1.DesktopAuthServiceLoginRequest{
-		Username: username,
-		Password: password,
+		Username:   username,
+		Password:   password,
+		DeviceName: deviceName,
+		Platform:   platform,
+		AppVersion: appVersion,
 	})
 	if err != nil {
 		return nil, desktopAuthError(err, "登录失败")
@@ -324,6 +331,189 @@ func (s *AuthService) ChangePassword(currentPassword, newPassword string) (*Auth
 		return nil, errors.New("密码已修改，但无法将新的登录信息保存到系统安全存储")
 	}
 	return session, nil
+}
+
+// ListSessions returns every active device session for the signed-in user.
+func (s *AuthService) ListSessions() ([]DeviceSession, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
+	defer cancel()
+	serverURL, accessToken, err := s.sessionRequestCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	list := func(token string) ([]*desktopv1.DesktopSession, error) {
+		requestContext, callInfo := connect.NewClientContext(ctx)
+		callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+		response, err := s.newClient(serverURL).ListSessions(requestContext, &desktopv1.DesktopAuthServiceListSessionsRequest{})
+		if err != nil {
+			return nil, err
+		}
+		return response.GetSessions(), nil
+	}
+	sessions, err := list(accessToken)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		refreshedToken, refreshErr := s.ForceRefresh(ctx)
+		if refreshErr != nil {
+			return nil, refreshErr
+		}
+		sessions, err = list(refreshedToken)
+	}
+	if err != nil {
+		return nil, sessionManagementError(err, "读取设备会话失败")
+	}
+
+	result := make([]DeviceSession, 0, len(sessions))
+	for _, session := range sessions {
+		if session == nil {
+			continue
+		}
+		result = append(result, deviceSessionFromProto(session))
+	}
+	return result, nil
+}
+
+// RevokeSession signs out a single device session by its server-side identifier.
+func (s *AuthService) RevokeSession(sessionID string) error {
+	if s.serverConfig.AccessToken != "" {
+		return errors.New("环境变量托管的会话不能管理设备会话")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return errors.New("设备会话标识无效")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
+	defer cancel()
+	serverURL, accessToken, err := s.sessionRequestCredentials(ctx)
+	if err != nil {
+		return err
+	}
+
+	revoke := func(token string) error {
+		requestContext, callInfo := connect.NewClientContext(ctx)
+		callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+		_, err := s.newClient(serverURL).RevokeSession(requestContext, &desktopv1.DesktopAuthServiceRevokeSessionRequest{SessionId: sessionID})
+		return err
+	}
+	err = revoke(accessToken)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		refreshedToken, refreshErr := s.ForceRefresh(ctx)
+		if refreshErr != nil {
+			return refreshErr
+		}
+		err = revoke(refreshedToken)
+	}
+	if err != nil {
+		return sessionManagementError(err, "退出设备失败")
+	}
+	return nil
+}
+
+// RevokeOtherSessions signs out every device except this one. The server rotates the
+// current credentials, so the replacement refresh token is persisted locally.
+func (s *AuthService) RevokeOtherSessions() (*AuthSession, error) {
+	if s.serverConfig.AccessToken != "" {
+		return nil, errors.New("环境变量托管的会话不能管理设备会话")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
+	defer cancel()
+	serverURL, accessToken, err := s.sessionRequestCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	revoke := func(token string) (*desktopv1.DesktopAuthServiceRevokeOtherSessionsResponse, error) {
+		requestContext, callInfo := connect.NewClientContext(ctx)
+		callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+		return s.newClient(serverURL).RevokeOtherSessions(requestContext, &desktopv1.DesktopAuthServiceRevokeOtherSessionsRequest{})
+	}
+	response, err := revoke(accessToken)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		refreshedToken, refreshErr := s.ForceRefresh(ctx)
+		if refreshErr != nil {
+			return nil, refreshErr
+		}
+		response, err = revoke(refreshedToken)
+	}
+	if err != nil {
+		return nil, sessionManagementError(err, "退出其他设备失败")
+	}
+	tokens, err := validatedTokenState(
+		response.GetAccessToken(),
+		response.GetRefreshToken(),
+		response.GetAccessTokenExpiresAt(),
+		response.GetRefreshTokenExpiresAt(),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	s.applyTokenStateLocked(serverURL, tokens)
+	session := s.sessionLocked(false)
+	s.mu.Unlock()
+	if err := s.tokens.Set(serverURL, tokens.refreshToken); err != nil {
+		return nil, errors.New("其他设备已退出，但无法将新的登录信息保存到系统安全存储")
+	}
+	return session, nil
+}
+
+func (s *AuthService) sessionRequestCredentials(ctx context.Context) (string, string, error) {
+	serverURL := s.ServerURL()
+	if serverURL == "" {
+		return "", "", errNotAuthenticated
+	}
+	accessToken, err := s.AccessToken(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	return serverURL, accessToken, nil
+}
+
+func deviceSessionFromProto(session *desktopv1.DesktopSession) DeviceSession {
+	return DeviceSession{
+		ID:         session.GetId(),
+		DeviceName: session.GetDeviceName(),
+		Platform:   session.GetPlatform(),
+		AppVersion: session.GetAppVersion(),
+		CreatedAt:  timestampTime(session.GetCreatedAt()),
+		LastSeenAt: timestampTime(session.GetLastSeenAt()),
+		ExpiresAt:  timestampTime(session.GetExpiresAt()),
+		Current:    session.GetCurrent(),
+	}
+}
+
+func timestampTime(value *timestamppb.Timestamp) time.Time {
+	if value == nil || value.CheckValid() != nil {
+		return time.Time{}
+	}
+	return value.AsTime()
+}
+
+func loginDeviceMetadata() (string, string, string) {
+	deviceName, err := os.Hostname()
+	deviceName = strings.TrimSpace(deviceName)
+	if err != nil || deviceName == "" {
+		deviceName = "SyncNest Desktop"
+	}
+	platform := runtime.GOOS
+	if platform == "" {
+		platform = "unknown"
+	}
+	return deviceName, platform, update.Version
+}
+
+func sessionManagementError(err error, fallback string) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeUnauthenticated:
+		return errSessionExpired
+	case connect.CodeUnimplemented:
+		return errors.New("当前服务器版本不支持设备会话管理")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return errServerUnavailable
+	default:
+		return errors.New(fallback)
+	}
 }
 
 func (s *AuthService) ServerURL() string {

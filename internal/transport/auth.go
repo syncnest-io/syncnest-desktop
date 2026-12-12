@@ -46,6 +46,26 @@ func (s *AuthService) ChangePassword(currentPassword, newPassword string) (*Auth
 	return authSessionFromModel(session), nil
 }
 
+func (s *AuthService) ListDeviceSessions() ([]DeviceSession, error) {
+	sessions, err := s.service.ListSessions()
+	if err != nil {
+		return nil, err
+	}
+	return deviceSessionsFromModel(sessions), nil
+}
+
+func (s *AuthService) RevokeDeviceSession(sessionID string) error {
+	return s.service.RevokeSession(sessionID)
+}
+
+func (s *AuthService) RevokeOtherDeviceSessions() (*AuthSession, error) {
+	session, err := s.service.RevokeOtherSessions()
+	if err != nil {
+		return nil, err
+	}
+	return authSessionFromModel(session), nil
+}
+
 func (s *AuthService) Logout() error {
 	return s.service.Logout()
 }

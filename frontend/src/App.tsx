@@ -35,6 +35,7 @@ import {
   Grid2X2,
   Github,
   Info,
+  Laptop,
   List,
   ListChecks,
   LoaderCircle,
@@ -51,6 +52,7 @@ import {
   Scissors,
   Server,
   Settings,
+  ShieldCheck,
   Trash2,
   Unplug,
   UserRound,
@@ -60,6 +62,7 @@ import { Browser, Events, System } from '@wailsio/runtime'
 import {
   AuthService,
   type AuthSession,
+  type DeviceSession,
   type DirectoryEntry,
   type FileDetails,
   FolderService,
@@ -664,6 +667,40 @@ function formatFullDate(value: string) {
   }).format(date)
 }
 
+function deviceSessionLabel(session: DeviceSession) {
+  const name = session.deviceName?.trim()
+  if (name) return name
+  return session.current ? '当前设备' : '较早登录的设备'
+}
+
+function devicePlatformLabel(platform: string) {
+  switch (platform) {
+    case 'darwin':
+      return 'macOS'
+    case 'windows':
+      return 'Windows'
+    case 'linux':
+      return 'Linux'
+    case 'ios':
+      return 'iOS'
+    case 'android':
+      return 'Android'
+    default:
+      return platform || '未知平台'
+  }
+}
+
+function formatLastSeen(value: string) {
+  if (!value) return '刚刚活跃'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '活跃时间未知'
+  const diff = Date.now() - date.getTime()
+  if (diff < 60_000) return '刚刚活跃'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前活跃`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前活跃`
+  return `${formatDate(value)} 活跃`
+}
+
 function syncStatusLabel(status: string) {
   const labels: Record<string, string> = {
     pending: '待同步',
@@ -977,6 +1014,12 @@ function App() {
   const [changingPassword, setChangingPassword] = useState(false)
   const [changePasswordError, setChangePasswordError] = useState('')
   const [changePasswordNotice, setChangePasswordNotice] = useState('')
+  const [deviceSessions, setDeviceSessions] = useState<DeviceSession[]>([])
+  const [deviceSessionsLoading, setDeviceSessionsLoading] = useState(false)
+  const [deviceSessionError, setDeviceSessionError] = useState('')
+  const [deviceSessionNotice, setDeviceSessionNotice] = useState('')
+  const [revokingSessionID, setRevokingSessionID] = useState('')
+  const [revokingOtherSessions, setRevokingOtherSessions] = useState(false)
   const [serverConnection, setServerConnection] = useState<ServerConnectionState>('checking')
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
   const [serverWakeRequest, setServerWakeRequest] = useState(0)
@@ -1667,6 +1710,9 @@ function App() {
       await AuthService.Logout()
       setAuthSession(null)
       setAppView('browser')
+      setDeviceSessions([])
+      setDeviceSessionError('')
+      setDeviceSessionNotice('')
       setFolders([])
       setEntries([])
       setSelectedRoot('')
@@ -1678,6 +1724,59 @@ function App() {
       setSigningOut(false)
     }
   }
+
+  const loadDeviceSessions = async () => {
+    setDeviceSessionsLoading(true)
+    setDeviceSessionError('')
+    try {
+      const sessions = await AuthService.ListDeviceSessions()
+      setDeviceSessions(sessions ?? [])
+    } catch (reason) {
+      setDeviceSessionError(reason instanceof Error ? reason.message : '读取设备会话失败')
+    } finally {
+      setDeviceSessionsLoading(false)
+    }
+  }
+
+  const revokeDeviceSession = async (session: DeviceSession) => {
+    if (revokingSessionID || revokingOtherSessions) return
+    setRevokingSessionID(session.id)
+    setDeviceSessionError('')
+    setDeviceSessionNotice('')
+    try {
+      await AuthService.RevokeDeviceSession(session.id)
+      setDeviceSessionNotice(`已退出 ${deviceSessionLabel(session)}`)
+      await loadDeviceSessions()
+    } catch (reason) {
+      setDeviceSessionError(reason instanceof Error ? reason.message : '退出设备失败')
+    } finally {
+      setRevokingSessionID('')
+    }
+  }
+
+  const revokeOtherDeviceSessions = async () => {
+    if (revokingOtherSessions || revokingSessionID) return
+    setRevokingOtherSessions(true)
+    setDeviceSessionError('')
+    setDeviceSessionNotice('')
+    try {
+      const session = await AuthService.RevokeOtherDeviceSessions()
+      if (!session) throw new Error('服务器未返回新的登录会话')
+      setAuthSession(session)
+      setDeviceSessionNotice('其他设备已全部退出')
+      await loadDeviceSessions()
+    } catch (reason) {
+      setDeviceSessionError(reason instanceof Error ? reason.message : '退出其他设备失败')
+    } finally {
+      setRevokingOtherSessions(false)
+    }
+  }
+
+  useEffect(() => {
+    if (appView !== 'settings' || !authSession || serverConnection !== 'online') return
+    void loadDeviceSessions()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appView, authSession?.user.id, serverConnection])
 
   const openChangePassword = () => {
     setCurrentPassword('')
@@ -1713,6 +1812,7 @@ function App() {
       setConfirmedPassword('')
       setChangePasswordOpen(false)
       setChangePasswordNotice('密码已更新，其他登录会话已失效')
+      void loadDeviceSessions()
     } catch (reason) {
       setChangePasswordError(reason instanceof Error ? reason.message : '修改密码失败')
     } finally {
@@ -2977,6 +3077,112 @@ function App() {
                   </div>
                   {changePasswordNotice && (
                     <p className="settings-success" role="status"><CheckCircle2 size={14} />{changePasswordNotice}</p>
+                  )}
+                </section>
+
+                <section className="settings-section" aria-labelledby="sessions-settings-title">
+                  <div className="settings-section-heading">
+                    <h2 id="sessions-settings-title">设备会话</h2>
+                    <p>查看当前登录的设备，并退出不再使用的其他设备。</p>
+                  </div>
+
+                  <div className="session-toolbar">
+                    <span className="session-count">
+                      <Laptop size={14} />
+                      {deviceSessions.length > 0 ? `${deviceSessions.length} 台设备` : '设备会话'}
+                    </span>
+                    <div className="session-toolbar-actions">
+                      <button
+                        className="secondary-button"
+                        type="button"
+                        onClick={() => void loadDeviceSessions()}
+                        disabled={deviceSessionsLoading}
+                      >
+                        {deviceSessionsLoading ? <RefreshCw className="spin" size={14} /> : <RefreshCw size={14} />}
+                        刷新
+                      </button>
+                      <button
+                        className="secondary-button primary-danger"
+                        type="button"
+                        onClick={() => void revokeOtherDeviceSessions()}
+                        disabled={
+                          authSession.managedByEnvironment
+                          || deviceSessionsLoading
+                          || revokingOtherSessions
+                          || revokingSessionID !== ''
+                          || deviceSessions.filter((session) => !session.current).length === 0
+                        }
+                        title={authSession.managedByEnvironment ? '环境变量托管的会话不能管理设备会话' : undefined}
+                      >
+                        {revokingOtherSessions ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
+                        {revokingOtherSessions ? '正在退出' : '退出其他设备'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="settings-group session-list">
+                    {deviceSessionsLoading && deviceSessions.length === 0 ? (
+                      <div className="session-state" role="status">
+                        <RefreshCw className="spin" size={16} />
+                        正在读取设备会话…
+                      </div>
+                    ) : deviceSessions.length === 0 ? (
+                      <div className="session-state">
+                        <Laptop size={16} />
+                        {deviceSessionError
+                          ? '暂时无法读取设备会话'
+                          : serverConnection === 'online'
+                            ? '暂无设备会话'
+                            : '服务器离线，暂时无法读取设备会话'}
+                      </div>
+                    ) : (
+                      deviceSessions.map((session) => (
+                        <div className={`settings-row session-row${session.current ? ' current' : ''}`} key={session.id}>
+                          <div className="settings-label session-device">
+                            <span className="session-device-icon"><Laptop size={17} /></span>
+                            <div className="session-device-detail">
+                              <div className="session-device-name">
+                                <strong>{deviceSessionLabel(session)}</strong>
+                                {session.current && <span className="session-badge">当前设备</span>}
+                              </div>
+                              <span className="session-meta">
+                                {devicePlatformLabel(session.platform)}
+                                {session.appVersion ? ` · v${session.appVersion}` : ''}
+                              </span>
+                              <span className="session-meta">
+                                {formatLastSeen(session.lastSeenAt)}
+                                {session.expiresAt ? ` · 有效至 ${formatDate(session.expiresAt)}` : ''}
+                              </span>
+                            </div>
+                          </div>
+                          {session.current ? (
+                            <span className="session-current-note"><ShieldCheck size={14} />本机</span>
+                          ) : (
+                            <button
+                              className="secondary-button session-revoke"
+                              type="button"
+                              onClick={() => void revokeDeviceSession(session)}
+                              disabled={
+                                authSession.managedByEnvironment
+                                || revokingOtherSessions
+                                || revokingSessionID !== ''
+                              }
+                              title={authSession.managedByEnvironment ? '环境变量托管的会话不能管理设备会话' : undefined}
+                            >
+                              {revokingSessionID === session.id ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
+                              {revokingSessionID === session.id ? '正在退出' : '退出'}
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {deviceSessionError && (
+                    <p className="settings-error" role="alert"><CircleAlert size={14} />{deviceSessionError}</p>
+                  )}
+                  {deviceSessionNotice && (
+                    <p className="settings-success" role="status"><CheckCircle2 size={14} />{deviceSessionNotice}</p>
                   )}
                 </section>
 

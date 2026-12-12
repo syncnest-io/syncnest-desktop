@@ -40,16 +40,20 @@ func (s *memoryRefreshTokenStore) Delete(serverURL string) error {
 
 type testDesktopAuthService struct {
 	desktopv1.UnimplementedDesktopAuthServiceHandler
-	t                *testing.T
-	now              time.Time
-	refreshCalls     int
-	currentToken     string
-	logoutToken      string
-	invalidLogin     bool
-	changeToken      string
-	oldPassword      string
-	newPassword      string
-	currentUserError error
+	t                 *testing.T
+	now               time.Time
+	refreshCalls      int
+	currentToken      string
+	logoutToken       string
+	invalidLogin      bool
+	changeToken       string
+	oldPassword       string
+	newPassword       string
+	currentUserError  error
+	listToken         string
+	revokeToken       string
+	revokeSessionID   string
+	revokeOthersToken string
 }
 
 type testDesktopPingService struct {
@@ -114,6 +118,48 @@ func (s *testDesktopAuthService) ChangePassword(ctx context.Context, request *de
 		RefreshToken:          "refresh-2",
 		AccessTokenExpiresAt:  timestamppb.New(s.now.Add(2 * time.Hour)),
 		RefreshTokenExpiresAt: timestamppb.New(s.now.Add(48 * time.Hour)),
+	}, nil
+}
+
+func (s *testDesktopAuthService) ListSessions(ctx context.Context, _ *desktopv1.DesktopAuthServiceListSessionsRequest) (*desktopv1.DesktopAuthServiceListSessionsResponse, error) {
+	callInfo, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		s.t.Fatal("ListSessions() missing call info")
+	}
+	s.listToken = callInfo.RequestHeader().Get("Authorization")
+	return &desktopv1.DesktopAuthServiceListSessionsResponse{Sessions: []*desktopv1.DesktopSession{
+		{
+			Id: "7", DeviceName: "Studio Mac", Platform: "darwin", AppVersion: "1.2.3",
+			CreatedAt: timestamppb.New(s.now), LastSeenAt: timestamppb.New(s.now), ExpiresAt: timestamppb.New(s.now.Add(24 * time.Hour)), Current: true,
+		},
+		{
+			Id: "9", DeviceName: "Office PC", Platform: "windows", AppVersion: "1.2.0",
+			CreatedAt: timestamppb.New(s.now.Add(-time.Hour)), LastSeenAt: timestamppb.New(s.now.Add(-time.Minute)), ExpiresAt: timestamppb.New(s.now.Add(23 * time.Hour)),
+		},
+	}}, nil
+}
+
+func (s *testDesktopAuthService) RevokeSession(ctx context.Context, request *desktopv1.DesktopAuthServiceRevokeSessionRequest) (*desktopv1.DesktopAuthServiceRevokeSessionResponse, error) {
+	callInfo, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		s.t.Fatal("RevokeSession() missing call info")
+	}
+	s.revokeToken = callInfo.RequestHeader().Get("Authorization")
+	s.revokeSessionID = request.GetSessionId()
+	return &desktopv1.DesktopAuthServiceRevokeSessionResponse{}, nil
+}
+
+func (s *testDesktopAuthService) RevokeOtherSessions(ctx context.Context, _ *desktopv1.DesktopAuthServiceRevokeOtherSessionsRequest) (*desktopv1.DesktopAuthServiceRevokeOtherSessionsResponse, error) {
+	callInfo, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		s.t.Fatal("RevokeOtherSessions() missing call info")
+	}
+	s.revokeOthersToken = callInfo.RequestHeader().Get("Authorization")
+	return &desktopv1.DesktopAuthServiceRevokeOtherSessionsResponse{
+		AccessToken:           "access-3",
+		RefreshToken:          "refresh-3",
+		AccessTokenExpiresAt:  timestamppb.New(s.now.Add(3 * time.Hour)),
+		RefreshTokenExpiresAt: timestamppb.New(s.now.Add(72 * time.Hour)),
 	}, nil
 }
 
@@ -234,6 +280,61 @@ func TestAuthServiceMapsInvalidCredentials(t *testing.T) {
 	_, err := service.Login(config.DefaultServerURL, "alice", "wrong")
 	if err == nil || err.Error() != "用户名或密码错误，或者登录已过期" {
 		t.Fatalf("Login() error = %v", err)
+	}
+}
+
+func TestAuthServiceManagesDeviceSessions(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	remote := &testDesktopAuthService{t: t, now: now}
+	tokens := newMemoryRefreshTokenStore()
+	service := newTestAuthService(tokens, remote)
+	service.now = func() time.Time { return now }
+	if _, err := service.Login("http://localhost:8081", "alice", "secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions, err := service.ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions() error = %v", err)
+	}
+	if len(sessions) != 2 || !sessions[0].Current || sessions[1].DeviceName != "Office PC" || sessions[1].Platform != "windows" {
+		t.Fatalf("ListSessions() = %#v", sessions)
+	}
+	if remote.listToken != "Bearer access-1" {
+		t.Fatalf("ListSessions() authorization = %q", remote.listToken)
+	}
+
+	if err := service.RevokeSession("9"); err != nil {
+		t.Fatalf("RevokeSession() error = %v", err)
+	}
+	if remote.revokeToken != "Bearer access-1" || remote.revokeSessionID != "9" {
+		t.Fatalf("RevokeSession() authorization = %q, session = %q", remote.revokeToken, remote.revokeSessionID)
+	}
+
+	session, err := service.RevokeOtherSessions()
+	if err != nil {
+		t.Fatalf("RevokeOtherSessions() error = %v", err)
+	}
+	if session == nil || session.User.Username != "alice" || remote.revokeOthersToken != "Bearer access-1" {
+		t.Fatalf("RevokeOtherSessions() session = %#v, remote = %#v", session, remote)
+	}
+	if tokens.tokens[session.ServerURL] != "refresh-3" {
+		t.Fatalf("stored refresh token = %q", tokens.tokens[session.ServerURL])
+	}
+	accessToken, err := service.AccessToken(context.Background())
+	if err != nil || accessToken != "access-3" {
+		t.Fatalf("AccessToken() = %q, %v", accessToken, err)
+	}
+}
+
+func TestAuthServiceBlocksDeviceManagementForEnvironmentSessions(t *testing.T) {
+	service := newTestAuthService(newMemoryRefreshTokenStore(), &testDesktopAuthService{t: t, now: time.Now()})
+	service.serverConfig = config.ServerConfig{URL: "https://sync.example.com", AccessToken: "environment-token"}
+	if err := service.RevokeSession("9"); err == nil {
+		t.Fatal("RevokeSession() expected error for environment session")
+	}
+	if _, err := service.RevokeOtherSessions(); err == nil {
+		t.Fatal("RevokeOtherSessions() expected error for environment session")
 	}
 }
 

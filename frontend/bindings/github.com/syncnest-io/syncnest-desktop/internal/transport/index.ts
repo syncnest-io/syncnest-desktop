@@ -15,6 +15,7 @@ export {
 export type {
     AuthSession,
     AuthUser,
+    DeviceSession,
     DirectoryEntry,
     DirectoryListing,
     DownloadResult,

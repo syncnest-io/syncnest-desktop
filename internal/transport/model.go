@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"time"
+
 	"github.com/syncnest-io/syncnest-desktop/internal/auth"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive/model"
 	"github.com/syncnest-io/syncnest-desktop/internal/update"
@@ -19,6 +21,18 @@ type AuthSession struct {
 	User                 AuthUser `json:"user"`
 	ServerURL            string   `json:"serverUrl"`
 	ManagedByEnvironment bool     `json:"managedByEnvironment"`
+}
+
+// DeviceSession is the Wails representation of a signed-in device session.
+type DeviceSession struct {
+	ID         string `json:"id"`
+	DeviceName string `json:"deviceName"`
+	Platform   string `json:"platform"`
+	AppVersion string `json:"appVersion"`
+	CreatedAt  string `json:"createdAt"`
+	LastSeenAt string `json:"lastSeenAt"`
+	ExpiresAt  string `json:"expiresAt"`
+	Current    bool   `json:"current"`
 }
 
 // ServerStatus reports whether the configured SyncNest desktop RPC service is reachable.
@@ -228,4 +242,28 @@ func downloadResultFromModel(result *model.DownloadResult) *DownloadResult {
 		return nil
 	}
 	return &DownloadResult{Files: result.Files, Folders: result.Folders, Bytes: result.Bytes}
+}
+
+func deviceSessionsFromModel(sessions []auth.DeviceSession) []DeviceSession {
+	result := make([]DeviceSession, 0, len(sessions))
+	for _, session := range sessions {
+		result = append(result, DeviceSession{
+			ID:         session.ID,
+			DeviceName: session.DeviceName,
+			Platform:   session.Platform,
+			AppVersion: session.AppVersion,
+			CreatedAt:  formatSessionTime(session.CreatedAt),
+			LastSeenAt: formatSessionTime(session.LastSeenAt),
+			ExpiresAt:  formatSessionTime(session.ExpiresAt),
+			Current:    session.Current,
+		})
+	}
+	return result
+}
+
+func formatSessionTime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return value.UTC().Format(time.RFC3339)
 }

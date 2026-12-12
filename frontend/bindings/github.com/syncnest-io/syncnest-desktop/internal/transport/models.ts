@@ -20,6 +20,20 @@ export interface AuthUser {
     "role": string;
 }
 
+/**
+ * DeviceSession is the Wails representation of a signed-in device session.
+ */
+export interface DeviceSession {
+    "id": string;
+    "deviceName": string;
+    "platform": string;
+    "appVersion": string;
+    "createdAt": string;
+    "lastSeenAt": string;
+    "expiresAt": string;
+    "current": boolean;
+}
+
 export interface DirectoryEntry {
     "name": string;
     "path": string;
