@@ -142,9 +142,7 @@ func main() {
 	}
 	menuBar.SetIconPosition(application.NSImageOnly)
 	menuBar.SetTooltip(appConfig.Name)
-	menuBar.OnClick(func() {
-		showWindow()
-	})
+
 	menu := app.Menu.New()
 	menu.Add("打开 SyncNest").OnClick(func(ctx *application.Context) {
 		showWindow()
@@ -159,6 +157,11 @@ func main() {
 		app.Quit()
 	})
 	menuBar.SetMenu(menu)
+	if runtime.GOOS != "darwin" {
+		// macOS 上左键由系统直接展开菜单（与原生菜单栏应用一致）；
+		// Windows/Linux 保留左键打开主窗口的习惯，菜单通过右键展开。
+		menuBar.OnClick(showWindow)
+	}
 
 	systemService := transport.NewSystemService(func(visible bool) {
 		if visible {

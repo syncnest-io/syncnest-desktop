@@ -11,6 +11,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpDown,
   Check,
   CircleAlert,
   CheckCircle2,
@@ -72,6 +73,18 @@ import {
   UpdateService,
   type UpdateStatus,
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+
+const settingsNavItems = [
+  { id: 'account', label: '账号', icon: UserRound },
+  { id: 'sessions', label: '设备会话', icon: Laptop },
+  { id: 'browsing', label: '浏览', icon: Eye },
+  { id: 'general', label: '通用', icon: Menu },
+  { id: 'sync', label: '同步', icon: Cloud },
+  { id: 'transfer', label: '传输', icon: ArrowUpDown },
+  { id: 'update', label: '软件更新', icon: RefreshCw },
+] as const
+
+type SettingsSection = (typeof settingsNavItems)[number]['id']
 
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'settings'
@@ -996,6 +1009,7 @@ function App() {
   const nativeDragGesture = useRef<NativeDragGesture | null>(null)
   const loadedDirectory = useRef('')
   const fileBrowserRef = useRef<HTMLElement | null>(null)
+  const settingsScrollRef = useRef<HTMLDivElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
   const autoSyncActive = useRef(false)
   const scheduledTransfers = useRef(new Set<string>())
@@ -1003,6 +1017,7 @@ function App() {
   const downloadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.downloadConcurrency)))
   const clipboardAvailabilityRequest = useRef(0)
   const [appView, setAppView] = useState<AppView>('browser')
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
   const [authLoading, setAuthLoading] = useState(true)
   const [authSession, setAuthSession] = useState<AuthSession | null>(null)
   const [authError, setAuthError] = useState('')
@@ -1308,6 +1323,10 @@ function App() {
   useEffect(() => Events.On(openSettingsEvent, () => {
     setAppView('settings')
   }), [])
+
+  useEffect(() => {
+    settingsScrollRef.current?.scrollTo({ top: 0 })
+  }, [settingsSection])
 
   useEffect(() => {
     window.localStorage.setItem(preferences.uploadConcurrency, String(uploadConcurrency))
@@ -3005,550 +3024,588 @@ function App() {
         {appView === 'settings' ? (
           <section className="settings-page" aria-labelledby="settings-title">
             <header className="settings-toolbar">
-              <h1 id="settings-title">设置</h1>
+              <h1 id="settings-title">
+                设置
+                <span className="settings-breadcrumb">{settingsNavItems.find((item) => item.id === settingsSection)?.label}</span>
+              </h1>
             </header>
 
-            <div className="settings-scroll">
-              <div className="settings-content">
-                <section className="settings-section" aria-labelledby="account-settings-title">
-                  <div className="settings-section-heading">
-                    <h2 id="account-settings-title">账号</h2>
-                    <p>当前连接的 SyncNest 账号和服务器。</p>
-                  </div>
+            <div className="settings-layout">
+              <nav className="settings-nav" aria-label="设置分类">
+                {settingsNavItems.map((item) => {
+                  const Icon = item.icon
+                  const active = settingsSection === item.id
+                  return (
+                    <button
+                      className={`settings-nav-item${active ? ' active' : ''}`}
+                      type="button"
+                      key={item.id}
+                      onClick={() => setSettingsSection(item.id)}
+                      aria-current={active ? 'page' : undefined}
+                    >
+                      <Icon size={16} />
+                      <span>{item.label}</span>
+                    </button>
+                  )
+                })}
+              </nav>
 
-                  <div className="settings-group">
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <UserRound size={17} />
-                        <div>
-                          <strong>{authSession.user.displayName || authSession.user.username}</strong>
-                          <span>@{authSession.user.username} · {authSession.user.role || 'user'}</span>
-                        </div>
+              <div className="settings-scroll" ref={settingsScrollRef}>
+                <div className="settings-content">
+                  {settingsSection === 'account' && (
+                    <section className="settings-section" aria-labelledby="account-settings-title">
+                      <div className="settings-section-heading">
+                        <h2 id="account-settings-title">账号</h2>
+                        <p>当前连接的 SyncNest 账号和服务器。</p>
                       </div>
-                      <span className="account-state"><CheckCircle2 size={14} />已连接</span>
-                    </div>
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <Server size={17} />
-                        <div>
-                          <strong>服务器</strong>
-                          <span>{authSession.serverUrl}</span>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <LockKeyhole size={17} />
-                        <div>
-                          <strong>登录密码</strong>
-                          <span>{authSession.managedByEnvironment ? '当前会话由开发环境配置提供' : '修改后其他登录会话将自动失效'}</span>
-                        </div>
-                      </div>
-                      <div className="account-action">
-                        <button
-                          className="secondary-button"
-                          type="button"
-                          onClick={openChangePassword}
-                          disabled={authSession.managedByEnvironment}
-                        >
-                          <LockKeyhole size={14} />
-                          修改密码
-                        </button>
-                      </div>
-                    </div>
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <LogOut size={17} />
-                        <div>
-                          <strong>{authSession.managedByEnvironment ? '环境变量托管' : '退出登录'}</strong>
-                          <span>{authSession.managedByEnvironment ? '当前会话由开发环境配置提供' : '移除本机保存的登录信息'}</span>
-                        </div>
-                      </div>
-                      <button
-                        className="secondary-button account-logout"
-                        type="button"
-                        onClick={() => void logout()}
-                        disabled={signingOut || authSession.managedByEnvironment}
-                      >
-                        {signingOut ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
-                        {signingOut ? '正在退出' : '退出登录'}
-                      </button>
-                    </div>
-                  </div>
-                  {changePasswordNotice && (
-                    <p className="settings-success" role="status"><CheckCircle2 size={14} />{changePasswordNotice}</p>
-                  )}
-                </section>
 
-                <section className="settings-section" aria-labelledby="sessions-settings-title">
-                  <div className="settings-section-heading">
-                    <h2 id="sessions-settings-title">设备会话</h2>
-                    <p>查看当前登录的设备，并退出不再使用的其他设备。</p>
-                  </div>
-
-                  <div className="session-toolbar">
-                    <span className="session-count">
-                      <Laptop size={14} />
-                      {deviceSessions.length > 0 ? `${deviceSessions.length} 台设备` : '设备会话'}
-                    </span>
-                    <div className="session-toolbar-actions">
-                      <button
-                        className="secondary-button"
-                        type="button"
-                        onClick={() => void loadDeviceSessions()}
-                        disabled={deviceSessionsLoading}
-                      >
-                        {deviceSessionsLoading ? <RefreshCw className="spin" size={14} /> : <RefreshCw size={14} />}
-                        刷新
-                      </button>
-                      <button
-                        className="secondary-button primary-danger"
-                        type="button"
-                        onClick={() => void revokeOtherDeviceSessions()}
-                        disabled={
-                          authSession.managedByEnvironment
-                          || deviceSessionsLoading
-                          || revokingOtherSessions
-                          || revokingSessionID !== ''
-                          || deviceSessions.filter((session) => !session.current).length === 0
-                        }
-                        title={authSession.managedByEnvironment ? '环境变量托管的会话不能管理设备会话' : undefined}
-                      >
-                        {revokingOtherSessions ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
-                        {revokingOtherSessions ? '正在退出' : '退出其他设备'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="settings-group session-list">
-                    {deviceSessionsLoading && deviceSessions.length === 0 ? (
-                      <div className="session-state" role="status">
-                        <RefreshCw className="spin" size={16} />
-                        正在读取设备会话…
-                      </div>
-                    ) : deviceSessions.length === 0 ? (
-                      <div className="session-state">
-                        <Laptop size={16} />
-                        {deviceSessionError
-                          ? '暂时无法读取设备会话'
-                          : serverConnection === 'online'
-                            ? '暂无设备会话'
-                            : '服务器离线，暂时无法读取设备会话'}
-                      </div>
-                    ) : (
-                      deviceSessions.map((session) => (
-                        <div className={`settings-row session-row${session.current ? ' current' : ''}`} key={session.id}>
-                          <div className="settings-label session-device">
-                            <span className="session-device-icon"><Laptop size={17} /></span>
-                            <div className="session-device-detail">
-                              <div className="session-device-name">
-                                <strong>{deviceSessionLabel(session)}</strong>
-                                {session.current && <span className="session-badge">当前设备</span>}
-                              </div>
-                              <span className="session-meta">
-                                {devicePlatformLabel(session.platform)}
-                                {session.appVersion ? ` · v${session.appVersion}` : ''}
-                              </span>
-                              <span className="session-meta">
-                                {formatLastSeen(session.lastSeenAt)}
-                                {session.expiresAt ? ` · 有效至 ${formatDate(session.expiresAt)}` : ''}
-                              </span>
+                      <div className="settings-group">
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <UserRound size={17} />
+                            <div>
+                              <strong>{authSession.user.displayName || authSession.user.username}</strong>
+                              <span>@{authSession.user.username} · {authSession.user.role || 'user'}</span>
                             </div>
                           </div>
-                          {session.current ? (
-                            <span className="session-current-note"><ShieldCheck size={14} />本机</span>
-                          ) : (
+                          <span className="account-state"><CheckCircle2 size={14} />已连接</span>
+                        </div>
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <Server size={17} />
+                            <div>
+                              <strong>服务器</strong>
+                              <span>{authSession.serverUrl}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <LockKeyhole size={17} />
+                            <div>
+                              <strong>登录密码</strong>
+                              <span>{authSession.managedByEnvironment ? '当前会话由开发环境配置提供' : '修改后其他登录会话将自动失效'}</span>
+                            </div>
+                          </div>
+                          <div className="account-action">
                             <button
-                              className="secondary-button session-revoke"
+                              className="secondary-button"
                               type="button"
-                              onClick={() => void revokeDeviceSession(session)}
-                              disabled={
-                                authSession.managedByEnvironment
-                                || revokingOtherSessions
-                                || revokingSessionID !== ''
-                              }
-                              title={authSession.managedByEnvironment ? '环境变量托管的会话不能管理设备会话' : undefined}
+                              onClick={openChangePassword}
+                              disabled={authSession.managedByEnvironment}
                             >
-                              {revokingSessionID === session.id ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
-                              {revokingSessionID === session.id ? '正在退出' : '退出'}
+                              <LockKeyhole size={14} />
+                              修改密码
                             </button>
-                          )}
+                          </div>
                         </div>
-                      ))
-                    )}
-                  </div>
-
-                  {deviceSessionError && (
-                    <p className="settings-error" role="alert"><CircleAlert size={14} />{deviceSessionError}</p>
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <LogOut size={17} />
+                            <div>
+                              <strong>{authSession.managedByEnvironment ? '环境变量托管' : '退出登录'}</strong>
+                              <span>{authSession.managedByEnvironment ? '当前会话由开发环境配置提供' : '移除本机保存的登录信息'}</span>
+                            </div>
+                          </div>
+                          <button
+                            className="secondary-button account-logout"
+                            type="button"
+                            onClick={() => void logout()}
+                            disabled={signingOut || authSession.managedByEnvironment}
+                          >
+                            {signingOut ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
+                            {signingOut ? '正在退出' : '退出登录'}
+                          </button>
+                        </div>
+                      </div>
+                      {changePasswordNotice && (
+                        <p className="settings-success" role="status"><CheckCircle2 size={14} />{changePasswordNotice}</p>
+                      )}
+                    </section>
                   )}
-                  {deviceSessionNotice && (
-                    <p className="settings-success" role="status"><CheckCircle2 size={14} />{deviceSessionNotice}</p>
+
+                  {settingsSection === 'sessions' && (
+                    <section className="settings-section" aria-labelledby="sessions-settings-title">
+                      <div className="settings-section-heading">
+                        <h2 id="sessions-settings-title">设备会话</h2>
+                        <p>查看当前登录的设备，并退出不再使用的其他设备。</p>
+                      </div>
+
+                      <div className="session-toolbar">
+                        <span className="session-count">
+                          <Laptop size={14} />
+                          {deviceSessions.length > 0 ? `${deviceSessions.length} 台设备` : '设备会话'}
+                        </span>
+                        <div className="session-toolbar-actions">
+                          <button
+                            className="secondary-button"
+                            type="button"
+                            onClick={() => void loadDeviceSessions()}
+                            disabled={deviceSessionsLoading}
+                          >
+                            {deviceSessionsLoading ? <RefreshCw className="spin" size={14} /> : <RefreshCw size={14} />}
+                            刷新
+                          </button>
+                          <button
+                            className="secondary-button primary-danger"
+                            type="button"
+                            onClick={() => void revokeOtherDeviceSessions()}
+                            disabled={
+                              authSession.managedByEnvironment
+                              || deviceSessionsLoading
+                              || revokingOtherSessions
+                              || revokingSessionID !== ''
+                              || deviceSessions.filter((session) => !session.current).length === 0
+                            }
+                            title={authSession.managedByEnvironment ? '环境变量托管的会话不能管理设备会话' : undefined}
+                          >
+                            {revokingOtherSessions ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
+                            {revokingOtherSessions ? '正在退出' : '退出其他设备'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="settings-group session-list">
+                        {deviceSessionsLoading && deviceSessions.length === 0 ? (
+                          <div className="session-state" role="status">
+                            <RefreshCw className="spin" size={16} />
+                            正在读取设备会话…
+                          </div>
+                        ) : deviceSessions.length === 0 ? (
+                          <div className="session-state">
+                            <Laptop size={16} />
+                            {deviceSessionError
+                              ? '暂时无法读取设备会话'
+                              : serverConnection === 'online'
+                                ? '暂无设备会话'
+                                : '服务器离线，暂时无法读取设备会话'}
+                          </div>
+                        ) : (
+                          deviceSessions.map((session) => (
+                            <div className={`settings-row session-row${session.current ? ' current' : ''}`} key={session.id}>
+                              <div className="settings-label session-device">
+                                <span className="session-device-icon"><Laptop size={17} /></span>
+                                <div className="session-device-detail">
+                                  <div className="session-device-name">
+                                    <strong>{deviceSessionLabel(session)}</strong>
+                                    {session.current && <span className="session-badge">当前设备</span>}
+                                  </div>
+                                  <span className="session-meta">
+                                    {devicePlatformLabel(session.platform)}
+                                    {session.appVersion ? ` · v${session.appVersion}` : ''}
+                                  </span>
+                                  <span className="session-meta">
+                                    {formatLastSeen(session.lastSeenAt)}
+                                    {session.expiresAt ? ` · 有效至 ${formatDate(session.expiresAt)}` : ''}
+                                  </span>
+                                </div>
+                              </div>
+                              {session.current ? (
+                                <span className="session-current-note"><ShieldCheck size={14} />本机</span>
+                              ) : (
+                                <button
+                                  className="secondary-button session-revoke"
+                                  type="button"
+                                  onClick={() => void revokeDeviceSession(session)}
+                                  disabled={
+                                    authSession.managedByEnvironment
+                                    || revokingOtherSessions
+                                    || revokingSessionID !== ''
+                                  }
+                                  title={authSession.managedByEnvironment ? '环境变量托管的会话不能管理设备会话' : undefined}
+                                >
+                                  {revokingSessionID === session.id ? <RefreshCw className="spin" size={14} /> : <LogOut size={14} />}
+                                  {revokingSessionID === session.id ? '正在退出' : '退出'}
+                                </button>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      {deviceSessionError && (
+                        <p className="settings-error" role="alert"><CircleAlert size={14} />{deviceSessionError}</p>
+                      )}
+                      {deviceSessionNotice && (
+                        <p className="settings-success" role="status"><CheckCircle2 size={14} />{deviceSessionNotice}</p>
+                      )}
+                    </section>
                   )}
-                </section>
 
-                <section className="settings-section" aria-labelledby="browser-settings-title">
-                  <div className="settings-section-heading">
-                    <h2 id="browser-settings-title">浏览</h2>
-                    <p>调整文件在 SyncNest 中的显示方式。</p>
-                  </div>
+                  {settingsSection === 'browsing' && (
+                    <section className="settings-section" aria-labelledby="browser-settings-title">
+                      <div className="settings-section-heading">
+                        <h2 id="browser-settings-title">浏览</h2>
+                        <p>调整文件在 SyncNest 中的显示方式。</p>
+                      </div>
 
-                  <div className="settings-group">
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <List size={17} />
-                        <div>
-                          <strong>文件显示方式</strong>
-                          <span>打开文件夹时使用的默认布局</span>
+                      <div className="settings-group">
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <List size={17} />
+                            <div>
+                              <strong>文件显示方式</strong>
+                              <span>打开文件夹时使用的默认布局</span>
+                            </div>
+                          </div>
+                          <div className="preference-segment" role="group" aria-label="文件显示方式">
+                            <button
+                              className={viewMode === 'list' ? 'active' : ''}
+                              type="button"
+                              onClick={() => setViewMode('list')}
+                              aria-pressed={viewMode === 'list'}
+                            >
+                              <List size={14} />
+                              列表
+                            </button>
+                            <button
+                              className={viewMode === 'grid' ? 'active' : ''}
+                              type="button"
+                              onClick={() => setViewMode('grid')}
+                              aria-pressed={viewMode === 'grid'}
+                            >
+                              <Grid2X2 size={14} />
+                              图标
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <Eye size={17} />
+                            <div>
+                              <strong>显示隐藏文件</strong>
+                              <span>显示名称以“.”开头的文件和文件夹</span>
+                            </div>
+                          </div>
+                          <button
+                            className={`toggle${showHiddenFiles ? ' active' : ''}`}
+                            type="button"
+                            role="switch"
+                            aria-checked={showHiddenFiles}
+                            aria-label="显示隐藏文件"
+                            onClick={() => setShowHiddenFiles((value) => !value)}
+                          >
+                            <span />
+                          </button>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <Rows3 size={17} />
+                            <div>
+                              <strong>紧凑列表</strong>
+                              <span>减小列表行距，在屏幕中显示更多项目</span>
+                            </div>
+                          </div>
+                          <button
+                            className={`toggle${compactList ? ' active' : ''}`}
+                            type="button"
+                            role="switch"
+                            aria-checked={compactList}
+                            aria-label="紧凑列表"
+                            onClick={() => setCompactList((value) => !value)}
+                          >
+                            <span />
+                          </button>
                         </div>
                       </div>
-                      <div className="preference-segment" role="group" aria-label="文件显示方式">
-                        <button
-                          className={viewMode === 'list' ? 'active' : ''}
-                          type="button"
-                          onClick={() => setViewMode('list')}
-                          aria-pressed={viewMode === 'list'}
-                        >
-                          <List size={14} />
-                          列表
-                        </button>
-                        <button
-                          className={viewMode === 'grid' ? 'active' : ''}
-                          type="button"
-                          onClick={() => setViewMode('grid')}
-                          aria-pressed={viewMode === 'grid'}
-                        >
-                          <Grid2X2 size={14} />
-                          图标
-                        </button>
-                      </div>
-                    </div>
+                    </section>
+                  )}
 
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <Eye size={17} />
-                        <div>
-                          <strong>显示隐藏文件</strong>
-                          <span>显示名称以“.”开头的文件和文件夹</span>
+                  {settingsSection === 'general' && (
+                    <section className="settings-section" aria-labelledby="general-settings-title">
+                      <div className="settings-section-heading">
+                        <h2 id="general-settings-title">通用</h2>
+                        <p>控制 SyncNest 在桌面环境中的显示方式。</p>
+                      </div>
+
+                      <div className="settings-group">
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <Menu size={17} />
+                            <div>
+                              <strong>显示在菜单栏</strong>
+                              <span>在系统菜单栏保留 SyncNest 图标，点击图标即可打开应用菜单</span>
+                            </div>
+                          </div>
+                          <button
+                            className={`toggle${showInMenuBar ? ' active' : ''}`}
+                            type="button"
+                            role="switch"
+                            aria-checked={showInMenuBar}
+                            aria-label="显示在菜单栏"
+                            onClick={() => setShowInMenuBar((value) => !value)}
+                          >
+                            <span />
+                          </button>
                         </div>
                       </div>
-                      <button
-                        className={`toggle${showHiddenFiles ? ' active' : ''}`}
-                        type="button"
-                        role="switch"
-                        aria-checked={showHiddenFiles}
-                        aria-label="显示隐藏文件"
-                        onClick={() => setShowHiddenFiles((value) => !value)}
-                      >
-                        <span />
-                      </button>
-                    </div>
+                    </section>
+                  )}
 
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <Rows3 size={17} />
-                        <div>
-                          <strong>紧凑列表</strong>
-                          <span>减小列表行距，在屏幕中显示更多项目</span>
+                  {settingsSection === 'sync' && (
+                    <section className="settings-section" aria-labelledby="sync-settings-title">
+                      <div className="settings-section-heading">
+                        <h2 id="sync-settings-title">同步</h2>
+                        <p>控制自动同步包含的文件范围。</p>
+                      </div>
+
+                      <div className="settings-group">
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <Cloud size={17} />
+                            <div>
+                              <strong>同步隐藏文件</strong>
+                              <span>同步名称以“.”开头的文件和文件夹</span>
+                            </div>
+                          </div>
+                          <button
+                            className={`toggle${syncHiddenFiles ? ' active' : ''}`}
+                            type="button"
+                            role="switch"
+                            aria-checked={syncHiddenFiles}
+                            aria-label="同步隐藏文件"
+                            onClick={() => setSyncHiddenFiles((value) => !value)}
+                          >
+                            <span />
+                          </button>
                         </div>
                       </div>
-                      <button
-                        className={`toggle${compactList ? ' active' : ''}`}
-                        type="button"
-                        role="switch"
-                        aria-checked={compactList}
-                        aria-label="紧凑列表"
-                        onClick={() => setCompactList((value) => !value)}
-                      >
-                        <span />
-                      </button>
-                    </div>
-                  </div>
-                </section>
+                    </section>
+                  )}
 
-                <section className="settings-section" aria-labelledby="general-settings-title">
-                  <div className="settings-section-heading">
-                    <h2 id="general-settings-title">通用</h2>
-                    <p>控制 SyncNest 在桌面环境中的显示方式。</p>
-                  </div>
+                  {settingsSection === 'transfer' && (
+                    <section className="settings-section" aria-labelledby="transfer-settings-title">
+                      <div className="settings-section-heading">
+                        <h2 id="transfer-settings-title">传输</h2>
+                        <p>分别控制上传、下载任务数量和带宽上限。</p>
+                      </div>
 
-                  <div className="settings-group">
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <Menu size={17} />
-                        <div>
-                          <strong>显示在菜单栏</strong>
-                          <span>在系统菜单栏保留 SyncNest 图标，点击可快速打开应用</span>
+                      <div className="settings-group">
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <CloudUpload size={17} />
+                            <div>
+                              <strong>上传并发数</strong>
+                              <span>同时上传的项目数量，范围 1–{maxTransferConcurrency}</span>
+                            </div>
+                          </div>
+                          <div className="concurrency-stepper" role="group" aria-label="上传并发数">
+                            <button
+                              type="button"
+                              onClick={() => setUploadConcurrency((value) => clampTransferConcurrency(value - 1))}
+                              disabled={uploadConcurrency <= 1}
+                              title="减少上传并发数"
+                              aria-label="减少上传并发数"
+                            >
+                              <Minus size={13} />
+                            </button>
+                            <output aria-live="polite">{uploadConcurrency}</output>
+                            <button
+                              type="button"
+                              onClick={() => setUploadConcurrency((value) => clampTransferConcurrency(value + 1))}
+                              disabled={uploadConcurrency >= maxTransferConcurrency}
+                              title="增加上传并发数"
+                              aria-label="增加上传并发数"
+                            >
+                              <Plus size={13} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <CloudDownload size={17} />
+                            <div>
+                              <strong>下载并发数</strong>
+                              <span>同时下载的项目数量，范围 1–{maxTransferConcurrency}</span>
+                            </div>
+                          </div>
+                          <div className="concurrency-stepper" role="group" aria-label="下载并发数">
+                            <button
+                              type="button"
+                              onClick={() => setDownloadConcurrency((value) => clampTransferConcurrency(value - 1))}
+                              disabled={downloadConcurrency <= 1}
+                              title="减少下载并发数"
+                              aria-label="减少下载并发数"
+                            >
+                              <Minus size={13} />
+                            </button>
+                            <output aria-live="polite">{downloadConcurrency}</output>
+                            <button
+                              type="button"
+                              onClick={() => setDownloadConcurrency((value) => clampTransferConcurrency(value + 1))}
+                              disabled={downloadConcurrency >= maxTransferConcurrency}
+                              title="增加下载并发数"
+                              aria-label="增加下载并发数"
+                            >
+                              <Plus size={13} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <ArrowUp size={17} />
+                            <div>
+                              <strong>上传限速</strong>
+                              <span>所有上传任务共享此带宽上限</span>
+                            </div>
+                          </div>
+                          <div className="rate-limit-control" role="radiogroup" aria-label="上传限速">
+                            <label className={uploadSpeedLimit === 0 ? 'active' : ''}>
+                              <input
+                                type="radio"
+                                name="upload-speed-limit-mode"
+                                checked={uploadSpeedLimit === 0}
+                                onChange={() => setUploadSpeedLimit(0)}
+                              />
+                              <span>不限速</span>
+                            </label>
+                            <label className={uploadSpeedLimit > 0 ? 'active' : ''}>
+                              <input
+                                type="radio"
+                                name="upload-speed-limit-mode"
+                                checked={uploadSpeedLimit > 0}
+                                onChange={() => setUploadSpeedLimit(defaultTransferSpeedLimitKB)}
+                              />
+                              <span>限速为</span>
+                            </label>
+                            <span className="rate-limit-value">
+                              <input
+                                type="number"
+                                min={1}
+                                max={maxTransferSpeedLimitKB}
+                                step={1}
+                                value={uploadSpeedLimit || defaultTransferSpeedLimitKB}
+                                disabled={uploadSpeedLimit === 0}
+                                onChange={(event) => {
+                                  if (Number.isFinite(event.currentTarget.valueAsNumber)) {
+                                    setUploadSpeedLimit(Math.max(1, clampTransferSpeedLimit(event.currentTarget.valueAsNumber)))
+                                  }
+                                }}
+                                aria-label="上传速度上限"
+                              />
+                              <span>KB/s</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <ArrowDown size={17} />
+                            <div>
+                              <strong>下载限速</strong>
+                              <span>所有下载任务共享此带宽上限</span>
+                            </div>
+                          </div>
+                          <div className="rate-limit-control" role="radiogroup" aria-label="下载限速">
+                            <label className={downloadSpeedLimit === 0 ? 'active' : ''}>
+                              <input
+                                type="radio"
+                                name="download-speed-limit-mode"
+                                checked={downloadSpeedLimit === 0}
+                                onChange={() => setDownloadSpeedLimit(0)}
+                              />
+                              <span>不限速</span>
+                            </label>
+                            <label className={downloadSpeedLimit > 0 ? 'active' : ''}>
+                              <input
+                                type="radio"
+                                name="download-speed-limit-mode"
+                                checked={downloadSpeedLimit > 0}
+                                onChange={() => setDownloadSpeedLimit(defaultTransferSpeedLimitKB)}
+                              />
+                              <span>限速为</span>
+                            </label>
+                            <span className="rate-limit-value">
+                              <input
+                                type="number"
+                                min={1}
+                                max={maxTransferSpeedLimitKB}
+                                step={1}
+                                value={downloadSpeedLimit || defaultTransferSpeedLimitKB}
+                                disabled={downloadSpeedLimit === 0}
+                                onChange={(event) => {
+                                  if (Number.isFinite(event.currentTarget.valueAsNumber)) {
+                                    setDownloadSpeedLimit(Math.max(1, clampTransferSpeedLimit(event.currentTarget.valueAsNumber)))
+                                  }
+                                }}
+                                aria-label="下载速度上限"
+                              />
+                              <span>KB/s</span>
+                            </span>
+                          </div>
                         </div>
                       </div>
-                      <button
-                        className={`toggle${showInMenuBar ? ' active' : ''}`}
-                        type="button"
-                        role="switch"
-                        aria-checked={showInMenuBar}
-                        aria-label="显示在菜单栏"
-                        onClick={() => setShowInMenuBar((value) => !value)}
-                      >
-                        <span />
-                      </button>
-                    </div>
-                  </div>
-                </section>
+                    </section>
+                  )}
 
-                <section className="settings-section" aria-labelledby="sync-settings-title">
-                  <div className="settings-section-heading">
-                    <h2 id="sync-settings-title">同步</h2>
-                    <p>控制自动同步包含的文件范围。</p>
-                  </div>
+                  {settingsSection === 'update' && (
+                    <section className="settings-section" aria-labelledby="update-settings-title">
+                      <div className="settings-section-heading">
+                        <h2 id="update-settings-title">软件更新</h2>
+                        <p>获取功能改进和安全更新。</p>
+                      </div>
 
-                  <div className="settings-group">
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <Cloud size={17} />
-                        <div>
-                          <strong>同步隐藏文件</strong>
-                          <span>同步名称以“.”开头的文件和文件夹</span>
+                      <div className="update-panel">
+                        <div className="update-panel-main">
+                          <div className="update-app-mark"><img src="/brand/syncnest-mark.png" alt="" /></div>
+                          <div className="update-details">
+                            <strong>SyncNest</strong>
+                            <span>版本 {updateStatus ? `v${updateStatus.currentVersion}` : '读取中'}</span>
+                          </div>
+                          <button
+                            className="update-primary-action"
+                            type="button"
+                            onClick={runUpdateAction}
+                            disabled={checkingUpdate || installingUpdate}
+                          >
+                            {checkingUpdate || installingUpdate
+                              ? <RefreshCw className="spin" size={16} />
+                              : updateStatus?.updateAvailable && !updateReady
+                                ? <Download size={16} />
+                                : <RefreshCw size={16} />}
+                            {checkingUpdate
+                              ? '正在检查'
+                              : installingUpdate
+                                ? updateReady ? '正在重启' : '正在更新'
+                                : updateReady
+                                  ? '重启应用'
+                                  : updateStatus?.updateAvailable
+                                    ? `更新到 v${updateStatus.latestVersion}`
+                                    : '检查更新'}
+                          </button>
+                        </div>
+                        {updateNotice && (
+                          <div
+                            className={`update-notice ${updateNotice.tone}`}
+                            role={updateNotice.tone === 'error' ? 'alert' : 'status'}
+                            aria-live="polite"
+                          >
+                            {updateNotice.tone === 'error'
+                              ? <CircleAlert size={14} />
+                              : updateNotice.tone === 'available'
+                                ? <CloudDownload size={14} />
+                                : <CheckCircle2 size={14} />}
+                            <span>{updateNotice.message}</span>
+                          </div>
+                        )}
+                        <div className="update-links">
+                          <button type="button" onClick={() => void Browser.OpenURL(projectURL)}>
+                            <Github size={15} />
+                            GitHub
+                          </button>
+                          <button type="button" onClick={() => void Browser.OpenURL(releasesURL)}>
+                            <ExternalLink size={15} />
+                            更新日志
+                          </button>
                         </div>
                       </div>
-                      <button
-                        className={`toggle${syncHiddenFiles ? ' active' : ''}`}
-                        type="button"
-                        role="switch"
-                        aria-checked={syncHiddenFiles}
-                        aria-label="同步隐藏文件"
-                        onClick={() => setSyncHiddenFiles((value) => !value)}
-                      >
-                        <span />
-                      </button>
-                    </div>
-                  </div>
-                </section>
-
-                <section className="settings-section" aria-labelledby="transfer-settings-title">
-                  <div className="settings-section-heading">
-                    <h2 id="transfer-settings-title">传输</h2>
-                    <p>分别控制上传、下载任务数量和带宽上限。</p>
-                  </div>
-
-                  <div className="settings-group">
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <CloudUpload size={17} />
-                        <div>
-                          <strong>上传并发数</strong>
-                          <span>同时上传的项目数量，范围 1–{maxTransferConcurrency}</span>
-                        </div>
-                      </div>
-                      <div className="concurrency-stepper" role="group" aria-label="上传并发数">
-                        <button
-                          type="button"
-                          onClick={() => setUploadConcurrency((value) => clampTransferConcurrency(value - 1))}
-                          disabled={uploadConcurrency <= 1}
-                          title="减少上传并发数"
-                          aria-label="减少上传并发数"
-                        >
-                          <Minus size={13} />
-                        </button>
-                        <output aria-live="polite">{uploadConcurrency}</output>
-                        <button
-                          type="button"
-                          onClick={() => setUploadConcurrency((value) => clampTransferConcurrency(value + 1))}
-                          disabled={uploadConcurrency >= maxTransferConcurrency}
-                          title="增加上传并发数"
-                          aria-label="增加上传并发数"
-                        >
-                          <Plus size={13} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <CloudDownload size={17} />
-                        <div>
-                          <strong>下载并发数</strong>
-                          <span>同时下载的项目数量，范围 1–{maxTransferConcurrency}</span>
-                        </div>
-                      </div>
-                      <div className="concurrency-stepper" role="group" aria-label="下载并发数">
-                        <button
-                          type="button"
-                          onClick={() => setDownloadConcurrency((value) => clampTransferConcurrency(value - 1))}
-                          disabled={downloadConcurrency <= 1}
-                          title="减少下载并发数"
-                          aria-label="减少下载并发数"
-                        >
-                          <Minus size={13} />
-                        </button>
-                        <output aria-live="polite">{downloadConcurrency}</output>
-                        <button
-                          type="button"
-                          onClick={() => setDownloadConcurrency((value) => clampTransferConcurrency(value + 1))}
-                          disabled={downloadConcurrency >= maxTransferConcurrency}
-                          title="增加下载并发数"
-                          aria-label="增加下载并发数"
-                        >
-                          <Plus size={13} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <ArrowUp size={17} />
-                        <div>
-                          <strong>上传限速</strong>
-                          <span>所有上传任务共享此带宽上限</span>
-                        </div>
-                      </div>
-                      <div className="rate-limit-control" role="radiogroup" aria-label="上传限速">
-                        <label className={uploadSpeedLimit === 0 ? 'active' : ''}>
-                          <input
-                            type="radio"
-                            name="upload-speed-limit-mode"
-                            checked={uploadSpeedLimit === 0}
-                            onChange={() => setUploadSpeedLimit(0)}
-                          />
-                          <span>不限速</span>
-                        </label>
-                        <label className={uploadSpeedLimit > 0 ? 'active' : ''}>
-                          <input
-                            type="radio"
-                            name="upload-speed-limit-mode"
-                            checked={uploadSpeedLimit > 0}
-                            onChange={() => setUploadSpeedLimit(defaultTransferSpeedLimitKB)}
-                          />
-                          <span>限速为</span>
-                        </label>
-                        <span className="rate-limit-value">
-                          <input
-                            type="number"
-                            min={1}
-                            max={maxTransferSpeedLimitKB}
-                            step={1}
-                            value={uploadSpeedLimit || defaultTransferSpeedLimitKB}
-                            disabled={uploadSpeedLimit === 0}
-                            onChange={(event) => {
-                              if (Number.isFinite(event.currentTarget.valueAsNumber)) {
-                                setUploadSpeedLimit(Math.max(1, clampTransferSpeedLimit(event.currentTarget.valueAsNumber)))
-                              }
-                            }}
-                            aria-label="上传速度上限"
-                          />
-                          <span>KB/s</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="settings-row">
-                      <div className="settings-label">
-                        <ArrowDown size={17} />
-                        <div>
-                          <strong>下载限速</strong>
-                          <span>所有下载任务共享此带宽上限</span>
-                        </div>
-                      </div>
-                      <div className="rate-limit-control" role="radiogroup" aria-label="下载限速">
-                        <label className={downloadSpeedLimit === 0 ? 'active' : ''}>
-                          <input
-                            type="radio"
-                            name="download-speed-limit-mode"
-                            checked={downloadSpeedLimit === 0}
-                            onChange={() => setDownloadSpeedLimit(0)}
-                          />
-                          <span>不限速</span>
-                        </label>
-                        <label className={downloadSpeedLimit > 0 ? 'active' : ''}>
-                          <input
-                            type="radio"
-                            name="download-speed-limit-mode"
-                            checked={downloadSpeedLimit > 0}
-                            onChange={() => setDownloadSpeedLimit(defaultTransferSpeedLimitKB)}
-                          />
-                          <span>限速为</span>
-                        </label>
-                        <span className="rate-limit-value">
-                          <input
-                            type="number"
-                            min={1}
-                            max={maxTransferSpeedLimitKB}
-                            step={1}
-                            value={downloadSpeedLimit || defaultTransferSpeedLimitKB}
-                            disabled={downloadSpeedLimit === 0}
-                            onChange={(event) => {
-                              if (Number.isFinite(event.currentTarget.valueAsNumber)) {
-                                setDownloadSpeedLimit(Math.max(1, clampTransferSpeedLimit(event.currentTarget.valueAsNumber)))
-                              }
-                            }}
-                            aria-label="下载速度上限"
-                          />
-                          <span>KB/s</span>
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-
-                <section className="settings-section" aria-labelledby="update-settings-title">
-                  <div className="settings-section-heading">
-                    <h2 id="update-settings-title">软件更新</h2>
-                    <p>获取功能改进和安全更新。</p>
-                  </div>
-
-                  <div className="update-panel">
-                    <div className="update-panel-main">
-                      <div className="update-app-mark"><img src="/brand/syncnest-mark.png" alt="" /></div>
-                      <div className="update-details">
-                        <strong>SyncNest</strong>
-                        <span>版本 {updateStatus ? `v${updateStatus.currentVersion}` : '读取中'}</span>
-                      </div>
-                      <button
-                        className="update-primary-action"
-                        type="button"
-                        onClick={runUpdateAction}
-                        disabled={checkingUpdate || installingUpdate}
-                      >
-                        {checkingUpdate || installingUpdate
-                          ? <RefreshCw className="spin" size={16} />
-                          : updateStatus?.updateAvailable && !updateReady
-                            ? <Download size={16} />
-                            : <RefreshCw size={16} />}
-                        {checkingUpdate
-                          ? '正在检查'
-                          : installingUpdate
-                            ? updateReady ? '正在重启' : '正在更新'
-                            : updateReady
-                              ? '重启应用'
-                              : updateStatus?.updateAvailable
-                                ? `更新到 v${updateStatus.latestVersion}`
-                                : '检查更新'}
-                      </button>
-                    </div>
-                    {updateNotice && (
-                      <div
-                        className={`update-notice ${updateNotice.tone}`}
-                        role={updateNotice.tone === 'error' ? 'alert' : 'status'}
-                        aria-live="polite"
-                      >
-                        {updateNotice.tone === 'error'
-                          ? <CircleAlert size={14} />
-                          : updateNotice.tone === 'available'
-                            ? <CloudDownload size={14} />
-                            : <CheckCircle2 size={14} />}
-                        <span>{updateNotice.message}</span>
-                      </div>
-                    )}
-                    <div className="update-links">
-                      <button type="button" onClick={() => void Browser.OpenURL(projectURL)}>
-                        <Github size={15} />
-                        GitHub
-                      </button>
-                      <button type="button" onClick={() => void Browser.OpenURL(releasesURL)}>
-                        <ExternalLink size={15} />
-                        更新日志
-                      </button>
-                    </div>
-                  </div>
-                </section>
+                    </section>
+                  )}
+                </div>
               </div>
             </div>
           </section>
@@ -3960,6 +4017,7 @@ function App() {
             className="update-prompt-action"
             type="button"
             onClick={() => {
+              setSettingsSection('update')
               setAppView('settings')
               setUpdatePromptVisible(false)
             }}
