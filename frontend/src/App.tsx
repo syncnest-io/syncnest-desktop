@@ -9,7 +9,6 @@ import {
 } from 'react'
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   Check,
   CircleAlert,
@@ -44,6 +43,7 @@ import {
   LogOut,
   Menu,
   Minus,
+  PanelLeft,
   Pencil,
   Plus,
   RefreshCw,
@@ -153,6 +153,7 @@ const preferences = {
   sortDirection: 'syncnest.sortDirection',
   serverURL: 'syncnest.serverUrl',
   showInMenuBar: 'syncnest.showInMenuBar',
+  sidebarVisible: 'syncnest.sidebarVisible',
 } as const
 
 const defaultServerURL = 'http://127.0.0.1:8081'
@@ -1052,6 +1053,9 @@ function App() {
   const [showInMenuBar, setShowInMenuBar] = useState(() => (
     storedBoolean(preferences.showInMenuBar, true)
   ))
+  const [sidebarVisible, setSidebarVisible] = useState(() => (
+    storedBoolean(preferences.sidebarVisible, true)
+  ))
   const [uploadConcurrency, setUploadConcurrency] = useState(() => (
     storedTransferConcurrency(preferences.uploadConcurrency)
   ))
@@ -1307,6 +1311,10 @@ function App() {
     window.localStorage.setItem(preferences.showInMenuBar, String(showInMenuBar))
     void SystemService.SetMenuBarVisible(showInMenuBar)
   }, [showInMenuBar])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.sidebarVisible, String(sidebarVisible))
+  }, [sidebarVisible])
 
   useEffect(() => Events.On(openSettingsEvent, () => {
     setAppView('settings')
@@ -2740,7 +2748,6 @@ function App() {
   const contextDownloadEntries = contextMenuEntries.filter((entry) => entry.syncStatus === 'download')
   const contextCanUpload = canUploadEntries(contextMenuEntries)
   const hasFilteredEntries = visibleEntries.length !== entries.length
-  const canGoUp = breadcrumbs.length > 1
 
   const changeSortField = (field: SortField) => {
     if (field === sortField) {
@@ -2861,13 +2868,6 @@ function App() {
     }
   }
 
-  const goUp = () => {
-    if (canGoUp) {
-      setCurrentPath(breadcrumbs[breadcrumbs.length - 2].path)
-      setQuery('')
-    }
-  }
-
   if (authLoading) {
     return (
       <main className={`login-shell login-loading${platformClassName}`} aria-label="正在恢复登录">
@@ -2921,7 +2921,7 @@ function App() {
   const activeSettingsItem = settingsNavItems.find((item) => item.id === settingsSection) ?? settingsNavItems[0]
 
   return (
-    <div className={`app-shell${platformClassName}`}>
+    <div className={`app-shell${platformClassName}${appView === 'browser' && !sidebarVisible ? ' sidebar-collapsed' : ''}`}>
       <aside className="app-rail" onContextMenu={(event) => event.preventDefault()}>
         <div className="window-drag-region" aria-hidden="true" />
         <button
@@ -2943,7 +2943,6 @@ function App() {
             aria-current={appView === 'browser' ? 'page' : undefined}
           >
             <FolderOpen size={17} />
-            <span>文件</span>
           </button>
           <button
             className={`rail-button${appView === 'settings' ? ' active' : ''}`}
@@ -2954,7 +2953,6 @@ function App() {
             aria-current={appView === 'settings' ? 'page' : undefined}
           >
             <Settings size={17} />
-            <span>设置</span>
             {updateStatus?.updateAvailable && <span className="rail-badge" aria-hidden="true" />}
           </button>
         </nav>
@@ -3010,7 +3008,7 @@ function App() {
             {filteredSettingsItems.length === 0 && <p className="settings-nav-empty">没有找到匹配的设置。</p>}
           </nav>
         </aside>
-      ) : (
+      ) : sidebarVisible ? (
       <aside className="sidebar" onContextMenu={(event) => event.preventDefault()}>
         <div className="window-drag-region" aria-hidden="true" />
         <header className="sidebar-header">
@@ -3089,7 +3087,7 @@ function App() {
           </div>
         </div>
       </aside>
-      )}
+      ) : null}
 
       <main className="content">
         {appView === 'settings' ? (
@@ -3646,12 +3644,12 @@ function App() {
           <button
             className="icon-button"
             type="button"
-            onClick={goUp}
-            disabled={!canGoUp}
-            title="返回上一级"
-            aria-label="返回上一级"
+            onClick={() => setSidebarVisible((visible) => !visible)}
+            title="显示/隐藏侧边栏"
+            aria-label="显示/隐藏侧边栏"
+            aria-pressed={sidebarVisible}
           >
-            <ArrowLeft size={17} />
+            <PanelLeft size={17} />
           </button>
 
           <div className="breadcrumb" aria-label="当前位置">
