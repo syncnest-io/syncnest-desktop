@@ -23,6 +23,7 @@ export type {
     Folder,
     MoveEntryResult,
     ServerStatus,
+    TransferRecord,
     UpdateStatus,
     UploadResult
 } from "./models.js";

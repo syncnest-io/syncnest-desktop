@@ -102,6 +102,28 @@ export interface ServerStatus {
     "message": string;
 }
 
+/**
+ * TransferRecord is the Wails representation of a persisted upload or download outcome.
+ */
+export interface TransferRecord {
+    "id": number;
+    "direction": string;
+    "rootPath": string;
+    "path": string;
+    "relativePath": string;
+    "name": string;
+    "isDirectory": boolean;
+    "size": number;
+    "transferred": number;
+    "fileCount": number;
+    "folderCount": number;
+    "existingCount": number;
+    "state": string;
+    "detail": string;
+    "startedAt": string;
+    "finishedAt": string;
+}
+
 export interface UpdateStatus {
     "currentVersion": string;
     "latestVersion": string;

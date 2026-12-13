@@ -27,8 +27,15 @@ func TestOpenLocalStoreInitializesCurrentSchema(t *testing.T) {
 		"sync_status", "remote_entry_id", "remote_revision", "synced_content_hash",
 		"synced_size", "synced_modified_at",
 	})
+	assertTableColumns(t, store.DB(), "transfer_records", []string{
+		"id", "direction", "root_path", "path", "relative_path", "name",
+		"is_directory", "size", "transferred", "file_count", "folder_count",
+		"existing_count", "state", "detail", "started_at", "finished_at",
+	})
 	assertIndexExists(t, store.DB(), "file_entries_parent_idx")
 	assertIndexExists(t, store.DB(), "folders_remote_id_idx")
+	assertIndexExists(t, store.DB(), "transfer_records_finished_at_idx")
+	assertIndexExists(t, store.DB(), "transfer_records_filter_idx")
 }
 
 func TestOpenLocalStoreMigratesRemoteFolderColumns(t *testing.T) {

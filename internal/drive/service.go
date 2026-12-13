@@ -25,7 +25,13 @@ type Service interface {
 	SetSyncHiddenFiles(enabled bool)
 	SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64)
 	UploadEntry(rootPath, path string) (*model.UploadResult, error)
+	UploadEntryWithTask(taskID, rootPath, path string) (*model.UploadResult, error)
 	DownloadEntry(rootPath, path string) (*model.DownloadResult, error)
+	DownloadEntryWithTask(taskID, rootPath, path string) (*model.DownloadResult, error)
+	PauseTransfer(taskID string) error
+	ListTransferRecords(direction, state string, limit, offset int) ([]model.TransferRecord, error)
+	ClearTransferRecords() (int64, error)
+	DeleteTransferRecord(id int64) (int64, error)
 	DeleteEntry(rootPath, path string) error
 	RenameEntry(rootPath, path, name string) error
 	MoveEntry(rootPath, sourcePath, destinationDirectoryPath string) (*model.MoveEntryResult, error)

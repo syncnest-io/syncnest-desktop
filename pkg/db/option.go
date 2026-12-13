@@ -133,3 +133,21 @@ func WithClauses(conditions ...clause.Expression) Option {
 		return db.Clauses(conditions...)
 	}
 }
+
+func WithLimit(limit int64) Option {
+	return func(db *gorm.DB) *gorm.DB {
+		if limit > 0 {
+			return db.Limit(int(limit))
+		}
+		return db
+	}
+}
+
+func WithOffset(offset int64) Option {
+	return func(db *gorm.DB) *gorm.DB {
+		if offset > 0 {
+			return db.Offset(int(offset))
+		}
+		return db
+	}
+}

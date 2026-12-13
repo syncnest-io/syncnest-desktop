@@ -74,3 +74,24 @@ func TestUpdateStatusFromModel(t *testing.T) {
 		t.Fatalf("unexpected update status transport model: %#v", status)
 	}
 }
+
+func TestTransferRecordsFromModel(t *testing.T) {
+	records := transferRecordsFromModel([]model.TransferRecord{{
+		ID:           7,
+		Direction:    "download",
+		RootPath:     "/tmp/docs",
+		Path:         "/tmp/docs/report.pdf",
+		RelativePath: "report.pdf",
+		Name:         "report.pdf",
+		Size:         128,
+		Transferred:  128,
+		FileCount:    1,
+		State:        "success",
+		StartedAt:    "2026-12-13T08:00:00Z",
+		FinishedAt:   "2026-12-13T08:00:01Z",
+	}})
+
+	if len(records) != 1 || records[0].ID != 7 || records[0].Direction != "download" || records[0].Size != 128 || records[0].FileCount != 1 || records[0].State != "success" {
+		t.Fatalf("unexpected transfer record transport model: %#v", records)
+	}
+}

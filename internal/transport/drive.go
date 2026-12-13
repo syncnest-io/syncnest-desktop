@@ -121,12 +121,48 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 	return uploadResultFromModel(result), nil
 }
 
+func (s *FolderService) UploadEntryWithTask(taskID, rootPath, path string) (*UploadResult, error) {
+	result, err := s.service.UploadEntryWithTask(taskID, rootPath, path)
+	if err != nil {
+		return nil, err
+	}
+	return uploadResultFromModel(result), nil
+}
+
 func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, error) {
 	result, err := s.service.DownloadEntry(rootPath, path)
 	if err != nil {
 		return nil, err
 	}
 	return downloadResultFromModel(result), nil
+}
+
+func (s *FolderService) DownloadEntryWithTask(taskID, rootPath, path string) (*DownloadResult, error) {
+	result, err := s.service.DownloadEntryWithTask(taskID, rootPath, path)
+	if err != nil {
+		return nil, err
+	}
+	return downloadResultFromModel(result), nil
+}
+
+func (s *FolderService) PauseTransfer(taskID string) error {
+	return s.service.PauseTransfer(taskID)
+}
+
+func (s *FolderService) ListTransferRecords(direction, state string, limit, offset int) ([]TransferRecord, error) {
+	records, err := s.service.ListTransferRecords(direction, state, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	return transferRecordsFromModel(records), nil
+}
+
+func (s *FolderService) ClearTransferRecords() (int64, error) {
+	return s.service.ClearTransferRecords()
+}
+
+func (s *FolderService) DeleteTransferRecord(id int64) (int64, error) {
+	return s.service.DeleteTransferRecord(id)
 }
 
 func (s *FolderService) DeleteEntry(rootPath, path string) error {

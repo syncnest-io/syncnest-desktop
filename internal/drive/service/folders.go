@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -31,6 +32,7 @@ type FileDetails = model.FileDetails
 type MoveEntryResult = model.MoveEntryResult
 type UploadResult = model.UploadResult
 type DownloadResult = model.DownloadResult
+type TransferRecord = model.TransferRecord
 type remoteFolder = model.RemoteFolder
 type remoteDirectoryEntry = model.RemoteDirectoryEntry
 type remoteEntryChange = model.RemoteEntryChange
@@ -68,6 +70,7 @@ type FolderService struct {
 	app               *application.App
 	folders           *folderStore
 	entries           *fileEntryStore
+	transfers         *transferStore
 	watcher           *folderWatcher
 	remote            folderRegistrar
 	openFileManager   func(string, bool) error
@@ -80,6 +83,8 @@ type FolderService struct {
 	uploadBandwidth   *bandwidthLimiter
 	downloadBandwidth *bandwidthLimiter
 	syncHiddenFiles   atomic.Bool
+	transferTasksMu   sync.Mutex
+	transferTasks     map[string]context.CancelFunc
 }
 
 var _ drive.Service = (*FolderService)(nil)
@@ -100,6 +105,10 @@ func New(i do.Injector) (*FolderService, error) {
 	if err != nil {
 		return nil, err
 	}
+	transfers, err := do.Invoke[drive.TransferRecordDAO](i)
+	if err != nil {
+		return nil, err
+	}
 	metadata, err := do.Invoke[drive.AppMetadataDAO](i)
 	if err != nil {
 		return nil, err
@@ -112,7 +121,7 @@ func New(i do.Injector) (*FolderService, error) {
 	if err != nil {
 		return nil, err
 	}
-	service, err := newFolderServiceWithDAOs(app, folders, entries)
+	service, err := newFolderServiceWithDAOs(app, folders, entries, transfers)
 	if err != nil {
 		return nil, err
 	}
@@ -137,11 +146,11 @@ func Init(i do.Injector) {
 }
 
 func newFolderService(app *application.App, databasePath, legacyConfigPath string) (*FolderService, error) {
-	folders, entries, metadata, err := drivedao.Open(databasePath)
+	folders, entries, metadata, transfers, err := drivedao.Open(databasePath)
 	if err != nil {
 		return nil, err
 	}
-	service, err := newFolderServiceWithDAOs(app, folders, entries)
+	service, err := newFolderServiceWithDAOs(app, folders, entries, transfers)
 	if err != nil {
 		return nil, err
 	}
@@ -156,16 +165,81 @@ func newFolderService(app *application.App, databasePath, legacyConfigPath strin
 	return service, nil
 }
 
-func newFolderServiceWithDAOs(app *application.App, folders drive.FolderDAO, entries drive.FileEntryDAO) (*FolderService, error) {
+func newFolderServiceWithDAOs(app *application.App, folders drive.FolderDAO, entries drive.FileEntryDAO, transfers drive.TransferRecordDAO) (*FolderService, error) {
 	return &FolderService{
 		app: app, folders: newFolderStore(folders), entries: newFileEntryStore(entries),
+		transfers:       newTransferStore(transfers),
 		uploadBandwidth: &bandwidthLimiter{}, downloadBandwidth: &bandwidthLimiter{},
+		transferTasks: make(map[string]context.CancelFunc),
 	}, nil
 }
 
 func (s *FolderService) SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64) {
 	s.uploadBandwidth.setLimit(uploadBytesPerSecond)
 	s.downloadBandwidth.setLimit(downloadBytesPerSecond)
+}
+
+func newTransferRecord(direction, rootPath, path string) model.TransferRecord {
+	name := filepath.Base(filepath.Clean(path))
+	if name == "." || name == string(filepath.Separator) {
+		name = filepath.Base(filepath.Clean(rootPath))
+	}
+	return model.TransferRecord{
+		Direction: direction,
+		RootPath:  rootPath,
+		Path:      path,
+		Name:      name,
+		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+}
+
+func applyTransferRecordEntry(record *model.TransferRecord, rootPath, path string, info os.FileInfo) {
+	relativePath, err := filepath.Rel(rootPath, path)
+	if err == nil {
+		record.RelativePath = filepath.ToSlash(relativePath)
+	}
+	if info != nil {
+		record.Path = path
+		record.Name = info.Name()
+		record.IsDirectory = info.IsDir()
+		record.Size = info.Size()
+	}
+}
+
+func (s *FolderService) finishTransferRecord(record *model.TransferRecord, result any, returnErr *error) {
+	record.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if returnErr != nil && *returnErr != nil {
+		if errors.Is(*returnErr, context.Canceled) {
+			return
+		}
+		record.State = "error"
+		record.Detail = (*returnErr).Error()
+	} else {
+		record.State = "success"
+		switch value := result.(type) {
+		case **UploadResult:
+			if *value != nil {
+				record.Size = (*value).Bytes
+				record.Transferred = (*value).Bytes
+				record.FileCount = (*value).Files
+				record.FolderCount = (*value).Folders
+				record.ExistingCount = (*value).Existing
+			}
+		case **DownloadResult:
+			if *value != nil {
+				record.Size = (*value).Bytes
+				record.Transferred = (*value).Bytes
+				record.FileCount = (*value).Files
+				record.FolderCount = (*value).Folders
+			}
+		}
+	}
+	if s.transfers == nil {
+		return
+	}
+	if err := s.transfers.Create(record); err != nil {
+		log.Printf("保存传输记录: %v", err)
+	}
 }
 
 func (s *FolderService) SetSyncHiddenFiles(enabled bool) {
@@ -990,10 +1064,68 @@ func (s *FolderService) GetFileDetails(rootPath, path string) (*FileDetails, err
 	}, nil
 }
 
+func (s *FolderService) registerTransferTask(taskID string) (context.Context, func(), error) {
+	if taskID == "" {
+		return nil, nil, errors.New("传输任务标识不能为空")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.transferTasksMu.Lock()
+	defer s.transferTasksMu.Unlock()
+	if s.transferTasks == nil {
+		s.transferTasks = make(map[string]context.CancelFunc)
+	}
+	if _, exists := s.transferTasks[taskID]; exists {
+		cancel()
+		return nil, nil, errors.New("传输任务已存在")
+	}
+	s.transferTasks[taskID] = cancel
+	release := func() {
+		s.transferTasksMu.Lock()
+		delete(s.transferTasks, taskID)
+		s.transferTasksMu.Unlock()
+		cancel()
+	}
+	return ctx, release, nil
+}
+
+// PauseTransfer cancels the in-flight request for a transfer task. The next
+// attempt restarts the operation from a fresh request; temporary downloads are
+// discarded before a resumed task starts.
+func (s *FolderService) PauseTransfer(taskID string) error {
+	if taskID == "" {
+		return errors.New("传输任务标识不能为空")
+	}
+	s.transferTasksMu.Lock()
+	cancel := s.transferTasks[taskID]
+	s.transferTasksMu.Unlock()
+	if cancel == nil {
+		return errors.New("传输任务已结束")
+	}
+	cancel()
+	return nil
+}
+
 // UploadEntry uploads one file or directory tree below its registered server root.
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
+	return s.uploadEntry(context.Background(), rootPath, path)
+}
+
+// UploadEntryWithTask uploads an entry using a task identifier that can be paused.
+func (s *FolderService) UploadEntryWithTask(taskID, rootPath, path string) (*UploadResult, error) {
+	ctx, release, err := s.registerTransferTask(taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.uploadEntry(ctx, rootPath, path)
+}
+
+func (s *FolderService) uploadEntry(ctx context.Context, rootPath, path string) (result *UploadResult, returnErr error) {
+	record := newTransferRecord("upload", rootPath, path)
+	defer s.finishTransferRecord(&record, &result, &returnErr)
+
 	s.mu.Lock()
-	registeredFolder, folderID, resolvedRoot, resolvedPath, _, err := s.resolveEntry(rootPath, path)
+	registeredFolder, folderID, resolvedRoot, resolvedPath, info, err := s.resolveEntry(rootPath, path)
 	remote := s.remote
 	var baselines map[string]entrySyncBaseline
 	var baselineErr error
@@ -1004,6 +1136,7 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 	if err != nil {
 		return nil, err
 	}
+	applyTransferRecordEntry(&record, resolvedRoot, resolvedPath, info)
 	if baselineErr != nil {
 		return nil, baselineErr
 	}
@@ -1028,8 +1161,8 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		}
 	}
 
-	result, err := remote.UploadEntry(
-		context.Background(),
+	result, err = remote.UploadEntry(
+		ctx,
 		registeredFolder.RemoteFolderID,
 		relativeParentPath,
 		resolvedPath,
@@ -1041,6 +1174,9 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 		s.uploadBandwidth,
 	)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
 	}
 	s.mu.Lock()
@@ -1073,6 +1209,23 @@ func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error
 // An existing file is replaced only when its local content still matches the
 // last synchronized baseline and the remote file has changed.
 func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, error) {
+	return s.downloadEntry(context.Background(), rootPath, path)
+}
+
+// DownloadEntryWithTask downloads an entry using a task identifier that can be paused.
+func (s *FolderService) DownloadEntryWithTask(taskID, rootPath, path string) (*DownloadResult, error) {
+	ctx, release, err := s.registerTransferTask(taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.downloadEntry(ctx, rootPath, path)
+}
+
+func (s *FolderService) downloadEntry(ctx context.Context, rootPath, path string) (result *DownloadResult, returnErr error) {
+	record := newTransferRecord("download", rootPath, path)
+	defer s.finishTransferRecord(&record, &result, &returnErr)
+
 	s.mu.Lock()
 	registeredFolder, folderID, err := s.folders.FindFolder(filepath.Clean(rootPath))
 	remote := s.remote
@@ -1097,6 +1250,10 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	if err != nil {
 		return nil, err
 	}
+	record.RootPath = registeredFolder.Path
+	record.Path = targetPath
+	record.RelativePath = relativePath
+	record.Name = pathpkg.Base(relativePath)
 	_, targetErr := os.Lstat(targetPath)
 	targetExists := targetErr == nil
 	if targetErr != nil && !errors.Is(targetErr, os.ErrNotExist) {
@@ -1104,14 +1261,22 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	}
 
 	root, err := buildDownloadNode(
-		context.Background(),
+		ctx,
 		remote,
 		registeredFolder.RemoteFolderID,
 		relativePath,
 		s.syncHiddenFiles.Load(),
 	)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		return nil, err
+	}
+	record.Name = root.Remote.Name
+	record.IsDirectory = root.Remote.IsDirectory
+	if !root.Remote.IsDirectory {
+		record.Size = root.Remote.Size
 	}
 	if targetExists {
 		s.mu.Lock()
@@ -1145,8 +1310,14 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	}
 	defer os.RemoveAll(stagingDirectory)
 	stagedPath := filepath.Join(stagingDirectory, root.Remote.Name)
-	result := &DownloadResult{}
-	if err := s.writeDownloadNode(context.Background(), remote, registeredFolder.RemoteFolderID, rootPath, root, stagedPath, result); err != nil {
+	result = &DownloadResult{}
+	if err := s.writeDownloadNode(ctx, remote, registeredFolder.RemoteFolderID, rootPath, root, stagedPath, result); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()

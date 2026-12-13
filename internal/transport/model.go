@@ -114,6 +114,26 @@ type DownloadResult struct {
 	Bytes   int64 `json:"bytes"`
 }
 
+// TransferRecord is the Wails representation of a persisted upload or download outcome.
+type TransferRecord struct {
+	ID            int64  `json:"id"`
+	Direction     string `json:"direction"`
+	RootPath      string `json:"rootPath"`
+	Path          string `json:"path"`
+	RelativePath  string `json:"relativePath"`
+	Name          string `json:"name"`
+	IsDirectory   bool   `json:"isDirectory"`
+	Size          int64  `json:"size"`
+	Transferred   int64  `json:"transferred"`
+	FileCount     int    `json:"fileCount"`
+	FolderCount   int    `json:"folderCount"`
+	ExistingCount int    `json:"existingCount"`
+	State         string `json:"state"`
+	Detail        string `json:"detail"`
+	StartedAt     string `json:"startedAt"`
+	FinishedAt    string `json:"finishedAt"`
+}
+
 func authSessionFromModel(session *auth.AuthSession) *AuthSession {
 	if session == nil {
 		return nil
@@ -242,6 +262,31 @@ func downloadResultFromModel(result *model.DownloadResult) *DownloadResult {
 		return nil
 	}
 	return &DownloadResult{Files: result.Files, Folders: result.Folders, Bytes: result.Bytes}
+}
+
+func transferRecordsFromModel(records []model.TransferRecord) []TransferRecord {
+	result := make([]TransferRecord, len(records))
+	for index, record := range records {
+		result[index] = TransferRecord{
+			ID:            record.ID,
+			Direction:     record.Direction,
+			RootPath:      record.RootPath,
+			Path:          record.Path,
+			RelativePath:  record.RelativePath,
+			Name:          record.Name,
+			IsDirectory:   record.IsDirectory,
+			Size:          record.Size,
+			Transferred:   record.Transferred,
+			FileCount:     record.FileCount,
+			FolderCount:   record.FolderCount,
+			ExistingCount: record.ExistingCount,
+			State:         record.State,
+			Detail:        record.Detail,
+			StartedAt:     record.StartedAt,
+			FinishedAt:    record.FinishedAt,
+		}
+	}
+	return result
 }
 
 func deviceSessionsFromModel(sessions []auth.DeviceSession) []DeviceSession {

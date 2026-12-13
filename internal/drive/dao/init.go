@@ -11,6 +11,7 @@ func Init(i do.Injector) {
 	do.Provide(i, NewFolderDao)
 	do.Provide(i, NewFileEntryDao)
 	do.Provide(i, NewAppMetadataDao)
+	do.Provide(i, NewTransferRecordDao)
 }
 
 func newStore(i do.Injector) (*localStore, error) {
@@ -21,13 +22,14 @@ func newStore(i do.Injector) (*localStore, error) {
 	return newLocalStore(dbConn)
 }
 
-func Open(databasePath string) (drive.FolderDAO, drive.FileEntryDAO, drive.AppMetadataDAO, error) {
+func Open(databasePath string) (drive.FolderDAO, drive.FileEntryDAO, drive.AppMetadataDAO, drive.TransferRecordDAO, error) {
 	store, err := openLocalStore(databasePath)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	folders := newFolderDao(store)
 	entries := newFileEntryDao(store)
 	metadata := newAppMetadataDao(store.db.db)
-	return folders, entries, metadata, nil
+	transfers := newTransferRecordDao(store)
+	return folders, entries, metadata, transfers, nil
 }

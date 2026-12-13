@@ -10,6 +10,7 @@ import {
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Check,
   CircleAlert,
   CheckCircle2,
@@ -44,6 +45,7 @@ import {
   Menu,
   Minus,
   PanelLeft,
+  Pause,
   Pencil,
   Plus,
   RefreshCw,
@@ -72,9 +74,10 @@ import {
   UpdateService,
   type UpdateStatus,
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+import { TransfersView, type TransferActivityItem } from './transfers/TransfersView'
 
 type ViewMode = 'list' | 'grid'
-type AppView = 'browser' | 'settings'
+type AppView = 'browser' | 'transfers' | 'settings'
 type SettingsSection = 'account' | 'devices' | 'appearance' | 'sync' | 'update'
 type ServerConnectionState = 'checking' | 'online' | 'offline'
 type SortField = 'name' | 'kind' | 'size' | 'modifiedAt' | 'syncStatus'
@@ -85,6 +88,7 @@ type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
 type SelectionMarquee = { left: number; top: number; width: number; height: number }
 type TransferDirection = 'upload' | 'download'
+type TransferFilter = 'all' | TransferDirection
 type PreparingTransfers = Record<TransferDirection, number>
 type TransferQueueItem = {
   id: string
@@ -95,7 +99,7 @@ type TransferQueueItem = {
   isDirectory: boolean
   size: number
   direction: TransferDirection
-  state: 'pending' | 'transferring' | 'success' | 'error'
+  state: 'pending' | 'transferring' | 'paused' | 'success' | 'error'
   detail: string
   transferred: number
   total: number
@@ -110,6 +114,12 @@ type TransferOperation = {
   direction: TransferDirection
   itemIds: string[]
   previewEntries: DirectoryEntry[]
+}
+type TransferRun = {
+  operation: TransferOperation
+  status: 'queued' | 'running' | 'paused' | 'cancelled' | 'done'
+  taskID: string
+  resume?: () => void
 }
 type MoveConflict = {
   operation: '复制' | '移动' | '导入'
@@ -201,6 +211,7 @@ const thumbnailGenerationConcurrency = 2
 const gridThumbnailWidth = 176
 const gridThumbnailHeight = 128
 let transferBatchSequence = 0
+let transferTaskSequence = 0
 
 class TransferLimiter {
   private active = 0
@@ -237,6 +248,17 @@ class TransferLimiter {
       this.queue.shift()?.()
     }
   }
+}
+
+function currentTransferStatus(run: TransferRun): TransferRun['status'] {
+  return run.status
+}
+
+function waitForTransferResume(run: TransferRun) {
+  if (run.status !== 'paused') return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    run.resume = resolve
+  })
 }
 
 class LRUCache<K, V> {
@@ -1058,6 +1080,7 @@ function App() {
   const scheduledTransfers = useRef(new Set<string>())
   const uploadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.uploadConcurrency)))
   const downloadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.downloadConcurrency)))
+  const transferRuns = useRef(new Map<string, TransferRun>())
   const clipboardAvailabilityRequest = useRef(0)
   const [appView, setAppView] = useState<AppView>('browser')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
@@ -1182,9 +1205,11 @@ function App() {
   const [selectionMarquee, setSelectionMarquee] = useState<SelectionMarquee | null>(null)
   const [transferQueue, setTransferQueue] = useState<TransferQueueItem[]>([])
   const [transferQueueOpen, setTransferQueueOpen] = useState(false)
+  const [transferHistoryRevision, setTransferHistoryRevision] = useState(0)
+  const [transferFilter, setTransferFilter] = useState<TransferFilter>('all')
   const [preparingTransfers, setPreparingTransfers] = useState<PreparingTransfers>({ upload: 0, download: 0 })
   const transferQueueActive = transferQueue.some((item) => (
-    item.state === 'pending' || item.state === 'transferring'
+    item.state === 'pending' || item.state === 'transferring' || item.state === 'paused'
   ))
   const uploadBusy = preparingTransfers.upload > 0 || transferQueue.some((item) => (
     item.direction === 'upload' && (item.state === 'pending' || item.state === 'transferring')
@@ -2218,7 +2243,7 @@ function App() {
       )
       operations = batch.operations
       setTransferQueue((current) => (
-        current.some((item) => item.state === 'pending' || item.state === 'transferring')
+        current.some((item) => item.state === 'pending' || item.state === 'transferring' || item.state === 'paused')
           ? [...current, ...batch.queueItems]
           : batch.queueItems
       ))
@@ -2238,63 +2263,108 @@ function App() {
 
     const downloadedPaths = new Set<string>()
     const limiter = direction === 'upload' ? uploadLimiter.current : downloadLimiter.current
-    await Promise.all(operations.map((operation) => limiter.run(async () => {
+    const executeRun = async (run: TransferRun) => {
+      const operation = run.operation
       const operationItemIds = new Set(operation.itemIds)
-      setTransferQueue((current) => current.map((item) => (
-        operationItemIds.has(item.id)
-          ? {
-            ...item,
-            state: operation.isDirectory && !item.isDirectory ? 'pending' : 'transferring',
-            detail: operation.isDirectory && !item.isDirectory
-              ? '等待传输'
-              : operation.direction === 'upload' ? '正在上传' : '正在下载',
-            transferred: 0,
-            bytesPerSecond: 0,
-          }
-          : item
-      )))
-
       try {
-        let existing = false
-        if (operation.direction === 'upload') {
-          const result = await FolderService.UploadEntry(operation.rootPath, operation.path)
-          if (!result) throw new Error('SyncNest Server 未返回上传结果')
-          existing = !operation.isDirectory && result.existing > 0
-          await uploadEntryThumbnails(operation)
-        } else {
-          const result = await FolderService.DownloadEntry(operation.rootPath, operation.path)
-          if (!result) throw new Error('SyncNest Server 未返回下载结果')
-          downloadedPaths.add(operation.path)
-        }
-        setTransferQueue((current) => current.map((item) => (
-          operationItemIds.has(item.id)
-            ? {
-              ...item,
-              state: 'success',
-              transferred: item.total,
-              bytesPerSecond: 0,
-              detail: item.isDirectory
-                ? '空文件夹创建完成'
-                : existing ? '已存在，秒传完成' : '传输完成',
+        while (true) {
+          if (run.status === 'cancelled') return
+          if (run.status === 'paused') {
+            await waitForTransferResume(run)
+            continue
+          }
+          if (run.status !== 'queued') return
+
+          run.status = 'running'
+          run.taskID = `${operation.id}-${++transferTaskSequence}`
+          setTransferQueue((current) => current.map((item) => (
+            operationItemIds.has(item.id)
+              ? {
+                ...item,
+                state: operation.isDirectory && !item.isDirectory ? 'pending' : 'transferring',
+                detail: operation.isDirectory && !item.isDirectory
+                  ? '等待传输'
+                  : operation.direction === 'upload' ? '正在上传' : '正在下载',
+                transferred: 0,
+                bytesPerSecond: 0,
+              }
+              : item
+          )))
+
+          try {
+            let existing = false
+            if (operation.direction === 'upload') {
+              const result = await FolderService.UploadEntryWithTask(
+                run.taskID,
+                operation.rootPath,
+                operation.path,
+              )
+              if (!result) throw new Error('SyncNest Server 未返回上传结果')
+              existing = !operation.isDirectory && result.existing > 0
+              await uploadEntryThumbnails(operation)
+            } else {
+              const result = await FolderService.DownloadEntryWithTask(
+                run.taskID,
+                operation.rootPath,
+                operation.path,
+              )
+              if (!result) throw new Error('SyncNest Server 未返回下载结果')
+              downloadedPaths.add(operation.path)
             }
-            : item
-        )))
-        transferred += 1
-      } catch (reason) {
-        const message = reason instanceof Error
-          ? reason.message
-          : `“${operation.name}”${operation.direction === 'upload' ? '上传' : '下载'}失败`
-        failures.push(`“${operation.name}”：${message}`)
-        setTransferQueue((current) => current.map((item) => (
-          operationItemIds.has(item.id)
-            ? { ...item, state: 'error', detail: message, bytesPerSecond: 0 }
-            : item
-        )))
+            run.status = 'done'
+            setTransferQueue((current) => current.map((item) => (
+              operationItemIds.has(item.id)
+                ? {
+                  ...item,
+                  state: 'success',
+                  transferred: item.total,
+                  bytesPerSecond: 0,
+                  detail: item.isDirectory
+                    ? '空文件夹创建完成'
+                    : existing ? '已存在，秒传完成' : '传输完成',
+                }
+                : item
+            )))
+            transferred += 1
+            return
+          } catch (reason) {
+            const status = currentTransferStatus(run)
+            if (status === 'paused') continue
+            if (status === 'cancelled') return
+            const message = reason instanceof Error
+              ? reason.message
+              : `“${operation.name}”${operation.direction === 'upload' ? '上传' : '下载'}失败`
+            failures.push(`“${operation.name}”：${message}`)
+            run.status = 'done'
+            setTransferQueue((current) => current.map((item) => (
+              operationItemIds.has(item.id)
+                ? { ...item, state: 'error', detail: message, bytesPerSecond: 0 }
+                : item
+            )))
+            return
+          } finally {
+            run.taskID = ''
+          }
+        }
       } finally {
         const key = scheduledKeys.get(operation.path)
         if (key) scheduledTransfers.current.delete(key)
+        if (transferRuns.current.get(operation.id) === run) {
+          transferRuns.current.delete(operation.id)
+        }
+        setTransferHistoryRevision((revision) => revision + 1)
       }
-    })))
+    }
+
+    await Promise.all(operations.map((operation) => {
+      const run: TransferRun = {
+        operation,
+        status: 'queued',
+        taskID: '',
+      }
+      transferRuns.current.set(operation.id, run)
+      return limiter.run(() => executeRun(run))
+    }))
 
     if (downloadedPaths.size > 0) {
       setEntries((current) => current.map((item) => (
@@ -2313,6 +2383,55 @@ function App() {
   const uploadEntries = (entriesToUpload: DirectoryEntry[]) => (
     transferEntries(selectedRoot, entriesToUpload, 'upload')
   )
+
+  const pauseTransferOperation = (operationId: string) => {
+    const run = transferRuns.current.get(operationId)
+    if (!run || run.status === 'paused' || run.status === 'cancelled' || run.status === 'done') return
+    run.status = 'paused'
+    const itemIds = new Set(run.operation.itemIds)
+    setTransferQueue((current) => current.map((item) => (
+      itemIds.has(item.id)
+        ? { ...item, state: 'paused', detail: '已暂停', bytesPerSecond: 0 }
+        : item
+    )))
+    if (run.taskID) {
+      void FolderService.PauseTransfer(run.taskID).catch(() => undefined)
+    }
+  }
+
+  const resumeTransferOperation = (operationId: string) => {
+    const run = transferRuns.current.get(operationId)
+    if (!run || run.status !== 'paused') return
+    run.status = 'queued'
+    const itemIds = new Set(run.operation.itemIds)
+    setTransferQueue((current) => current.map((item) => (
+      itemIds.has(item.id)
+        ? { ...item, state: 'pending', detail: '等待继续传输', transferred: 0, bytesPerSecond: 0 }
+        : item
+    )))
+    const resume = run.resume
+    run.resume = undefined
+    resume?.()
+  }
+
+  const deleteTransferOperation = (operationId: string) => {
+    const run = transferRuns.current.get(operationId)
+    if (!run) return
+    run.status = 'cancelled'
+    if (run.taskID) {
+      void FolderService.PauseTransfer(run.taskID).catch(() => undefined)
+    }
+    const resume = run.resume
+    run.resume = undefined
+    resume?.()
+    transferRuns.current.delete(operationId)
+    const itemIds = new Set(run.operation.itemIds)
+    setTransferQueue((current) => current.filter((item) => !itemIds.has(item.id)))
+    scheduledTransfers.current.delete(
+      `${run.operation.direction}\0${normalizedTransferPath(run.operation.rootPath)}\0${normalizedTransferPath(run.operation.path)}`,
+    )
+    setTransferHistoryRevision((revision) => revision + 1)
+  }
 
   const showBrowserMenu = (event: ReactMouseEvent) => {
     event.preventDefault()
@@ -3087,6 +3206,11 @@ function App() {
     { id: 'update', group: '应用', label: '软件更新', summary: '版本信息、检查更新和更新日志', keywords: '更新 版本 升级 日志 GitHub 检查更新', icon: Download },
   ] as const
   const settingsNavGroups = ['账户', '应用'] as const
+  const transferNavItems = [
+    { id: 'all', label: '全部', icon: ArrowUpDown },
+    { id: 'upload', label: '上传', icon: CloudUpload },
+    { id: 'download', label: '下载', icon: CloudDownload },
+  ] as const
   const normalizedSettingsQuery = settingsQuery.trim().toLowerCase()
   const filteredSettingsItems = normalizedSettingsQuery === ''
     ? settingsNavItems
@@ -3116,6 +3240,19 @@ function App() {
             aria-current={appView === 'browser' ? 'page' : undefined}
           >
             <FolderOpen size={17} />
+          </button>
+          <button
+            className={`rail-button${appView === 'transfers' ? ' active' : ''}`}
+            type="button"
+            onClick={() => setAppView('transfers')}
+            title="传输"
+            aria-label="传输"
+            aria-current={appView === 'transfers' ? 'page' : undefined}
+          >
+            <span className="rail-transfer-icon">
+              <ArrowUpDown size={12} strokeWidth={2.1} />
+            </span>
+            {transferQueueActive && <span className="rail-activity-dot" aria-hidden="true" />}
           </button>
           <button
             className={`rail-button${appView === 'settings' ? ' active' : ''}`}
@@ -3181,7 +3318,31 @@ function App() {
             {filteredSettingsItems.length === 0 && <p className="settings-nav-empty">没有找到匹配的设置。</p>}
           </nav>
         </aside>
-      ) : sidebarVisible ? (
+      ) : appView === 'transfers' ? (
+        <aside className="sidebar transfers-sidebar" onContextMenu={(event) => event.preventDefault()}>
+          <div className="window-drag-region" aria-hidden="true" />
+          <header className="sidebar-header">
+            <h1>传输</h1>
+          </header>
+          <nav className="transfers-nav-list" aria-label="传输分类">
+            {transferNavItems.map((item) => {
+              const ItemIcon = item.icon
+              return (
+                <button
+                  className={`transfers-nav-item${transferFilter === item.id ? ' active' : ''}`}
+                  type="button"
+                  key={item.id}
+                  onClick={() => setTransferFilter(item.id)}
+                  aria-current={transferFilter === item.id ? 'page' : undefined}
+                >
+                  <ItemIcon size={17} />
+                  <span>{item.label}</span>
+                </button>
+              )
+            })}
+          </nav>
+        </aside>
+      ) : appView === 'browser' && sidebarVisible ? (
       <aside className="sidebar" onContextMenu={(event) => event.preventDefault()}>
         <div className="window-drag-region" aria-hidden="true" />
         <header className="sidebar-header">
@@ -3276,7 +3437,10 @@ function App() {
       </aside>
       ) : null}
 
-      <main className="content">
+      <main
+        className="content"
+        onContextMenu={appView === 'browser' ? undefined : (event) => event.preventDefault()}
+      >
         {appView === 'settings' ? (
           <section className="settings-page" aria-labelledby="settings-title">
             <header className="settings-toolbar">
@@ -3845,6 +4009,17 @@ function App() {
               </div>
             </div>
           </section>
+        ) : appView === 'transfers' ? (
+          <TransfersView
+            activeItems={transferQueue.filter((item): item is TransferQueueItem & TransferActivityItem => (
+              item.state === 'pending' || item.state === 'transferring' || item.state === 'paused'
+            ))}
+            direction={transferFilter}
+            revision={transferHistoryRevision}
+            onPause={pauseTransferOperation}
+            onResume={resumeTransferOperation}
+            onDelete={deleteTransferOperation}
+          />
         ) : (
           <>
         <header className="browser-toolbar">
@@ -4101,15 +4276,17 @@ function App() {
                           ? <Clock3 size={14} />
                           : item.state === 'transferring'
                             ? <LoaderCircle className="spin" size={14} />
-                            : item.state === 'success'
-                              ? <CheckCircle2 size={14} />
-                              : <CircleAlert size={14} />}
+                            : item.state === 'paused'
+                              ? <Pause size={14} />
+                              : item.state === 'success'
+                                ? <CheckCircle2 size={14} />
+                                : <CircleAlert size={14} />}
                       </span>
                     </div>
                   ))}
                 </div>
-                {transferQueueSucceeded > 0 && (
-                  <footer className="transfer-queue-footer">
+                <footer className="transfer-queue-footer">
+                  {transferQueueSucceeded > 0 ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -4118,8 +4295,20 @@ function App() {
                     >
                       清空已完成
                     </button>
-                  </footer>
-                )}
+                  ) : <span />}
+                  <button
+                    className="transfer-queue-view-all"
+                    type="button"
+                    onClick={() => {
+                      setTransferQueueOpen(false)
+                      setTransferFilter('all')
+                      setAppView('transfers')
+                    }}
+                  >
+                    查看全部
+                    <ChevronRight size={12} />
+                  </button>
+                </footer>
               </aside>
             )}
 

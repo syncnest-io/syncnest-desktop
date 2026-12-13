@@ -101,6 +101,28 @@ func (s *localStore) initialize() error {
 			ON file_entries(folder_id, parent_path)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS folders_remote_id_idx
 			ON folders(remote_folder_id) WHERE remote_folder_id <> ''`,
+		`CREATE TABLE IF NOT EXISTS transfer_records (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			direction TEXT NOT NULL CHECK (direction IN ('upload', 'download')),
+			root_path TEXT NOT NULL,
+			path TEXT NOT NULL,
+			relative_path TEXT NOT NULL,
+			name TEXT NOT NULL,
+			is_directory INTEGER NOT NULL DEFAULT 0,
+			size INTEGER NOT NULL DEFAULT 0,
+			transferred INTEGER NOT NULL DEFAULT 0,
+			file_count INTEGER NOT NULL DEFAULT 0,
+			folder_count INTEGER NOT NULL DEFAULT 0,
+			existing_count INTEGER NOT NULL DEFAULT 0,
+			state TEXT NOT NULL CHECK (state IN ('success', 'error')),
+			detail TEXT NOT NULL DEFAULT '',
+			started_at TEXT NOT NULL,
+			finished_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS transfer_records_finished_at_idx
+			ON transfer_records(finished_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS transfer_records_filter_idx
+			ON transfer_records(direction, state, finished_at DESC)`,
 	}
 	for _, statement := range statements {
 		if _, err := s.db.Exec(statement); err != nil {

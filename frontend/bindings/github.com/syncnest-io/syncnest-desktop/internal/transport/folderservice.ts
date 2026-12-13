@@ -18,6 +18,10 @@ export function AddFolder(): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(2652052411);
 }
 
+export function ClearTransferRecords(): $CancellablePromise<number> {
+    return $Call.ByID(951976772);
+}
+
 export function ClipboardFiles(): $CancellablePromise<string[] | null> {
     return $Call.ByID(4262149701);
 }
@@ -34,8 +38,16 @@ export function DeleteFolder(remoteFolderID: string, expectedRevision: number): 
     return $Call.ByID(1309456267, remoteFolderID, expectedRevision);
 }
 
+export function DeleteTransferRecord(id: number): $CancellablePromise<number> {
+    return $Call.ByID(199833873, id);
+}
+
 export function DownloadEntry(rootPath: string, path: string): $CancellablePromise<$models.DownloadResult | null> {
     return $Call.ByID(85758864, rootPath, path);
+}
+
+export function DownloadEntryWithTask(taskID: string, rootPath: string, path: string): $CancellablePromise<$models.DownloadResult | null> {
+    return $Call.ByID(2829818765, taskID, rootPath, path);
 }
 
 export function DropEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
@@ -74,6 +86,10 @@ export function ListFolders(): $CancellablePromise<$models.Folder[] | null> {
     return $Call.ByID(646187457);
 }
 
+export function ListTransferRecords(direction: string, state: string, limit: number, offset: number): $CancellablePromise<$models.TransferRecord[] | null> {
+    return $Call.ByID(3599578911, direction, state, limit, offset);
+}
+
 export function MountFolder(remoteFolderID: string): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(4162694929, remoteFolderID);
 }
@@ -88,6 +104,10 @@ export function MoveEntry(rootPath: string, sourcePath: string, destinationDirec
 
 export function OpenInFileManager(rootPath: string, path: string): $CancellablePromise<void> {
     return $Call.ByID(570714572, rootPath, path);
+}
+
+export function PauseTransfer(taskID: string): $CancellablePromise<void> {
+    return $Call.ByID(947200629, taskID);
 }
 
 export function RefreshFolders(): $CancellablePromise<$models.Folder[] | null> {
@@ -128,6 +148,10 @@ export function StartFileDrag(rootPath: string, paths: string[] | null): $Cancel
 
 export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {
     return $Call.ByID(3083113315, rootPath, path);
+}
+
+export function UploadEntryWithTask(taskID: string, rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {
+    return $Call.ByID(3555876698, taskID, rootPath, path);
 }
 
 export function UploadThumbnail(rootPath: string, path: string, dataURL: string, width: number, height: number): $CancellablePromise<void> {

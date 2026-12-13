@@ -34,3 +34,10 @@ type AppMetadataDAO interface {
 	Save(ctx context.Context, metadata *model.AppMetadata, opts ...db.Option) error
 	FindOne(ctx context.Context, filter *model.AppMetadataFilter, opts ...db.Option) (*model.AppMetadata, error)
 }
+
+// TransferRecordDAO exposes persistence primitives for the transfer_records table.
+type TransferRecordDAO interface {
+	Create(ctx context.Context, record *model.TransferRecord, opts ...db.Option) error
+	Find(ctx context.Context, filter *model.TransferRecordFilter, opts ...db.Option) ([]*model.TransferRecord, error)
+	Delete(ctx context.Context, filter *model.TransferRecordFilter) (int64, error)
+}
