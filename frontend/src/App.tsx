@@ -149,6 +149,7 @@ type FolderDragGesture = {
 const preferences = {
   viewMode: 'syncnest.viewMode',
   showHiddenFiles: 'syncnest.showHiddenFiles',
+  showFileExtensions: 'syncnest.showFileExtensions',
   syncHiddenFiles: 'syncnest.syncHiddenFiles',
   compactList: 'syncnest.compactList',
   autoSync: 'syncnest.autoSync',
@@ -379,6 +380,17 @@ function fileNameFromPath(path: string) {
 
 function isHiddenEntry(entry: DirectoryEntry) {
   return entry.name.startsWith('.')
+}
+
+function entryDisplayName(entry: DirectoryEntry, showFileExtensions: boolean) {
+  if (showFileExtensions || entry.isDirectory) return entry.name
+  const dot = entry.name.lastIndexOf('.')
+  return dot > 0 ? entry.name.slice(0, dot) : entry.name
+}
+
+function entryHoverTitle(entry: DirectoryEntry, showFileExtensions: boolean) {
+  const name = entryDisplayName(entry, showFileExtensions)
+  return entry.isDirectory ? `打开 ${name}` : name
 }
 
 function relativeTransferPath(rootPath: string, path: string) {
@@ -1085,6 +1097,9 @@ function App() {
   const [showHiddenFiles, setShowHiddenFiles] = useState(() => (
     storedBoolean(preferences.showHiddenFiles, false)
   ))
+  const [showFileExtensions, setShowFileExtensions] = useState(() => (
+    storedBoolean(preferences.showFileExtensions, false)
+  ))
   const [syncHiddenFiles, setSyncHiddenFiles] = useState(() => (
     storedBoolean(preferences.syncHiddenFiles, false)
   ))
@@ -1354,6 +1369,10 @@ function App() {
   useEffect(() => {
     window.localStorage.setItem(preferences.showHiddenFiles, String(showHiddenFiles))
   }, [showHiddenFiles])
+
+  useEffect(() => {
+    window.localStorage.setItem(preferences.showFileExtensions, String(showFileExtensions))
+  }, [showFileExtensions])
 
   useEffect(() => {
     window.localStorage.setItem(preferences.syncHiddenFiles, String(syncHiddenFiles))
@@ -2877,15 +2896,21 @@ function App() {
           result = nameCollator.compare(syncStatusLabel(left.syncStatus), syncStatusLabel(right.syncStatus))
           break
         default:
-          result = nameCollator.compare(left.name, right.name)
+          result = nameCollator.compare(
+            entryDisplayName(left, showFileExtensions),
+            entryDisplayName(right, showFileExtensions),
+          )
       }
       if (result === 0 && sortField !== 'name') {
-        result = nameCollator.compare(left.name, right.name)
+        result = nameCollator.compare(
+          entryDisplayName(left, showFileExtensions),
+          entryDisplayName(right, showFileExtensions),
+        )
       }
       return sortDirection === 'ascending' ? result : -result
     }
     return [...filtered].sort(compare)
-  }, [entries, query, showHiddenFiles, sortDirection, sortField])
+  }, [entries, query, showFileExtensions, showHiddenFiles, sortDirection, sortField])
   const selectedEntries = visibleEntries.filter((entry) => selectedEntryPaths.includes(entry.path))
   const selectedEntry = selectedEntries.length === 1 ? selectedEntries[0] : undefined
   const contextMenuEntries = entryContextMenu
@@ -3057,7 +3082,7 @@ function App() {
   const settingsNavItems = [
     { id: 'account', group: '账户', label: '账号', summary: '个人资料、服务器和登录', keywords: '账号 用户 用户名 密码 服务器 登录 退出 修改密码', icon: UserRound },
     { id: 'devices', group: '账户', label: '设备会话', summary: '查看并管理已登录的设备', keywords: '设备 会话 登录 本机 其他设备 刷新 退出', icon: Laptop },
-    { id: 'appearance', group: '应用', label: '浏览与外观', summary: '文件显示方式和菜单栏', keywords: '浏览 显示 列表 图标 隐藏文件 紧凑 菜单栏 通用 外观', icon: Eye },
+    { id: 'appearance', group: '应用', label: '浏览与外观', summary: '文件名称显示方式和菜单栏', keywords: '浏览 显示 列表 图标 隐藏文件 后缀 扩展名 紧凑 菜单栏 通用 外观', icon: Eye },
     { id: 'sync', group: '应用', label: '同步与传输', summary: '同步范围、并发和限速', keywords: '同步 隐藏文件 传输 上传 下载 并发 限速 带宽 KB', icon: Cloud },
     { id: 'update', group: '应用', label: '软件更新', summary: '版本信息、检查更新和更新日志', keywords: '更新 版本 升级 日志 GitHub 检查更新', icon: Download },
   ] as const
@@ -3438,7 +3463,7 @@ function App() {
                     <section className="settings-section" aria-labelledby="appearance-files-title">
                       <div className="settings-section-heading">
                         <h2 id="appearance-files-title">文件与文件夹</h2>
-                        <p>设置默认视图、隐藏文件显示和列表密度。</p>
+                        <p>设置默认视图、隐藏文件、文件后缀显示和列表密度。</p>
                       </div>
                       <div className="settings-group">
                         <div className="settings-row">
@@ -3486,6 +3511,26 @@ function App() {
                             aria-checked={showHiddenFiles}
                             aria-label="显示隐藏文件"
                             onClick={() => setShowHiddenFiles((value) => !value)}
+                          >
+                            <span />
+                          </button>
+                        </div>
+
+                        <div className="settings-row">
+                          <div className="settings-label">
+                            <File size={17} />
+                            <div>
+                              <strong>显示文件后缀</strong>
+                              <span>在文件名后显示扩展名，例如 .txt、.png</span>
+                            </div>
+                          </div>
+                          <button
+                            className={`toggle${showFileExtensions ? ' active' : ''}`}
+                            type="button"
+                            role="switch"
+                            aria-checked={showFileExtensions}
+                            aria-label="显示文件后缀"
+                            onClick={() => setShowFileExtensions((value) => !value)}
                           >
                             <span />
                           </button>
@@ -4132,11 +4177,11 @@ function App() {
                       onDragOver={(event) => allowFolderDrop(event, entry)}
                       onDragLeave={(event) => leaveFolderDropTarget(event, entry)}
                       onDrop={(event) => void moveEntry(event, entry)}
-                      title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
+                      title={entryHoverTitle(entry, showFileExtensions)}
                     >
                       <span className={`entry-name ${entry.isDirectory ? 'directory' : ''}`}>
                         <EntryIcon entry={entry} size={21} />
-                        <span>{entry.name}</span>
+                        <span>{entryDisplayName(entry, showFileExtensions)}</span>
                       </span>
                       <span>{fileKind(entry)}</span>
                       <span>{formatSize(entry.size)}</span>
@@ -4167,10 +4212,10 @@ function App() {
                     onDragOver={(event) => allowFolderDrop(event, entry)}
                     onDragLeave={(event) => leaveFolderDropTarget(event, entry)}
                     onDrop={(event) => void moveEntry(event, entry)}
-                    title={entry.isDirectory ? `打开 ${entry.name}` : entry.name}
+                    title={entryHoverTitle(entry, showFileExtensions)}
                   >
                     <GridEntryIcon rootPath={selectedRoot} entry={entry} />
-                    <span className="tile-name">{entry.name}</span>
+                    <span className="tile-name">{entryDisplayName(entry, showFileExtensions)}</span>
                     <span className="tile-kind">{fileKind(entry)}</span>
                   </button>
                 ))}
@@ -4187,7 +4232,7 @@ function App() {
               ) : selectedEntry && (
                 <span className="selection-info">
                   <CheckCircle2 size={13} />
-                  {selectedEntry.name} · {formatSize(selectedEntry.size)}
+                  {entryDisplayName(selectedEntry, showFileExtensions)} · {formatSize(selectedEntry.size)}
                 </span>
               )}
             </footer>
