@@ -1609,10 +1609,14 @@ button {
   align-items: center;
   gap: 9px;
   min-width: 0;
-  padding: 10px 18px 0 30px;
+  padding: 10px 18px 0 20px;
   background: #f8f9fa;
   border-bottom: 1px solid #dadee3;
   --wails-draggable: drag;
+}
+
+.app-shell.sidebar-collapsed .browser-toolbar {
+  background: var(--sidebar-surface);
 }
 
 .breadcrumb {
@@ -3119,7 +3123,7 @@ button {
   }
 
   .browser-toolbar {
-    padding-left: 22px;
+    padding-left: 15px;
     padding-right: 14px;
   }
 
