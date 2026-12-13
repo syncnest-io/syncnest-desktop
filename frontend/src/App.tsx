@@ -139,12 +139,20 @@ type NativeDragGesture = {
   selectPath: string | null
 }
 
+type FolderDragGesture = {
+  pointerId: number
+  key: string
+  startX: number
+  startY: number
+}
+
 const preferences = {
   viewMode: 'syncnest.viewMode',
   showHiddenFiles: 'syncnest.showHiddenFiles',
   syncHiddenFiles: 'syncnest.syncHiddenFiles',
   compactList: 'syncnest.compactList',
   autoSync: 'syncnest.autoSync',
+  folderOrder: 'syncnest.folderOrder',
   uploadConcurrency: 'syncnest.uploadConcurrency',
   downloadConcurrency: 'syncnest.downloadConcurrency',
   uploadSpeedLimit: 'syncnest.uploadSpeedLimitKB',
@@ -164,6 +172,7 @@ const externalFilesDroppedEvent = 'syncnest:external-files-dropped'
 const updateAvailableEvent = 'syncnest:update-available'
 const transferProgressEvent = 'syncnest:transfer-progress'
 const openSettingsEvent = 'syncnest:open-settings'
+const autoSyncToggledEvent = 'syncnest:auto-sync-toggled'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
 const serverCheckMaxAttempts = 2
@@ -305,6 +314,37 @@ function storedSortDirection(): SortDirection {
 function storedBoolean(key: string, fallback: boolean) {
   const value = window.localStorage.getItem(key)
   return value === null ? fallback : value === 'true'
+}
+
+function storedFolderOrder() {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(preferences.folderOrder) ?? '[]')
+    if (!Array.isArray(value)) return []
+    return value.filter((key): key is string => typeof key === 'string')
+  } catch {
+    return []
+  }
+}
+
+function folderPreferenceKey(folder: SyncedFolder) {
+  return folder.remoteFolderId || folder.path
+}
+
+function folderDropLocation(clientX: number, clientY: number) {
+  const element = document.elementFromPoint(clientX, clientY)
+  const row = element instanceof Element ? element.closest<HTMLElement>('.source-row[data-folder-key]') : null
+  const key = row?.dataset.folderKey
+  if (!row || !key) return null
+  const bounds = row.getBoundingClientRect()
+  return { key, after: clientY > bounds.top + bounds.height / 2 }
+}
+
+function reorderFolderKeys(keys: string[], draggedKey: string, targetKey: string, after: boolean) {
+  const remaining = keys.filter((key) => key !== draggedKey)
+  const targetIndex = remaining.indexOf(targetKey)
+  if (targetIndex < 0) return null
+  remaining.splice(targetIndex + (after ? 1 : 0), 0, draggedKey)
+  return remaining
 }
 
 function clampTransferConcurrency(value: number) {
@@ -996,6 +1036,9 @@ function App() {
   const detailsRequest = useRef(0)
   const selectionAnchorPath = useRef('')
   const nativeDragGesture = useRef<NativeDragGesture | null>(null)
+  const folderDragGesture = useRef<FolderDragGesture | null>(null)
+  const folderDragMoved = useRef(false)
+  const suppressFolderClick = useRef(false)
   const loadedDirectory = useRef('')
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
@@ -1029,6 +1072,7 @@ function App() {
   const [serverWakeRequest, setServerWakeRequest] = useState(0)
   const serverCheckFailures = useRef(0)
   const [folders, setFolders] = useState<SyncedFolder[]>([])
+  const [folderOrder, setFolderOrder] = useState<string[]>(() => storedFolderOrder())
   const [selectedRoot, setSelectedRoot] = useState('')
   const [currentPath, setCurrentPath] = useState('')
   const [currentDirectoryLocal, setCurrentDirectoryLocal] = useState(false)
@@ -1079,6 +1123,8 @@ function App() {
   const [folderPendingRemoval, setFolderPendingRemoval] = useState<SyncedFolder | null>(null)
   const [folderPendingDeletion, setFolderPendingDeletion] = useState<SyncedFolder | null>(null)
   const [folderContextMenu, setFolderContextMenu] = useState<FolderContextMenu | null>(null)
+  const [draggedFolderKey, setDraggedFolderKey] = useState('')
+  const [folderDropTarget, setFolderDropTarget] = useState<{ key: string; after: boolean } | null>(null)
   const [folderPendingRename, setFolderPendingRename] = useState<SyncedFolder | null>(null)
   const [folderAlias, setFolderAlias] = useState('')
   const [renamingFolder, setRenamingFolder] = useState(false)
@@ -1144,6 +1190,21 @@ function App() {
   const pasteAvailable = Boolean(entryClipboard) || systemClipboardHasFiles
   const mountedFolderPaths = folders.filter((folder) => folder.mounted && folder.available).map((folder) => folder.path)
   const mountedFolderPathsKey = mountedFolderPaths.join('\0')
+  const orderedFolders = useMemo(() => {
+    if (folderOrder.length === 0) return folders
+    const positions = new Map(folderOrder.map((key, index) => [key, index]))
+    return folders
+      .map((folder, index) => ({ folder, index }))
+      .sort((left, right) => {
+        const leftPosition = positions.get(folderPreferenceKey(left.folder))
+        const rightPosition = positions.get(folderPreferenceKey(right.folder))
+        if (leftPosition === undefined && rightPosition === undefined) return left.index - right.index
+        if (leftPosition === undefined) return -1
+        if (rightPosition === undefined) return 1
+        return leftPosition - rightPosition
+      })
+      .map(({ folder }) => folder)
+  }, [folderOrder, folders])
 
   const loadFolders = async () => {
     try {
@@ -1305,6 +1366,7 @@ function App() {
 
   useEffect(() => {
     window.localStorage.setItem(preferences.autoSync, String(autoSyncEnabled))
+    void SystemService.SetAutoSyncEnabled(autoSyncEnabled)
   }, [autoSyncEnabled])
 
   useEffect(() => {
@@ -1316,8 +1378,17 @@ function App() {
     window.localStorage.setItem(preferences.sidebarVisible, String(sidebarVisible))
   }, [sidebarVisible])
 
+  useEffect(() => {
+    window.localStorage.setItem(preferences.folderOrder, JSON.stringify(folderOrder))
+  }, [folderOrder])
+
   useEffect(() => Events.On(openSettingsEvent, () => {
     setAppView('settings')
+  }), [])
+
+  useEffect(() => Events.On(autoSyncToggledEvent, (event) => {
+    const enabled = event.data
+    if (typeof enabled === 'boolean') setAutoSyncEnabled(enabled)
   }), [])
 
   useEffect(() => {
@@ -1907,6 +1978,83 @@ function App() {
       }
     }
   }
+
+  const prepareFolderReorder = (event: ReactPointerEvent, folder: SyncedFolder) => {
+    suppressFolderClick.current = false
+    if (event.button !== 0 || !event.isPrimary || orderedFolders.length < 2) return
+    folderDragGesture.current = {
+      pointerId: event.pointerId,
+      key: folderPreferenceKey(folder),
+      startX: event.clientX,
+      startY: event.clientY,
+    }
+    folderDragMoved.current = false
+  }
+
+  useEffect(() => {
+    const finishFolderDrag = (pointerId: number) => {
+      const gesture = folderDragGesture.current
+      if (!gesture || gesture.pointerId !== pointerId) return null
+      folderDragGesture.current = null
+      setDraggedFolderKey('')
+      setFolderDropTarget(null)
+      if (!folderDragMoved.current) return null
+      folderDragMoved.current = false
+      suppressFolderClick.current = true
+      return gesture
+    }
+
+    const handleFolderDragMove = (event: PointerEvent) => {
+      const gesture = folderDragGesture.current
+      if (!gesture || gesture.pointerId !== event.pointerId) return
+      if ((event.buttons & 1) === 0) {
+        finishFolderDrag(event.pointerId)
+        return
+      }
+      if (!folderDragMoved.current) {
+        if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < 5) return
+        folderDragMoved.current = true
+        setDraggedFolderKey(gesture.key)
+      }
+      const location = folderDropLocation(event.clientX, event.clientY)
+      const nextTarget = location && location.key !== gesture.key ? location : null
+      setFolderDropTarget((current) => (
+        current?.key === nextTarget?.key && current?.after === nextTarget?.after ? current : nextTarget
+      ))
+    }
+
+    const handleFolderDragEnd = (event: PointerEvent) => {
+      const gesture = finishFolderDrag(event.pointerId)
+      if (!gesture) return
+      const location = folderDropLocation(event.clientX, event.clientY)
+      if (!location || location.key === gesture.key) return
+      const next = reorderFolderKeys(orderedFolders.map(folderPreferenceKey), gesture.key, location.key, location.after)
+      if (next) setFolderOrder(next)
+    }
+
+    const resetFolderDrag = () => {
+      folderDragGesture.current = null
+      folderDragMoved.current = false
+      setDraggedFolderKey('')
+      setFolderDropTarget(null)
+    }
+
+    const cancelFolderDrag = (event: PointerEvent) => {
+      if (folderDragGesture.current?.pointerId !== event.pointerId) return
+      resetFolderDrag()
+    }
+
+    window.addEventListener('pointermove', handleFolderDragMove, true)
+    window.addEventListener('pointerup', handleFolderDragEnd, true)
+    window.addEventListener('pointercancel', cancelFolderDrag, true)
+    window.addEventListener('blur', resetFolderDrag)
+    return () => {
+      window.removeEventListener('pointermove', handleFolderDragMove, true)
+      window.removeEventListener('pointerup', handleFolderDragEnd, true)
+      window.removeEventListener('pointercancel', cancelFolderDrag, true)
+      window.removeEventListener('blur', resetFolderDrag)
+    }
+  }, [orderedFolders])
 
   const showFolderMenu = (event: ReactMouseEvent, folder: SyncedFolder) => {
     event.preventDefault()
@@ -3029,24 +3177,38 @@ function App() {
         </div>
 
         <nav className="source-list" aria-label="同步文件夹列表">
-          {folders.map((folder) => (
-            <div className="source-row" key={folder.remoteFolderId || folder.path}>
-              <button
-                className={`source-item${folder.mounted && folder.available ? '' : ' unmounted'}${appView === 'browser' && folder.mounted && folder.available && folder.path === selectedRoot ? ' active' : ''}`}
-                type="button"
-                onClick={() => void openRoot(folder)}
-                onContextMenu={(event) => showFolderMenu(event, folder)}
-                title={folder.mounted && folder.available ? folder.path : folder.mounted ? '本地目录不可用，点击重新关联' : '未关联本地目录，点击选择目录'}
+          {orderedFolders.map((folder) => {
+            const key = folderPreferenceKey(folder)
+            return (
+              <div
+                className={`source-row${draggedFolderKey === key ? ' dragging' : ''}${folderDropTarget?.key === key ? folderDropTarget.after ? ' drop-after' : ' drop-before' : ''}`}
+                key={key}
+                data-folder-key={key}
+                onPointerDown={(event) => prepareFolderReorder(event, folder)}
+                onClickCapture={(event) => {
+                  if (!suppressFolderClick.current) return
+                  suppressFolderClick.current = false
+                  event.preventDefault()
+                  event.stopPropagation()
+                }}
               >
-                {folder.mounted && folder.available
-                  ? <Folder size={17} fill="currentColor" strokeWidth={1.7} />
-                  : mountingFolderID === folder.remoteFolderId
-                    ? <RefreshCw className="spin" size={16} />
-                    : <CloudDownload size={17} strokeWidth={1.8} />}
-                <span>{folder.name}{folder.mounted && !folder.available ? '（本地目录不可用）' : ''}</span>
-              </button>
-            </div>
-          ))}
+                <button
+                  className={`source-item${folder.mounted && folder.available ? '' : ' unmounted'}${appView === 'browser' && folder.mounted && folder.available && folder.path === selectedRoot ? ' active' : ''}`}
+                  type="button"
+                  onClick={() => void openRoot(folder)}
+                  onContextMenu={(event) => showFolderMenu(event, folder)}
+                  title={folder.mounted && folder.available ? folder.path : folder.mounted ? '本地目录不可用，点击重新关联' : '未关联本地目录，点击选择目录'}
+                >
+                  {folder.mounted && folder.available
+                    ? <Folder size={17} fill="currentColor" strokeWidth={1.7} />
+                    : mountingFolderID === folder.remoteFolderId
+                      ? <RefreshCw className="spin" size={16} />
+                      : <CloudDownload size={17} strokeWidth={1.8} />}
+                  <span>{folder.name}{folder.mounted && !folder.available ? '（本地目录不可用）' : ''}</span>
+                </button>
+              </div>
+            )
+          })}
           {!loading && folders.length === 0 && <p className="source-empty">还没有同步文件夹</p>}
         </nav>
 

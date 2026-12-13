@@ -4,7 +4,7 @@
 /**
  * SystemService adapts application-level desktop controls for Wails.
  * 
- * The callback is assembled in main.go so this transport boundary does not
+ * The callbacks are assembled in main.go so this transport boundary does not
  * depend on a concrete system tray implementation.
  * @module
  */
@@ -12,6 +12,14 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
+
+/**
+ * SetAutoSyncEnabled mirrors the auto-sync preference in the menu bar so the
+ * tray item and the in-app control always show the same state.
+ */
+export function SetAutoSyncEnabled(enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(1930834136, enabled);
+}
 
 /**
  * SetMenuBarVisible shows or hides the SyncNest status item immediately.
