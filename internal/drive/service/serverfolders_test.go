@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,6 +134,10 @@ type uploadTestDesktopService struct {
 	abortCalls    int
 	skipUpload    bool
 	putCalls      int
+	receivedSize  uint64
+	putRanges     []string
+	putLengths    []int64
+	putBodies     [][]byte
 }
 
 func (s *uploadTestDesktopService) AddDirectory(ctx context.Context, request *desktopv1.AddDirectoryRequest) (*desktopv1.AddDirectoryResponse, error) {
@@ -205,7 +210,7 @@ func (s *uploadTestDesktopService) PrepareUpload(ctx context.Context, metadata *
 	if s.skipUpload {
 		uploadURL = ""
 	}
-	return &desktopv1.PrepareUploadResponse{UploadId: uploadID, UploadUrl: uploadURL, UploadSkipped: s.skipUpload}, nil
+	return &desktopv1.PrepareUploadResponse{UploadId: uploadID, UploadUrl: uploadURL, UploadSkipped: s.skipUpload, ReceivedSize: s.receivedSize}, nil
 }
 
 func (s *uploadTestDesktopService) CompleteUpload(ctx context.Context, request *desktopv1.CompleteUploadRequest) (*desktopv1.CompleteUploadResponse, error) {
@@ -732,6 +737,145 @@ func TestServerFolderRegistrarSkipsDataUploadWhenServerReusesContent(t *testing.
 	}
 }
 
+type downloadTestDesktopService struct {
+	desktopv1.UnimplementedDesktopServiceHandler
+	wantToken   string
+	entry       *desktopv1.DriveEntry
+	downloadURL string
+}
+
+func (s *downloadTestDesktopService) PrepareDownload(ctx context.Context, _ *desktopv1.PrepareDownloadRequest) (*desktopv1.PrepareDownloadResponse, error) {
+	if err := requireTestBearer(ctx, s.wantToken); err != nil {
+		return nil, err
+	}
+	return &desktopv1.PrepareDownloadResponse{Entry: s.entry, DownloadUrl: s.downloadURL}, nil
+}
+
+func TestServerFolderRegistrarUploadResumesFromServerOffset(t *testing.T) {
+	content := []byte("resume this upload from the middle")
+	filePath := filepath.Join(t.TempDir(), "resume.txt")
+	if err := os.WriteFile(filePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const offset = 7
+	service := &uploadTestDesktopService{wantToken: "access-token", receivedSize: offset}
+	registrar := newUploadTestRegistrar(t, service)
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, nil, nil, nil); err != nil {
+		t.Fatalf("upload resumed file: %v", err)
+	}
+	if len(service.putRanges) != 1 || service.putRanges[0] != fmt.Sprintf("bytes %d-%d/%d", offset, len(content)-1, len(content)) {
+		t.Fatalf("Content-Range = %#v", service.putRanges)
+	}
+	if len(service.putLengths) != 1 || service.putLengths[0] != int64(len(content)-offset) {
+		t.Fatalf("Content-Length = %#v", service.putLengths)
+	}
+	if len(service.putBodies) != 1 || !bytes.Equal(service.putBodies[0], content[offset:]) {
+		t.Fatalf("uploaded body = %q", service.putBodies)
+	}
+}
+
+func TestServerFolderRegistrarDownloadResumesWithRange(t *testing.T) {
+	content := []byte("hello world")
+	digest := sha256.Sum256(content)
+	service := &downloadTestDesktopService{
+		wantToken: "access-token",
+		entry: &desktopv1.DriveEntry{
+			Id: "file-1", Name: "hello.txt", Size: uint64(len(content)), Revision: 1,
+			ContentHash: hex.EncodeToString(digest[:]), Kind: "file",
+		},
+		downloadURL: "/files/downloads/file-1",
+	}
+	var gotRange string
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		gotRange = request.Header.Get("Range")
+		header := make(http.Header)
+		header.Set("Content-Range", fmt.Sprintf("bytes 5-%d/%d", len(content)-1, len(content)))
+		return &http.Response{
+			StatusCode: http.StatusPartialContent,
+			Body:       io.NopCloser(bytes.NewReader(content[5:])),
+			Header:     header,
+			Request:    request,
+		}, nil
+	})}
+	destination := &bytes.Buffer{}
+	_, _ = destination.Write(content[:5])
+	entry, err := registrar.DownloadFile(context.Background(), "root-42", "hello.txt", destination, 5, nil, nil)
+	if err != nil {
+		t.Fatalf("resumed download: %v", err)
+	}
+	if gotRange != "bytes=5-" {
+		t.Fatalf("Range = %q", gotRange)
+	}
+	if destination.String() != string(content) {
+		t.Fatalf("downloaded content = %q", destination.String())
+	}
+	if entry.Revision != 1 || entry.ContentHash != hex.EncodeToString(digest[:]) {
+		t.Fatalf("entry = %#v", entry)
+	}
+}
+
+func TestServerFolderRegistrarDownloadRestartsWhenServerIgnoresRange(t *testing.T) {
+	content := []byte("hello world")
+	digest := sha256.Sum256(content)
+	service := &downloadTestDesktopService{
+		wantToken: "access-token",
+		entry: &desktopv1.DriveEntry{
+			Id: "file-1", Name: "hello.txt", Size: uint64(len(content)), Revision: 1,
+			ContentHash: hex.EncodeToString(digest[:]), Kind: "file",
+		},
+		downloadURL: "/files/downloads/file-1",
+	}
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(content)),
+			Header:     make(http.Header),
+			Request:    request,
+		}, nil
+	})}
+	if _, err := registrar.DownloadFile(context.Background(), "root-42", "hello.txt", &bytes.Buffer{}, 5, nil, nil); !errors.Is(err, errDownloadRestart) {
+		t.Fatalf("download error = %v, want restart", err)
+	}
+}
+
+func TestServerFolderRegistrarKeepsSessionOnRetryableUploadConflict(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "resume-conflict.txt")
+	if err := os.WriteFile(filePath, []byte("partial upload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := &uploadTestDesktopService{wantToken: "access-token"}
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusConflict, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
+	})}
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, nil, nil, nil); err == nil {
+		t.Fatal("expected a retryable upload conflict")
+	}
+	if service.abortCalls != 0 {
+		t.Fatalf("AbortUpload calls = %d, want 0 so the session can resume", service.abortCalls)
+	}
+}
+
+func TestServerFolderRegistrarAbortsSessionOnFatalUploadRejection(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "rejected.txt")
+	if err := os.WriteFile(filePath, []byte("bad upload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := &uploadTestDesktopService{wantToken: "access-token"}
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusUnprocessableEntity, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
+	})}
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, nil, nil, nil); err == nil {
+		t.Fatal("expected a fatal upload rejection")
+	}
+	if service.abortCalls != 1 {
+		t.Fatalf("AbortUpload calls = %d, want 1 for an unrecoverable rejection", service.abortCalls)
+	}
+}
+
 func TestServerFolderRegistrarDoesNotAbortAfterCompletionError(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "commit-lost.txt")
 	if err := os.WriteFile(filePath, []byte("committed content"), 0o600); err != nil {
@@ -871,6 +1015,9 @@ func newUploadTestRegistrar(t *testing.T, service *uploadTestDesktopService) *se
 		if err != nil {
 			return nil, err
 		}
+		service.putRanges = append(service.putRanges, request.Header.Get("Content-Range"))
+		service.putLengths = append(service.putLengths, request.ContentLength)
+		service.putBodies = append(service.putBodies, append([]byte(nil), content...))
 		file.content = append(file.content[:0], content...)
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
 	})}

@@ -50,7 +50,7 @@ type folderRegistrar interface {
 	ListEntryChanges(ctx context.Context, folderID string, afterSequence uint64) (remoteEntryChangesPage, error)
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, includeHidden bool, baselines map[string]entrySyncBaseline, progress transferProgress, limiter *bandwidthLimiter) (*UploadResult, error)
-	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, progress transferProgress, limiter *bandwidthLimiter) (remoteDirectoryEntry, error)
+	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, offset int64, progress transferProgress, limiter *bandwidthLimiter) (remoteDirectoryEntry, error)
 	PutBlobVariant(ctx context.Context, entryID string, entryRevision uint64, variant blobVariant) error
 	GetBlobVariant(ctx context.Context, folderID, relativePath, variant string) (blobVariant, error)
 }
@@ -1088,9 +1088,9 @@ func (s *FolderService) registerTransferTask(taskID string) (context.Context, fu
 	return ctx, release, nil
 }
 
-// PauseTransfer cancels the in-flight request for a transfer task. The next
-// attempt restarts the operation from a fresh request; temporary downloads are
-// discarded before a resumed task starts.
+// PauseTransfer cancels the in-flight request for a transfer task. Resumable
+// upload buffers and download staging files are kept, so the next attempt
+// continues from the last acknowledged offset instead of starting over.
 func (s *FolderService) PauseTransfer(taskID string) error {
 	if taskID == "" {
 		return errors.New("传输任务标识不能为空")
@@ -1212,7 +1212,9 @@ func (s *FolderService) DownloadEntry(rootPath, path string) (*DownloadResult, e
 	return s.downloadEntry(context.Background(), rootPath, path)
 }
 
-// DownloadEntryWithTask downloads an entry using a task identifier that can be paused.
+// DownloadEntryWithTask downloads an entry using a task identifier that can be
+// paused. The staging area outlives the request so a resume continues from the
+// bytes already written, even after the client is restarted.
 func (s *FolderService) DownloadEntryWithTask(taskID, rootPath, path string) (*DownloadResult, error) {
 	ctx, release, err := s.registerTransferTask(taskID)
 	if err != nil {
@@ -1304,11 +1306,10 @@ func (s *FolderService) downloadEntry(ctx context.Context, rootPath, path string
 	if err != nil {
 		return nil, err
 	}
-	stagingDirectory, err := os.MkdirTemp(internalDirectory, "download-*")
-	if err != nil {
+	stagingDirectory := downloadStagingDirectory(internalDirectory, relativePath)
+	if err := os.MkdirAll(stagingDirectory, 0o700); err != nil {
 		return nil, fmt.Errorf("创建下载临时目录: %w", err)
 	}
-	defer os.RemoveAll(stagingDirectory)
 	stagedPath := filepath.Join(stagingDirectory, root.Remote.Name)
 	result = &DownloadResult{}
 	if err := s.writeDownloadNode(ctx, remote, registeredFolder.RemoteFolderID, rootPath, root, stagedPath, result); err != nil {
@@ -1347,6 +1348,10 @@ func (s *FolderService) downloadEntry(ctx context.Context, rootPath, path string
 		}
 	}
 	committed = true
+	// The staged tree (including any local backup) is now either published or
+	// no longer needed, so the resumable staging area can be released.
+	_ = os.RemoveAll(stagingDirectory)
+	_ = os.Remove(filepath.Dir(stagingDirectory))
 
 	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
 		return nil, err
@@ -1499,6 +1504,14 @@ func buildDownloadNodeFromEntry(ctx context.Context, remote folderRegistrar, fol
 	return node, nil
 }
 
+// downloadStagingDirectory returns the persistent staging area for one
+// download target. It is keyed by the target's relative path rather than the
+// per-attempt task ID so a paused transfer can resume after a client restart.
+func downloadStagingDirectory(internalDirectory, relativePath string) string {
+	digest := sha256.Sum256([]byte(filepath.ToSlash(relativePath)))
+	return filepath.Join(internalDirectory, "downloads", fmt.Sprintf("%x", digest[:16]))
+}
+
 func ensureDownloadParents(rootPath, parentPath string) ([]string, error) {
 	relativePath, err := filepath.Rel(rootPath, parentPath)
 	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
@@ -1531,8 +1544,16 @@ func ensureDownloadParents(rootPath, parentPath string) ([]string, error) {
 
 func (s *FolderService) writeDownloadNode(ctx context.Context, remote folderRegistrar, folderID, rootPath string, node *downloadNode, destination string, result *DownloadResult) error {
 	if node.Remote.IsDirectory {
-		if err := os.Mkdir(destination, 0o755); err != nil {
-			return fmt.Errorf("创建下载文件夹 %q: %w", node.Remote.Name, err)
+		if info, err := os.Lstat(destination); err == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("下载文件夹 %q 与本地项目冲突", node.Remote.Name)
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			if err := os.Mkdir(destination, 0o755); err != nil {
+				return fmt.Errorf("创建下载文件夹 %q: %w", node.Remote.Name, err)
+			}
+		} else {
+			return fmt.Errorf("检查下载文件夹 %q: %w", node.Remote.Name, err)
 		}
 		result.Folders++
 		for _, child := range node.children {
@@ -1548,19 +1569,9 @@ func (s *FolderService) writeDownloadNode(ctx context.Context, remote folderRegi
 		return nil
 	}
 
-	file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	downloaded, err := s.downloadNodeFile(ctx, remote, folderID, rootPath, node, destination)
 	if err != nil {
-		return fmt.Errorf("创建下载文件 %q: %w", node.Remote.Name, err)
-	}
-	downloaded, downloadErr := remote.DownloadFile(ctx, folderID, node.RelativePath, file, func(relativePath string, transferred, total int64, bytesPerSecond float64) {
-		s.emitTransferProgress("download", rootPath, relativePath, transferred, total, bytesPerSecond)
-	}, s.downloadBandwidth)
-	closeErr := file.Close()
-	if downloadErr != nil {
-		return downloadErr
-	}
-	if closeErr != nil {
-		return fmt.Errorf("保存下载文件 %q: %w", node.Remote.Name, closeErr)
+		return err
 	}
 	if downloaded.ID != node.Remote.ID || downloaded.Revision != node.Remote.Revision || downloaded.Name != node.Remote.Name || downloaded.Size != node.Remote.Size || downloaded.ContentHash != node.Remote.ContentHash {
 		return errors.New("下载期间服务器文件已发生变化，请刷新后重试")
@@ -1573,6 +1584,85 @@ func (s *FolderService) writeDownloadNode(ctx context.Context, remote folderRegi
 	result.Files++
 	result.Bytes += downloaded.Size
 	return nil
+}
+
+// downloadNodeFile writes one remote file into its staging path, resuming from
+// the bytes already present when the file was paused. A stale or corrupt prefix
+// is retried once from the beginning so a remote revision change cannot leave a
+// mix of versions on disk.
+func (s *FolderService) downloadNodeFile(ctx context.Context, remote folderRegistrar, folderID, rootPath string, node *downloadNode, stagingPath string) (remoteDirectoryEntry, error) {
+	offset := int64(0)
+	if info, err := os.Stat(stagingPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return remoteDirectoryEntry{}, fmt.Errorf("下载文件 %q 的临时路径不是普通文件", node.Remote.Name)
+		}
+		offset = info.Size()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return remoteDirectoryEntry{}, fmt.Errorf("检查下载断点 %q: %w", node.Remote.Name, err)
+	}
+	if offset > node.Remote.Size {
+		if err := os.Remove(stagingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return remoteDirectoryEntry{}, fmt.Errorf("清理过期下载断点 %q: %w", node.Remote.Name, err)
+		}
+		offset = 0
+	}
+
+	downloaded, err := s.downloadToStaging(ctx, remote, folderID, rootPath, node, stagingPath, offset)
+	if errors.Is(err, errDownloadRestart) && offset > 0 {
+		downloaded, err = s.downloadToStaging(ctx, remote, folderID, rootPath, node, stagingPath, 0)
+	}
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+
+	checksum, err := hashFile(stagingPath)
+	if err != nil {
+		return remoteDirectoryEntry{}, fmt.Errorf("校验下载文件 %q: %w", node.Remote.Name, err)
+	}
+	if checksum != downloaded.ContentHash {
+		if offset == 0 {
+			return remoteDirectoryEntry{}, fmt.Errorf("下载文件 %q 校验和不匹配", node.Remote.Name)
+		}
+		// The stored prefix belonged to an older revision or was corrupt.
+		downloaded, err = s.downloadToStaging(ctx, remote, folderID, rootPath, node, stagingPath, 0)
+		if err != nil {
+			return remoteDirectoryEntry{}, err
+		}
+		if checksum, err = hashFile(stagingPath); err != nil {
+			return remoteDirectoryEntry{}, fmt.Errorf("校验下载文件 %q: %w", node.Remote.Name, err)
+		}
+		if checksum != downloaded.ContentHash {
+			return remoteDirectoryEntry{}, fmt.Errorf("下载文件 %q 校验和不匹配", node.Remote.Name)
+		}
+	}
+	return downloaded, nil
+}
+
+func (s *FolderService) downloadToStaging(ctx context.Context, remote folderRegistrar, folderID, rootPath string, node *downloadNode, stagingPath string, offset int64) (remoteDirectoryEntry, error) {
+	file, err := os.OpenFile(stagingPath, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return remoteDirectoryEntry{}, fmt.Errorf("创建下载文件 %q: %w", node.Remote.Name, err)
+	}
+	// Drop any bytes past the resume point so the file is a clean prefix.
+	if err := file.Truncate(offset); err != nil {
+		_ = file.Close()
+		return remoteDirectoryEntry{}, fmt.Errorf("准备下载断点 %q: %w", node.Remote.Name, err)
+	}
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		_ = file.Close()
+		return remoteDirectoryEntry{}, fmt.Errorf("定位下载断点 %q: %w", node.Remote.Name, err)
+	}
+	downloaded, downloadErr := remote.DownloadFile(ctx, folderID, node.RelativePath, file, offset, func(relativePath string, transferred, total int64, bytesPerSecond float64) {
+		s.emitTransferProgress("download", rootPath, relativePath, transferred, total, bytesPerSecond)
+	}, s.downloadBandwidth)
+	closeErr := file.Close()
+	if downloadErr != nil {
+		return remoteDirectoryEntry{}, downloadErr
+	}
+	if closeErr != nil {
+		return remoteDirectoryEntry{}, fmt.Errorf("保存下载文件 %q: %w", node.Remote.Name, closeErr)
+	}
+	return downloaded, nil
 }
 
 func (s *FolderService) emitTransferProgress(direction, rootPath, relativePath string, transferred, total int64, bytesPerSecond float64) {

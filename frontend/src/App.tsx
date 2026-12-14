@@ -796,7 +796,8 @@ function persistedQueueItem(candidate: unknown, operation: TransferOperation, it
 
 // loadPersistedTransferRuns returns the active transfer queue saved before the
 // client last exited. Restored operations stay paused until the user resumes
-// them, because the backend cannot continue a partially transferred request.
+// them; the backend keeps resumable upload buffers and download staging files
+// so the next request continues from the saved byte offset.
 function loadPersistedTransferRuns(): PersistedTransferRun[] {
   let raw: string | null = null
   try {
@@ -2353,7 +2354,7 @@ function App() {
               detail: operation.isDirectory && !item.isDirectory
                 ? '等待传输'
                 : operation.direction === 'upload' ? '正在上传' : '正在下载',
-              transferred: 0,
+              transferred: item.transferred,
               bytesPerSecond: 0,
             }
             : item
@@ -2535,7 +2536,7 @@ function App() {
     const itemIds = new Set(run.operation.itemIds)
     setTransferQueue((current) => current.map((item) => (
       itemIds.has(item.id)
-        ? { ...item, state: 'pending', detail: '等待继续传输', transferred: 0, bytesPerSecond: 0 }
+        ? { ...item, state: 'pending', detail: '等待继续传输', transferred: item.transferred, bytesPerSecond: 0 }
         : item
     )))
     const resume = run.resume
@@ -2571,8 +2572,8 @@ function App() {
   }
 
   // Restore in-flight queue rows that were saved before the client last exited.
-  // The backend cannot continue a partial request, so restored runs wait in a
-  // paused state until the user resumes them.
+  // Resumable backend state lets restored runs continue from their saved offset
+  // once the user resumes them.
   useEffect(() => {
     if (transferStateHydrationStarted.current) {
       setTransferStateHydrated(true)

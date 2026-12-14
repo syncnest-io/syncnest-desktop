@@ -13,6 +13,7 @@ import (
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -385,7 +386,7 @@ func (r *serverFolderRegistrar) ListEntryChanges(ctx context.Context, folderID s
 	return page, nil
 }
 
-func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, progress transferProgress, limiter *bandwidthLimiter) (remoteDirectoryEntry, error) {
+func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, offset int64, progress transferProgress, limiter *bandwidthLimiter) (remoteDirectoryEntry, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
 		return remoteDirectoryEntry{}, err
@@ -409,9 +410,6 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 	if metadata == nil || metadata.GetId() == "" || metadata.GetRevision() == 0 || metadata.GetKind() != "file" || metadata.GetContentHash() == "" {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 返回的下载文件信息无效")
 	}
-	if response.GetDownloadUrl() == "" {
-		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回下载地址")
-	}
 	modifiedAt := time.Time{}
 	if metadata.GetModifiedAt() != nil && metadata.GetModifiedAt().CheckValid() == nil {
 		modifiedAt = metadata.GetModifiedAt().AsTime()
@@ -424,19 +422,30 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 		ContentHash: metadata.GetContentHash(),
 		ModifiedAt:  modifiedAt,
 	}
-	written, checksum, status, err := r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, relativePath, entry.Size, progress, limiter)
+	if offset < 0 || offset > entry.Size {
+		return remoteDirectoryEntry{}, errDownloadRestart
+	}
+	if offset == entry.Size {
+		// Everything is already present in the staging file; the caller still
+		// validates the full checksum before publishing it.
+		return entry, nil
+	}
+	if response.GetDownloadUrl() == "" {
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回下载地址")
+	}
+	written, status, err := r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
 	if status == http.StatusUnauthorized {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		written, checksum, status, err = r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, relativePath, entry.Size, progress, limiter)
+		written, status, err = r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
 	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapFileHTTPError("下载文件", status, err)
 	}
-	if written != entry.Size || checksum != entry.ContentHash {
-		return remoteDirectoryEntry{}, errors.New("下载文件大小或校验和不匹配")
+	if offset+written != entry.Size {
+		return remoteDirectoryEntry{}, errors.New("下载文件大小不匹配")
 	}
 	return entry, nil
 }
@@ -504,34 +513,68 @@ func (r *serverFolderRegistrar) GetBlobVariant(ctx context.Context, folderID, re
 	}, nil
 }
 
-func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token string, destination io.Writer, relativePath string, total int64, progress transferProgress, limiter *bandwidthLimiter) (int64, string, int, error) {
+var errDownloadRestart = errors.New("download must restart from the beginning")
+
+func (r *serverFolderRegistrar) downloadHTTP(ctx context.Context, rawURL, token string, destination io.Writer, offset int64, relativePath string, total int64, progress transferProgress, limiter *bandwidthLimiter) (int64, int, error) {
 	fileURL, err := r.resolveFileURL(rawURL)
 	if err != nil {
-		return 0, "", 0, err
+		return 0, 0, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
 	if err != nil {
-		return 0, "", 0, fmt.Errorf("创建下载请求: %w", err)
+		return 0, 0, fmt.Errorf("创建下载请求: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	if offset > 0 {
+		request.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+	}
 	response, err := r.httpClient.Do(request)
 	if err != nil {
-		return 0, "", 0, fmt.Errorf("下载文件: %w", err)
+		return 0, 0, fmt.Errorf("下载文件: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
+	switch {
+	case offset == 0 && response.StatusCode == http.StatusOK:
+	case offset > 0 && response.StatusCode == http.StatusPartialContent:
+		if start, rangeErr := parseContentRangeStart(response.Header.Get("Content-Range")); rangeErr != nil || start != offset {
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
+			return 0, response.StatusCode, errDownloadRestart
+		}
+	case offset > 0 && response.StatusCode == http.StatusOK:
+		// The server ignored the range request and is sending the whole file.
+		// Restart from scratch instead of appending a duplicate prefix.
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
-		return 0, "", response.StatusCode, fmt.Errorf("下载文件: SyncNest Server 返回 HTTP %d", response.StatusCode)
+		return 0, response.StatusCode, errDownloadRestart
+	default:
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 8<<10))
+		return 0, response.StatusCode, fmt.Errorf("下载文件: SyncNest Server 返回 HTTP %d", response.StatusCode)
 	}
-	hasher := sha256.New()
-	reporter := newProgressReporter(relativePath, total, progress)
+	reporter := newProgressReporterAt(relativePath, total, offset, progress)
 	defer reporter.stop()
-	written, err := io.Copy(reporter.writer(ctx, io.MultiWriter(destination, hasher), limiter), response.Body)
+	written, err := io.Copy(reporter.writer(ctx, destination, limiter), response.Body)
 	if err != nil {
-		return written, "", response.StatusCode, fmt.Errorf("接收下载内容: %w", err)
+		return written, response.StatusCode, fmt.Errorf("接收下载内容: %w", err)
 	}
 	reporter.complete()
-	return written, hex.EncodeToString(hasher.Sum(nil)), response.StatusCode, nil
+	return written, response.StatusCode, nil
+}
+
+// parseContentRangeStart extracts the first byte of a 206 response range such
+// as "bytes 1048576-2097151/2097152".
+func parseContentRangeStart(header string) (int64, error) {
+	spec, ok := strings.CutPrefix(strings.TrimSpace(header), "bytes ")
+	if !ok {
+		return 0, errors.New("invalid content range")
+	}
+	rangePart, _, ok := strings.Cut(spec, "/")
+	if !ok {
+		return 0, errors.New("invalid content range")
+	}
+	start, _, ok := strings.Cut(rangePart, "-")
+	if !ok {
+		return 0, errors.New("invalid content range")
+	}
+	return strconv.ParseInt(start, 10, 64)
 }
 
 func (r *serverFolderRegistrar) addDirectory(ctx context.Context, folderID, parentID, name string, modifiedAt time.Time) (string, error) {
@@ -609,6 +652,25 @@ func (r *serverFolderRegistrar) findExistingDirectory(ctx context.Context, folde
 		return "", mapListDirectoryError(err)
 	}
 	return existingID, nil
+}
+
+// findMatchingRemoteFile returns the file at relativeParentPath/name when the
+// server copy already has the same content hash and size as the local file.
+func (r *serverFolderRegistrar) findMatchingRemoteFile(ctx context.Context, folderID, relativeParentPath, name, contentHash string, size int64) (remoteDirectoryEntry, bool, error) {
+	entries, err := r.ListDirectory(ctx, folderID, relativeParentPath)
+	if err != nil {
+		return remoteDirectoryEntry{}, false, err
+	}
+	for _, entry := range entries {
+		if entry.Name != name || entry.IsDirectory {
+			continue
+		}
+		if entry.ContentHash == contentHash && entry.Size == size {
+			return entry, true, nil
+		}
+		return remoteDirectoryEntry{}, false, nil
+	}
+	return remoteDirectoryEntry{}, false, nil
 }
 
 func (r *serverFolderRegistrar) resolveDirectoryID(ctx context.Context, folderID, relativePath string) (string, error) {
@@ -775,6 +837,19 @@ func (r *serverFolderRegistrar) uploadFile(
 			prepared, err = callPrepareUpload(requestContext, client, token, prepareRequest)
 		}
 	}
+	if connect.CodeOf(err) == connect.CodeAlreadyExists {
+		// A resumed directory transfer may have already uploaded this file
+		// before the pause, but its sync baseline was not persisted yet. When
+		// the server copy already matches the local content we can continue
+		// instead of failing the whole operation.
+		parentPath := pathpkg.Dir(relativePath)
+		if parentPath == "." {
+			parentPath = ""
+		}
+		if existing, ok, findErr := r.findMatchingRemoteFile(ctx, folderID, parentPath, node.name, contentHash, node.size); findErr == nil && ok {
+			return existing, nil
+		}
+	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapUploadError(err)
 	}
@@ -782,18 +857,28 @@ func (r *serverFolderRegistrar) uploadFile(
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回有效的上传会话")
 	}
 
-	var status int
+	offset := int64(prepared.GetReceivedSize())
+	if offset < 0 || offset > node.size {
+		// A stored offset that cannot belong to this file means the resumable
+		// buffer is unusable; fall back to sending the complete file again.
+		offset = 0
+	}
 	if !prepared.GetUploadSkipped() {
-		status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType, relativePath, progress, limiter)
+		status, err := r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
 		if status == http.StatusUnauthorized {
 			token, refreshErr := r.credentials.ForceRefresh(requestContext)
 			if refreshErr != nil {
 				return remoteDirectoryEntry{}, refreshErr
 			}
-			status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, mediaType, relativePath, progress, limiter)
+			status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
 		}
 		if err != nil {
-			_ = callAbortUpload(requestContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
+			// Keep the resumable session for pauses, network failures, and server
+			// errors so a later attempt can continue from the stored offset. Only
+			// drop it when the server rejected the request irrecoverably.
+			if shouldAbortUpload(status, err) {
+				_ = callAbortUpload(requestContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
+			}
 			return remoteDirectoryEntry{}, mapFileHTTPError("上传文件", status, err)
 		}
 	}
@@ -816,7 +901,7 @@ func (r *serverFolderRegistrar) uploadFile(
 	return remoteEntryFromProto(entry), nil
 }
 
-func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, filePath string, size int64, mediaType, relativePath string, progress transferProgress, limiter *bandwidthLimiter) (int, error) {
+func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, filePath string, size, offset int64, mediaType, relativePath string, progress transferProgress, limiter *bandwidthLimiter) (int, error) {
 	fileURL, err := r.resolveFileURL(rawURL)
 	if err != nil {
 		return 0, err
@@ -826,16 +911,34 @@ func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, f
 		return 0, fmt.Errorf("打开文件: %w", err)
 	}
 	defer file.Close()
-	reporter := newProgressReporter(relativePath, size, progress)
+	if offset > 0 {
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			return 0, fmt.Errorf("定位上传断点: %w", err)
+		}
+	}
+	reporter := newProgressReporterAt(relativePath, size, offset, progress)
 	defer reporter.stop()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, reporter.reader(ctx, file, limiter))
+	var body io.Reader = http.NoBody
+	if size > offset {
+		body = reporter.reader(ctx, file, limiter)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, fileURL, body)
 	if err != nil {
 		return 0, fmt.Errorf("创建上传请求: %w", err)
 	}
-	request.ContentLength = size
+	request.ContentLength = size - offset
 	request.Header.Set("Authorization", "Bearer "+token)
 	if mediaType != "" {
 		request.Header.Set("Content-Type", mediaType)
+	}
+	if offset > 0 {
+		end := size - 1
+		if end < offset {
+			// An offset equal to the file size means the buffer already holds
+			// every byte; the zero-length request only asks the server to commit.
+			end = offset
+		}
+		request.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, end, size))
 	}
 	response, err := r.httpClient.Do(request)
 	if err != nil {
@@ -850,6 +953,20 @@ func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, f
 	return response.StatusCode, nil
 }
 
+// shouldAbortUpload reports whether an upload failure means the server session
+// can never be resumed, so keeping it around would only waste the open session.
+func shouldAbortUpload(status int, err error) bool {
+	if err == nil {
+		return false
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusGone,
+		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return true
+	default:
+		return false
+	}
+}
 func (r *serverFolderRegistrar) resolveFileURL(rawURL string) (string, error) {
 	base, err := url.Parse(strings.TrimRight(r.credentials.ServerURL(), "/") + "/")
 	if err != nil || base.Scheme == "" || base.Host == "" {

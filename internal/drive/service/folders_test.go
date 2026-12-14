@@ -54,6 +54,7 @@ type recordingFolderRegistrar struct {
 	directoryPath          string
 	downloadContents       map[string][]byte
 	downloads              []string
+	downloadOffsets        []int64
 	putVariants            []blobVariant
 	putVariantEntryIDs     []string
 	putVariantRevisions    []uint64
@@ -87,18 +88,21 @@ func (r *concurrentDownloadRegistrar) ListDirectory(_ context.Context, _ string,
 	return slices.Clone(r.directoryEntriesByPath[relativePath]), r.err
 }
 
-func (r *concurrentDownloadRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, progress transferProgress, _ *bandwidthLimiter) (remoteDirectoryEntry, error) {
+func (r *concurrentDownloadRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, offset int64, progress transferProgress, _ *bandwidthLimiter) (remoteDirectoryEntry, error) {
 	r.started <- relativePath
 	<-r.release
 	content, ok := r.downloadContents[relativePath]
 	if !ok {
 		return remoteDirectoryEntry{}, errors.New("missing test download")
 	}
-	if _, err := destination.Write(content); err != nil {
+	if offset < 0 || offset > int64(len(content)) {
+		return remoteDirectoryEntry{}, fmt.Errorf("invalid test download offset %d", offset)
+	}
+	if _, err := destination.Write(content[offset:]); err != nil {
 		return remoteDirectoryEntry{}, err
 	}
 	if progress != nil {
-		progress(relativePath, int64(len(content)), int64(len(content)), float64(len(content)))
+		progress(relativePath, int64(len(content)), int64(len(content)), float64(len(content)-int(offset)))
 	}
 	for _, entry := range r.directoryEntriesByPath[""] {
 		if entry.Name == relativePath {
@@ -108,8 +112,9 @@ func (r *concurrentDownloadRegistrar) DownloadFile(_ context.Context, _ string, 
 	return remoteDirectoryEntry{}, errors.New("missing test metadata")
 }
 
-func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, progress transferProgress, _ *bandwidthLimiter) (remoteDirectoryEntry, error) {
+func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, offset int64, progress transferProgress, _ *bandwidthLimiter) (remoteDirectoryEntry, error) {
 	r.downloads = append(r.downloads, relativePath)
+	r.downloadOffsets = append(r.downloadOffsets, offset)
 	if r.err != nil {
 		return remoteDirectoryEntry{}, r.err
 	}
@@ -117,11 +122,14 @@ func (r *recordingFolderRegistrar) DownloadFile(_ context.Context, _ string, rel
 	if !ok {
 		return remoteDirectoryEntry{}, errors.New("missing test download")
 	}
-	if _, err := destination.Write(content); err != nil {
+	if offset < 0 || offset > int64(len(content)) {
+		return remoteDirectoryEntry{}, fmt.Errorf("invalid test download offset %d", offset)
+	}
+	if _, err := destination.Write(content[offset:]); err != nil {
 		return remoteDirectoryEntry{}, err
 	}
 	if progress != nil {
-		progress(relativePath, int64(len(content)), int64(len(content)), float64(len(content)))
+		progress(relativePath, int64(len(content)), int64(len(content)), float64(len(content)-int(offset)))
 	}
 	parentPath := pathpkg.Dir(relativePath)
 	if parentPath == "." {
@@ -953,6 +961,101 @@ func (r *recordingFolderRegistrar) UploadEntry(_ context.Context, parentID, rela
 		return r.uploadResult, nil
 	}
 	return &UploadResult{}, nil
+}
+
+// pausableDownloadRegistrar writes a prefix of the content and reports a pause
+// on the first attempt, then delegates to recordingFolderRegistrar so a resumed
+// call continues from the offset derived from the staging file size.
+type pausableDownloadRegistrar struct {
+	*recordingFolderRegistrar
+	firstCallDone bool
+}
+
+func (r *pausableDownloadRegistrar) DownloadFile(_ context.Context, _ string, relativePath string, destination io.Writer, offset int64, progress transferProgress, _ *bandwidthLimiter) (remoteDirectoryEntry, error) {
+	r.downloadOffsets = append(r.downloadOffsets, offset)
+	content, ok := r.downloadContents[relativePath]
+	if !ok {
+		return remoteDirectoryEntry{}, errors.New("missing test download")
+	}
+	if !r.firstCallDone {
+		r.firstCallDone = true
+		if offset != 0 {
+			return remoteDirectoryEntry{}, fmt.Errorf("first download offset = %d, want 0", offset)
+		}
+		if _, err := destination.Write(content[:len(content)/2]); err != nil {
+			return remoteDirectoryEntry{}, err
+		}
+		return remoteDirectoryEntry{}, context.Canceled
+	}
+	if offset < 0 || offset > int64(len(content)) {
+		return remoteDirectoryEntry{}, fmt.Errorf("invalid test download offset %d", offset)
+	}
+	if _, err := destination.Write(content[offset:]); err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	if progress != nil {
+		progress(relativePath, int64(len(content)), int64(len(content)), float64(len(content)-int(offset)))
+	}
+	parentPath := pathpkg.Dir(relativePath)
+	if parentPath == "." {
+		parentPath = ""
+	}
+	for _, entry := range r.directoryEntriesByPath[parentPath] {
+		if entry.Name == pathpkg.Base(relativePath) {
+			return entry, nil
+		}
+	}
+	return remoteDirectoryEntry{}, errors.New("missing test metadata")
+}
+
+func TestDownloadEntryResumesStagedFileAfterPause(t *testing.T) {
+	tempDir := t.TempDir()
+	rootPath := filepath.Join(tempDir, "Workspace")
+	targetPath := filepath.Join(rootPath, "remote.txt")
+	contents := []byte("remote notes that resume from a staged prefix")
+	if err := os.Mkdir(rootPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := &recordingFolderRegistrar{
+		remoteID: "remote-root",
+		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
+			"": {{ID: "remote-file", Name: "remote.txt", Size: int64(len(contents)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(contents))}},
+		},
+		downloadContents: map[string][]byte{"remote.txt": contents},
+	}
+	service := newTestFolderService(t, tempDir)
+	service.remote = &pausableDownloadRegistrar{recordingFolderRegistrar: base}
+	if _, err := service.addFolder(rootPath); err != nil {
+		t.Fatalf("add folder: %v", err)
+	}
+
+	if _, err := service.DownloadEntry(rootPath, targetPath); !errors.Is(err, context.Canceled) {
+		t.Fatalf("paused download error = %v", err)
+	}
+	if len(base.downloadOffsets) != 1 || base.downloadOffsets[0] != 0 {
+		t.Fatalf("first download offsets = %#v", base.downloadOffsets)
+	}
+
+	result, err := service.DownloadEntry(rootPath, targetPath)
+	if err != nil {
+		t.Fatalf("resumed download: %v", err)
+	}
+	if result.Files != 1 || result.Bytes != int64(len(contents)) {
+		t.Fatalf("download result = %#v", result)
+	}
+	if len(base.downloadOffsets) != 2 {
+		t.Fatalf("download offsets = %#v", base.downloadOffsets)
+	}
+	if want := int64(len(contents) / 2); base.downloadOffsets[1] != want {
+		t.Fatalf("resume offset = %d, want %d", base.downloadOffsets[1], want)
+	}
+	got, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(contents) {
+		t.Fatalf("downloaded content = %q", got)
+	}
 }
 
 func newTestFolderService(t *testing.T, tempDir string) *FolderService {

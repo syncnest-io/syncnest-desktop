@@ -260,6 +260,11 @@ type PrepareUploadResponse struct {
 	// True when the server already has the requested content and the client
 	// should skip the HTTP PUT and only complete the upload session.
 	UploadSkipped bool `protobuf:"varint,4,opt,name=upload_skipped,json=uploadSkipped,proto3" json:"upload_skipped,omitempty"`
+	// Number of bytes the server has already accepted for this upload session.
+	// Resuming clients continue the HTTP PUT from this offset by sending
+	// "Content-Range: bytes <received_size>-<size-1>/<size>". A value equal to
+	// the requested size means the body is complete and no PUT is required.
+	ReceivedSize  uint64 `protobuf:"varint,5,opt,name=received_size,json=receivedSize,proto3" json:"received_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -320,6 +325,13 @@ func (x *PrepareUploadResponse) GetUploadSkipped() bool {
 		return x.UploadSkipped
 	}
 	return false
+}
+
+func (x *PrepareUploadResponse) GetReceivedSize() uint64 {
+	if x != nil {
+		return x.ReceivedSize
+	}
+	return 0
 }
 
 type CompleteUploadRequest struct {
@@ -1764,14 +1776,15 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x11expected_revision\x18\b \x01(\x04R\x10expectedRevision\x12*\n" +
 	"\x11expected_entry_id\x18\t \x01(\tR\x0fexpectedEntryId\x122\n" +
 	"\x15expected_content_hash\x18\n" +
-	" \x01(\tR\x13expectedContentHash\"\xb5\x01\n" +
+	" \x01(\tR\x13expectedContentHash\"\xda\x01\n" +
 	"\x15PrepareUploadResponse\x12\x1b\n" +
 	"\tupload_id\x18\x01 \x01(\tR\buploadId\x12\x1d\n" +
 	"\n" +
 	"upload_url\x18\x02 \x01(\tR\tuploadUrl\x129\n" +
 	"\n" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12%\n" +
-	"\x0eupload_skipped\x18\x04 \x01(\bR\ruploadSkipped\"4\n" +
+	"\x0eupload_skipped\x18\x04 \x01(\bR\ruploadSkipped\x12#\n" +
+	"\rreceived_size\x18\x05 \x01(\x04R\freceivedSize\"4\n" +
 	"\x15CompleteUploadRequest\x12\x1b\n" +
 	"\tupload_id\x18\x01 \x01(\tR\buploadId\"O\n" +
 	"\x16CompleteUploadResponse\x125\n" +

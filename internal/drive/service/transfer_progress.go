@@ -28,13 +28,22 @@ type progressReporter struct {
 }
 
 func newProgressReporter(relativePath string, total int64, progress transferProgress) *progressReporter {
+	return newProgressReporterAt(relativePath, total, 0, progress)
+}
+
+// newProgressReporterAt reports progress for a transfer that resumes at
+// initial bytes already persisted locally or remotely. Speed samples start at
+// initial so the first sample does not count bytes delivered in an earlier
+// attempt.
+func newProgressReporterAt(relativePath string, total, initial int64, progress transferProgress) *progressReporter {
 	now := time.Now()
 	reporter := &progressReporter{
 		relativePath: relativePath,
 		total:        total,
+		transferred:  initial,
 		startedAt:    now,
 		progress:     progress,
-		samples:      []transferSample{{at: now}},
+		samples:      []transferSample{{at: now, transferred: initial}},
 	}
 	if progress != nil {
 		reporter.stopCh = make(chan struct{})

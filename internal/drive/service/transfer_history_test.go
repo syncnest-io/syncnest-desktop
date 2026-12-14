@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -208,7 +209,7 @@ func TestDownloadEntryPersistsSuccessAndFailureRecords(t *testing.T) {
 	remote := &recordingFolderRegistrar{
 		remoteID: "remote-root",
 		directoryEntriesByPath: map[string][]remoteDirectoryEntry{
-			"": {{ID: "remote-file", Name: "remote.txt", Size: int64(len(contents)), Revision: 1, ContentHash: "sha256-remote"}},
+			"": {{ID: "remote-file", Name: "remote.txt", Size: int64(len(contents)), Revision: 1, ContentHash: fmt.Sprintf("%x", sha256.Sum256(contents))}},
 		},
 		downloadContents: map[string][]byte{"remote.txt": contents},
 	}
