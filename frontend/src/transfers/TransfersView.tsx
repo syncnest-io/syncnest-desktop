@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowUpDown,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
-  CloudDownload,
-  CloudUpload,
+  Clock3,
   File,
   Folder,
   FolderOpen,
@@ -38,10 +40,13 @@ export type TransferActivityItem = {
 
 type DirectionFilter = 'all' | TransferDirection
 type StateFilter = 'active' | 'success' | 'error'
+type SortKey = 'name' | 'size' | 'status'
+type SortState = { key: SortKey; direction: 'asc' | 'desc' }
 
 type TransfersViewProps = {
   activeItems: TransferActivityItem[]
   direction: DirectionFilter
+  folderNames?: Record<string, string>
   revision: number
   onPause: (operationId: string) => void
   onResume: (operationId: string) => void
@@ -53,6 +58,7 @@ const historyLimit = 200
 export function TransfersView({
   activeItems,
   direction,
+  folderNames,
   revision,
   onPause,
   onResume,
@@ -67,6 +73,7 @@ export function TransfersView({
   const [clearError, setClearError] = useState('')
   const [actionError, setActionError] = useState('')
   const [deletingRecordID, setDeletingRecordID] = useState<number | null>(null)
+  const [sort, setSort] = useState<SortState | null>(null)
   const requestSequence = useRef(0)
 
   const loadHistory = useCallback(async () => {
@@ -111,6 +118,25 @@ export function TransfersView({
     direction === 'all' ? activeItems : activeItems.filter((item) => item.direction === direction)
   ), [activeItems, direction])
 
+  const toggleSort = useCallback((key: SortKey) => {
+    setSort((current) => {
+      if (!current || current.key !== key) {
+        return { key, direction: key === 'size' ? 'desc' : 'asc' }
+      }
+      return { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+    })
+  }, [])
+
+  const sortedActiveItems = useMemo(() => {
+    if (!sort) return visibleActiveItems
+    return [...visibleActiveItems].sort((a, b) => compareActiveItems(a, b, sort))
+  }, [visibleActiveItems, sort])
+
+  const sortedRecords = useMemo(() => {
+    if (!sort) return records
+    return [...records].sort((a, b) => compareTransferRecords(a, b, sort))
+  }, [records, sort])
+
   const directionLabel = direction === 'all' ? '' : direction === 'upload' ? '上传' : '下载'
   const activeLabel = direction === 'upload' ? '上传中' : direction === 'download' ? '下载中' : '进行中'
   const stateLabel = stateFilter === 'success' ? '已完成' : '失败'
@@ -120,6 +146,12 @@ export function TransfersView({
   const emptyDescription = direction === 'all'
     ? `${stateLabel}的传输记录会持久保存在这里。`
     : `${stateLabel}的${directionLabel}记录会持久保存在这里。`
+  const emptyActiveTitle = direction === 'all'
+    ? '当前没有进行中的传输'
+    : direction === 'upload' ? '当前没有上传中的文件' : '当前没有下载中的文件'
+  const emptyActiveDescription = direction === 'all'
+    ? '开始上传或下载后，会在这里显示实时进度。'
+    : `${directionLabel}任务开始后，会在这里显示实时进度。`
 
   const openLocation = async (rootPath: string, path: string) => {
     setActionError('')
@@ -239,13 +271,13 @@ export function TransfersView({
               visibleActiveItems.length > 0 ? (
                 <div className="transfer-activity-table" role="table" aria-label="进行中的传输任务">
                   <div className="transfer-activity-head" role="row">
-                    <span role="columnheader">文件名</span>
+                    <SortHeader label="文件名" sortKey="name" sort={sort} onToggle={toggleSort} />
                     <span aria-hidden="true" />
-                    <span role="columnheader">大小</span>
-                    <span role="columnheader">状态</span>
+                    <SortHeader label="大小" sortKey="size" sort={sort} onToggle={toggleSort} />
+                    <SortHeader label="状态" sortKey="status" sort={sort} onToggle={toggleSort} />
                   </div>
                   <div className="transfer-activity-list" role="rowgroup">
-                    {visibleActiveItems.map((item) => {
+                    {sortedActiveItems.map((item) => {
                       const progress = transferPercent(item)
                       const statusText = item.state === 'paused'
                         ? '已暂停'
@@ -261,17 +293,13 @@ export function TransfersView({
                             <div className="transfer-activity-name-copy">
                               <div className="transfer-activity-title">
                                 <strong title={item.path}>{item.name}</strong>
-                                <span className={`transfer-direction ${item.direction}`}>
-                                  {item.direction === 'upload' ? <CloudUpload size={12} /> : <CloudDownload size={12} />}
-                                  {item.direction === 'upload' ? '上传' : '下载'}
-                                </span>
                               </div>
                               <span className="transfer-activity-path" title={item.path}>
-                                {relativeTransferPath(item.rootPath, item.path)}
+                                {targetFolderPath(item.rootPath, item.path, resolveFolderName(item.rootPath, folderNames))}
                                 <span className="transfer-activity-compact-size">
                                   {' · '}
                                   {item.total > 0
-                                    ? `${formatTransferSize(item.transferred)}/${formatTransferSize(item.total)}`
+                                    ? `${formatSize(item.transferred)} / ${formatSize(item.total)}`
                                     : '—'}
                                 </span>
                               </span>
@@ -316,16 +344,25 @@ export function TransfersView({
                             </button>
                           </div>
                           <span className="transfer-activity-size" role="cell">
-                            {item.total > 0
-                              ? `${formatTransferSize(item.transferred)}/${formatTransferSize(item.total)}`
-                              : '—'}
+                            {item.total > 0 ? (
+                              <>
+                                <strong>{formatSize(item.transferred)}</strong>
+                                <span className="transfer-activity-size-total">/ {formatSize(item.total)}</span>
+                              </>
+                            ) : '—'}
                           </span>
                           <div className={`transfer-activity-status ${item.state}`} role="cell">
-                            <span className="transfer-activity-status-label">
-                              {item.state === 'transferring' && item.bytesPerSecond > 0
-                                ? `${statusText} · ${formatTransferSpeed(item.bytesPerSecond)}`
-                                : statusText}
-                            </span>
+                            <div className="transfer-activity-status-line">
+                              <span className="transfer-activity-status-label">
+                                {statusText}
+                                {item.state === 'transferring' && item.bytesPerSecond > 0 && (
+                                  <span className="transfer-activity-speed"> · {formatTransferSpeed(item.bytesPerSecond)}</span>
+                                )}
+                              </span>
+                              {item.total > 0 && (
+                                <span className="transfer-activity-percent">{Math.round(progress)}%</span>
+                              )}
+                            </div>
                             <span className="transfer-activity-progress" aria-hidden="true">
                               <span style={{ width: `${progress}%` }} />
                             </span>
@@ -336,7 +373,13 @@ export function TransfersView({
                   </div>
                 </div>
               ) : (
-                <p className="transfers-empty-line">当前没有{activeLabel}的传输</p>
+                <div className="transfers-message empty">
+                  <Clock3 size={30} />
+                  <div>
+                    <strong>{emptyActiveTitle}</strong>
+                    <span>{emptyActiveDescription}</span>
+                  </div>
+                </div>
               )
             ) : error ? (
               <div className="transfers-message error" role="alert">
@@ -361,66 +404,73 @@ export function TransfersView({
                 </div>
               </div>
             ) : (
-              <div className={`transfer-history-list${loading ? ' refreshing' : ''}`}>
-                {records.map((record) => (
-                  <article className={`transfer-history-item ${record.state}`} key={record.id}>
-                    <span className={`transfer-history-icon ${record.direction}`}>
-                      {record.direction === 'upload' ? <CloudUpload size={18} /> : <CloudDownload size={18} />}
-                    </span>
-                    <div className="transfer-history-copy">
-                      <div className="transfer-history-title">
-                        <strong title={record.path}>{record.name || record.relativePath || '未命名项目'}</strong>
-                        <span className={`transfer-direction ${record.direction}`}>
-                          {record.direction === 'upload' ? '上传' : '下载'}
+              <div
+                className={`transfer-activity-table transfer-history-table${loading ? ' refreshing' : ''}`}
+                role="table"
+                aria-label={stateFilter === 'success' ? '已完成传输记录' : '失败传输记录'}
+              >
+                <div className="transfer-activity-head" role="row">
+                  <SortHeader label="文件名" sortKey="name" sort={sort} onToggle={toggleSort} />
+                  <span aria-hidden="true" />
+                  <SortHeader label="大小" sortKey="size" sort={sort} onToggle={toggleSort} />
+                  <SortHeader label={stateFilter === 'success' ? '完成时间' : '时间'} sortKey="status" sort={sort} onToggle={toggleSort} />
+                </div>
+                <div className="transfer-activity-list" role="rowgroup">
+                  {sortedRecords.map((record) => (
+                    <article className={`transfer-activity-item transfer-history-row ${record.state}`} key={record.id} role="row">
+                      <div className="transfer-activity-name" role="cell">
+                        <span className={`transfer-activity-icon${record.isDirectory ? ' directory' : ''}`}>
+                          {record.isDirectory ? <Folder size={17} /> : <File size={17} />}
                         </span>
-                        {record.isDirectory && <span className="transfer-kind">文件夹</span>}
+                        <div className="transfer-activity-name-copy">
+                          <div className="transfer-activity-title">
+                            <strong title={record.path}>{record.name || record.relativePath || '未命名项目'}</strong>
+                            {record.isDirectory && <span className="transfer-kind">文件夹</span>}
+                          </div>
+                          <span className="transfer-activity-path" title={record.path}>
+                            {targetFolderPath(record.rootPath, record.path, resolveFolderName(record.rootPath, folderNames))}
+                          </span>
+                          <span className={`transfer-record-detail${record.state === 'error' ? ' error' : ''}`}>
+                            {record.state === 'error' ? record.detail : transferRecordSummary(record)}
+                          </span>
+                        </div>
                       </div>
-                      <span className="transfer-history-path" title={record.path}>
-                        {record.relativePath || compactPath(record.rootPath, record.path)}
-                      </span>
-                      <span className={`transfer-history-detail${record.state === 'error' ? ' error' : ''}`}>
-                        {record.state === 'error'
-                          ? record.detail
-                          : transferRecordSummary(record)}
-                      </span>
-                    </div>
-                    <div className="transfer-history-meta">
-                      <span className={`transfer-history-state ${record.state}`}>
-                        {record.state === 'success' ? <CheckCircle2 size={13} /> : <CircleAlert size={13} />}
-                        {record.state === 'success' ? '已完成' : '失败'}
-                      </span>
-                      <span>{record.transferred > 0 ? formatSize(record.transferred) : record.size > 0 ? formatSize(record.size) : '—'}</span>
-                      <time dateTime={record.finishedAt} title={formatFullDate(record.finishedAt)}>
-                        {formatHistoryTime(record.finishedAt)}
-                      </time>
-                      <div className="transfer-history-actions">
-                        {record.state === 'success' ? (
-                          <button
-                            type="button"
-                            onClick={() => void openLocation(record.rootPath, record.path)}
-                            title="查看文件所在位置"
-                            aria-label="查看文件所在位置"
-                          >
-                            <FolderOpen size={14} />
-                          </button>
-                        ) : (
-                          <button
-                            className="danger"
-                            type="button"
-                            onClick={() => void deleteRecord(record)}
-                            disabled={deletingRecordID === record.id}
-                            title="删除失败记录"
-                            aria-label="删除失败记录"
-                          >
-                            {deletingRecordID === record.id
-                              ? <LoaderCircle className="spin" size={14} />
-                              : <Trash2 size={14} />}
-                          </button>
-                        )}
+                      <div className="transfer-activity-actions" role="cell">
+                        <button
+                          type="button"
+                          onClick={() => void openLocation(record.rootPath, record.path)}
+                          title="查看文件所在位置"
+                          aria-label="查看文件所在位置"
+                        >
+                          <FolderOpen size={15} />
+                        </button>
+                        <button
+                          className="danger"
+                          type="button"
+                          onClick={() => void deleteRecord(record)}
+                          disabled={deletingRecordID === record.id}
+                          title="删除传输记录"
+                          aria-label="删除传输记录"
+                        >
+                          {deletingRecordID === record.id
+                            ? <LoaderCircle className="spin" size={15} />
+                            : <Trash2 size={15} />}
+                        </button>
                       </div>
-                    </div>
-                  </article>
-                ))}
+                      <span className="transfer-activity-size" role="cell">
+                        {record.transferred > 0 ? formatSize(record.transferred) : record.size > 0 ? formatSize(record.size) : '—'}
+                      </span>
+                      <div className="transfer-activity-status" role="cell">
+                        <span className="transfer-activity-status-label">
+                          {record.state === 'success' ? <CheckCircle2 size={13} /> : <CircleAlert size={13} />}
+                          <time dateTime={record.finishedAt} title={formatFullDate(record.finishedAt)}>
+                            {formatHistoryTime(record.finishedAt)}
+                          </time>
+                        </span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
               </div>
             )}
           </section>
@@ -497,43 +547,127 @@ function transferRecordSummary(record: TransferRecord) {
   return parts.join(' · ')
 }
 
-function compactPath(rootPath: string, path: string) {
-  const root = rootPath.replace(/[\\/]+$/, '')
-  const normalizedPath = path.replace(/\\/g, '/')
-  const normalizedRoot = root.replace(/\\/g, '/')
-  if (normalizedPath === normalizedRoot) return root.split(/[\\/]/).pop() || root
-  if (normalizedPath.startsWith(`${normalizedRoot}/`)) return normalizedPath.slice(normalizedRoot.length + 1)
-  return path
+function resolveFolderName(rootPath: string, folderNames?: Record<string, string>) {
+  if (!folderNames) return ''
+  const direct = folderNames[rootPath]
+  if (direct) return direct
+  const normalized = normalizeFolderPath(rootPath).toLowerCase()
+  for (const [path, name] of Object.entries(folderNames)) {
+    if (normalizeFolderPath(path).toLowerCase() === normalized) return name
+  }
+  return ''
 }
 
-function relativeTransferPath(rootPath: string, path: string) {
-  return compactPath(rootPath, path) || path
+function normalizeFolderPath(value: string) {
+  return value.replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+function targetFolderPath(rootPath: string, path: string, folderName?: string) {
+  const root = rootPath.replace(/[\\/]+$/, '')
+  if (!root) return rootPath
+  const normalizedPath = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normalizedRoot = root.replace(/\\/g, '/')
+  const rootName = folderName?.trim() || root.split(/[\\/]/).pop() || root
+  if (!normalizedPath || normalizedPath === normalizedRoot) return rootName
+  if (normalizedPath.startsWith(`${normalizedRoot}/`)) {
+    const relative = normalizedPath.slice(normalizedRoot.length + 1)
+    const separator = relative.lastIndexOf('/')
+    return separator < 0 ? rootName : `${rootName} / ${relative.slice(0, separator)}`
+  }
+  const parts = normalizedPath.split('/')
+  return parts.length > 1 ? parts[parts.length - 2] : normalizedPath
+}
+
+const activeStateRank: Record<TransferActivityItem['state'], number> = {
+  transferring: 0,
+  pending: 1,
+  paused: 2,
+}
+
+function compareByName(a: string, b: string) {
+  return a.localeCompare(b, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' })
+}
+
+function activeItemSize(item: TransferActivityItem) {
+  return item.total > 0 ? item.total : item.size
+}
+
+function recordSize(record: TransferRecord) {
+  return record.size > 0 ? record.size : record.transferred
+}
+
+function recordTimestamp(record: TransferRecord) {
+  const finished = Date.parse(record.finishedAt)
+  if (!Number.isNaN(finished)) return finished
+  const started = Date.parse(record.startedAt)
+  return Number.isNaN(started) ? 0 : started
+}
+
+function compareActiveItems(a: TransferActivityItem, b: TransferActivityItem, sort: SortState) {
+  const factor = sort.direction === 'asc' ? 1 : -1
+  let primary = 0
+  if (sort.key === 'name') {
+    primary = compareByName(a.name, b.name)
+  } else if (sort.key === 'size') {
+    primary = activeItemSize(a) - activeItemSize(b)
+  } else {
+    primary = activeStateRank[a.state] - activeStateRank[b.state]
+  }
+  return primary * factor || compareByName(a.name, b.name)
+}
+
+function compareTransferRecords(a: TransferRecord, b: TransferRecord, sort: SortState) {
+  const factor = sort.direction === 'asc' ? 1 : -1
+  let primary = 0
+  if (sort.key === 'name') {
+    primary = compareByName(a.name || a.relativePath, b.name || b.relativePath)
+  } else if (sort.key === 'size') {
+    primary = recordSize(a) - recordSize(b)
+  } else {
+    primary = recordTimestamp(a) - recordTimestamp(b)
+  }
+  return primary * factor || compareByName(a.name || a.relativePath, b.name || b.relativePath)
+}
+
+function SortHeader({
+  label,
+  sortKey,
+  sort,
+  onToggle,
+}: {
+  label: string
+  sortKey: SortKey
+  sort: SortState | null
+  onToggle: (key: SortKey) => void
+}) {
+  const direction = sort?.key === sortKey ? sort.direction : null
+  return (
+    <span
+      role="columnheader"
+      aria-sort={direction === 'asc' ? 'ascending' : direction === 'desc' ? 'descending' : 'none'}
+    >
+      <button
+        className={`transfer-sort${direction ? ' active' : ''}`}
+        type="button"
+        onClick={() => onToggle(sortKey)}
+      >
+        {label}
+        {direction === 'asc'
+          ? <ChevronUp size={12} />
+          : direction === 'desc'
+            ? <ChevronDown size={12} />
+            : <ArrowUpDown size={11} />}
+      </button>
+    </span>
+  )
 }
 
 function formatSize(size: number) {
   if (!Number.isFinite(size) || size <= 0) return '0 B'
-  if (size < 1024) return `${size} B`
-  if (size < 1024 ** 2) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`
-  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(size < 10 * 1024 ** 2 ? 1 : 0)} MB`
-  return `${(size / 1024 ** 3).toFixed(1)} GB`
-}
-
-function formatTransferSize(size: number) {
-  if (!Number.isFinite(size) || size <= 0) return '0 B'
   if (size < 1024) return `${Math.round(size)} B`
-  let value: number
-  let unit: string
-  if (size < 1024 ** 2) {
-    value = size / 1024
-    unit = 'KB'
-  } else if (size < 1024 ** 3) {
-    value = size / 1024 ** 2
-    unit = 'MB'
-  } else {
-    value = size / 1024 ** 3
-    unit = 'GB'
-  }
-  return `${value.toFixed(2).replace(/\.?0+$/, '')} ${unit}`
+  if (size < 1024 ** 2) return `${(size / 1024).toFixed(2)} KB`
+  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(2)} MB`
+  return `${(size / 1024 ** 3).toFixed(2)} GB`
 }
 
 function formatTransferSpeed(bytesPerSecond: number) {

@@ -120,6 +120,16 @@ type TransferRun = {
   status: 'queued' | 'running' | 'paused' | 'cancelled' | 'done'
   taskID: string
   resume?: () => void
+  wasPaused?: boolean
+}
+type PersistedTransferRun = {
+  operation: TransferOperation
+  items: TransferQueueItem[]
+}
+type PersistedTransferState = {
+  version: number
+  savedAt: number
+  runs: PersistedTransferRun[]
 }
 type MoveConflict = {
   operation: '复制' | '移动' | '导入'
@@ -173,6 +183,7 @@ const preferences = {
   serverURL: 'syncnest.serverUrl',
   showInMenuBar: 'syncnest.showInMenuBar',
   sidebarVisible: 'syncnest.sidebarVisible',
+  transferState: 'syncnest.transferState',
 } as const
 
 const defaultServerURL = 'http://127.0.0.1:8081'
@@ -252,13 +263,6 @@ class TransferLimiter {
 
 function currentTransferStatus(run: TransferRun): TransferRun['status'] {
   return run.status
-}
-
-function waitForTransferResume(run: TransferRun) {
-  if (run.status !== 'paused') return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    run.resume = resolve
-  })
 }
 
 class LRUCache<K, V> {
@@ -706,14 +710,127 @@ function formatSize(size: number) {
   return `${(size / 1024 ** 3).toFixed(1)} GB`
 }
 
+function formatTransferSize(size: number) {
+  if (!Number.isFinite(size) || size <= 0) return '0 B'
+  if (size < 1024) return `${Math.round(size)} B`
+  if (size < 1024 ** 2) return `${(size / 1024).toFixed(2)} KB`
+  if (size < 1024 ** 3) return `${(size / 1024 ** 2).toFixed(2)} MB`
+  return `${(size / 1024 ** 3).toFixed(2)} GB`
+}
+
 function formatTransferSpeed(bytesPerSecond: number) {
   if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '计算中'
-  return `${formatSize(Math.round(bytesPerSecond))}/s`
+  return `${formatTransferSize(Math.round(bytesPerSecond))}/s`
 }
 
 function normalizedTransferPath(path: string) {
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
   return /^[A-Za-z]:\//.test(normalized) ? normalized.toLocaleLowerCase() : normalized
+}
+
+const transferStateVersion = 1
+const transferStateSaveDelayMS = 800
+
+function transferScheduleKey(operation: TransferOperation) {
+  return `${operation.direction}\0${normalizedTransferPath(operation.rootPath)}\0${normalizedTransferPath(operation.path)}`
+}
+
+function activeTransferItem(item: TransferQueueItem) {
+  return item.state === 'pending' || item.state === 'transferring' || item.state === 'paused'
+}
+
+function persistedOperation(candidate: unknown): TransferOperation | null {
+  if (!candidate || typeof candidate !== 'object') return null
+  const operation = candidate as Partial<TransferOperation>
+  if (typeof operation.id !== 'string' || operation.id === '') return null
+  if (typeof operation.rootPath !== 'string' || operation.rootPath === '') return null
+  if (typeof operation.path !== 'string' || operation.path === '') return null
+  if (typeof operation.name !== 'string' || operation.name === '') return null
+  if (operation.direction !== 'upload' && operation.direction !== 'download') return null
+  if (!Array.isArray(operation.itemIds)) return null
+  const itemIds = operation.itemIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+  if (itemIds.length === 0) return null
+  const previewEntries = Array.isArray(operation.previewEntries)
+    ? operation.previewEntries.filter((entry): entry is DirectoryEntry => (
+        Boolean(entry) && typeof entry === 'object' && typeof (entry as DirectoryEntry).path === 'string'
+      ))
+    : []
+  return {
+    id: operation.id,
+    rootPath: operation.rootPath,
+    path: operation.path,
+    name: operation.name,
+    isDirectory: Boolean(operation.isDirectory),
+    direction: operation.direction,
+    itemIds,
+    previewEntries,
+  }
+}
+
+function persistedQueueItem(candidate: unknown, operation: TransferOperation, itemIds: Set<string>): TransferQueueItem | null {
+  if (!candidate || typeof candidate !== 'object') return null
+  const item = candidate as Partial<TransferQueueItem>
+  if (typeof item.id !== 'string' || item.id === '' || !itemIds.has(item.id)) return null
+  if (typeof item.path !== 'string' || item.path === '') return null
+  if (typeof item.name !== 'string') return null
+  const size = typeof item.size === 'number' && Number.isFinite(item.size) ? Math.max(0, item.size) : 0
+  const transferred = typeof item.transferred === 'number' && Number.isFinite(item.transferred)
+    ? Math.max(0, item.transferred)
+    : 0
+  return {
+    id: item.id,
+    operationId: operation.id,
+    rootPath: operation.rootPath,
+    path: item.path,
+    name: item.name,
+    isDirectory: Boolean(item.isDirectory),
+    size,
+    direction: operation.direction,
+    state: 'paused',
+    detail: '客户端重启，等待继续',
+    transferred,
+    total: typeof item.total === 'number' && Number.isFinite(item.total) ? Math.max(0, item.total) : size,
+    bytesPerSecond: 0,
+  }
+}
+
+// loadPersistedTransferRuns returns the active transfer queue saved before the
+// client last exited. Restored operations stay paused until the user resumes
+// them, because the backend cannot continue a partially transferred request.
+function loadPersistedTransferRuns(): PersistedTransferRun[] {
+  let raw: string | null = null
+  try {
+    raw = window.localStorage.getItem(preferences.transferState)
+  } catch {
+    return []
+  }
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as { version?: unknown; runs?: unknown } | null
+    if (!parsed || parsed.version !== transferStateVersion || !Array.isArray(parsed.runs)) return []
+    const runs: PersistedTransferRun[] = []
+    const seenOperations = new Set<string>()
+    const seenItems = new Set<string>()
+    for (const candidate of parsed.runs) {
+      const value = candidate as { operation?: unknown; items?: unknown } | null
+      const operation = persistedOperation(value?.operation)
+      if (!operation || seenOperations.has(operation.id)) continue
+      const itemIds = new Set(operation.itemIds)
+      const items: TransferQueueItem[] = []
+      for (const rawItem of Array.isArray(value?.items) ? value.items : []) {
+        const item = persistedQueueItem(rawItem, operation, itemIds)
+        if (!item || seenItems.has(item.id)) continue
+        items.push(item)
+      }
+      if (items.length === 0) continue
+      seenOperations.add(operation.id)
+      for (const item of items) seenItems.add(item.id)
+      runs.push({ operation, items })
+    }
+    return runs
+  } catch {
+    return []
+  }
 }
 
 function transferItemPercent(item: TransferQueueItem) {
@@ -1081,6 +1198,9 @@ function App() {
   const uploadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.uploadConcurrency)))
   const downloadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.downloadConcurrency)))
   const transferRuns = useRef(new Map<string, TransferRun>())
+  const transferStateHydrationStarted = useRef(false)
+  const transferStateSnapshot = useRef<PersistedTransferState | null>(null)
+  const transferStateSaveTimer = useRef(0)
   const clipboardAvailabilityRequest = useRef(0)
   const [appView, setAppView] = useState<AppView>('browser')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
@@ -1206,14 +1326,13 @@ function App() {
   const [transferQueue, setTransferQueue] = useState<TransferQueueItem[]>([])
   const [transferQueueOpen, setTransferQueueOpen] = useState(false)
   const [transferHistoryRevision, setTransferHistoryRevision] = useState(0)
+  const [transferStateHydrated, setTransferStateHydrated] = useState(false)
   const [transferFilter, setTransferFilter] = useState<TransferFilter>('all')
   const [preparingTransfers, setPreparingTransfers] = useState<PreparingTransfers>({ upload: 0, download: 0 })
   const transferQueueActive = transferQueue.some((item) => (
     item.state === 'pending' || item.state === 'transferring' || item.state === 'paused'
   ))
-  const uploadBusy = preparingTransfers.upload > 0 || transferQueue.some((item) => (
-    item.direction === 'upload' && (item.state === 'pending' || item.state === 'transferring')
-  ))
+  const uploadPreparing = preparingTransfers.upload > 0
   const downloadBusy = preparingTransfers.download > 0 || transferQueue.some((item) => (
     item.direction === 'download' && (item.state === 'pending' || item.state === 'transferring')
   ))
@@ -2204,6 +2323,113 @@ function App() {
     })
   }
 
+  async function executeTransferRun(
+    run: TransferRun,
+    limiter: TransferLimiter,
+    failures: string[],
+    reportBrowserErrors: boolean,
+  ): Promise<boolean> {
+    const operation = run.operation
+    const operationItemIds = new Set(operation.itemIds)
+    try {
+      while (true) {
+        if (run.status === 'cancelled') return false
+        if (run.status === 'paused') {
+          // Release the concurrency slot while paused so queued tasks can run.
+          run.resume = () => {
+            void limiter.run(() => executeTransferRun(run, limiter, failures, reportBrowserErrors))
+          }
+          return false
+        }
+        if (run.status !== 'queued') return false
+
+        run.status = 'running'
+        run.taskID = `${operation.id}-${++transferTaskSequence}`
+        setTransferQueue((current) => current.map((item) => (
+          operationItemIds.has(item.id)
+            ? {
+              ...item,
+              state: operation.isDirectory && !item.isDirectory ? 'pending' : 'transferring',
+              detail: operation.isDirectory && !item.isDirectory
+                ? '等待传输'
+                : operation.direction === 'upload' ? '正在上传' : '正在下载',
+              transferred: 0,
+              bytesPerSecond: 0,
+            }
+            : item
+        )))
+
+        try {
+          let existing = false
+          if (operation.direction === 'upload') {
+            const result = await FolderService.UploadEntryWithTask(
+              run.taskID,
+              operation.rootPath,
+              operation.path,
+            )
+            if (!result) throw new Error('SyncNest Server 未返回上传结果')
+            existing = !operation.isDirectory && result.existing > 0
+            await uploadEntryThumbnails(operation)
+          } else {
+            const result = await FolderService.DownloadEntryWithTask(
+              run.taskID,
+              operation.rootPath,
+              operation.path,
+            )
+            if (!result) throw new Error('SyncNest Server 未返回下载结果')
+          }
+          run.status = 'done'
+          setTransferQueue((current) => current.map((item) => (
+            operationItemIds.has(item.id)
+              ? {
+                ...item,
+                state: 'success',
+                transferred: item.total,
+                bytesPerSecond: 0,
+                detail: item.isDirectory
+                  ? '空文件夹创建完成'
+                  : existing ? '已存在，秒传完成' : '传输完成',
+              }
+              : item
+          )))
+          if (operation.direction === 'download') {
+            setEntries((current) => current.map((item) => (
+              item.path === operation.path ? { ...item, local: true, syncStatus: 'synced' } : item
+            )))
+          }
+          if (run.wasPaused) setReloadKey((key) => key + 1)
+          return true
+        } catch (reason) {
+          const status = currentTransferStatus(run)
+          if (status === 'paused') continue
+          if (status === 'cancelled') return false
+          const message = reason instanceof Error
+            ? reason.message
+            : `“${operation.name}”${operation.direction === 'upload' ? '上传' : '下载'}失败`
+          failures.push(`“${operation.name}”：${message}`)
+          if (run.wasPaused && reportBrowserErrors) setBrowserError(`“${operation.name}”：${message}`)
+          run.status = 'done'
+          setTransferQueue((current) => current.map((item) => (
+            operationItemIds.has(item.id)
+              ? { ...item, state: 'error', detail: message, bytesPerSecond: 0 }
+              : item
+          )))
+          return false
+        } finally {
+          run.taskID = ''
+        }
+      }
+    } finally {
+      if (run.status !== 'paused') {
+        scheduledTransfers.current.delete(transferScheduleKey(operation))
+        if (transferRuns.current.get(operation.id) === run) {
+          transferRuns.current.delete(operation.id)
+        }
+        setTransferHistoryRevision((revision) => revision + 1)
+      }
+    }
+  }
+
   async function transferEntries(
     rootPath: string,
     requestedEntries: DirectoryEntry[],
@@ -2221,11 +2447,11 @@ function App() {
       return { transferred: 0, failures: [] as string[] }
     }
 
-    const scheduledKeys = new Map<string, string>()
+    const scheduledKeys: string[] = []
     for (const entry of eligibleEntries) {
       const key = `${direction}\0${normalizedTransferPath(rootPath)}\0${normalizedTransferPath(entry.path)}`
       scheduledTransfers.current.add(key)
-      scheduledKeys.set(entry.path, key)
+      scheduledKeys.push(key)
     }
 
     setPreparingTransfers((current) => ({ ...current, [direction]: current[direction] + 1 }))
@@ -2252,7 +2478,7 @@ function App() {
       const message = reason instanceof Error ? reason.message : '无法准备传输队列'
       failures.push(message)
       if (reportBrowserErrors) setBrowserError(message)
-      for (const key of scheduledKeys.values()) scheduledTransfers.current.delete(key)
+      for (const key of scheduledKeys) scheduledTransfers.current.delete(key)
       return { transferred, failures }
     } finally {
       setPreparingTransfers((current) => ({
@@ -2261,116 +2487,18 @@ function App() {
       }))
     }
 
-    const downloadedPaths = new Set<string>()
     const limiter = direction === 'upload' ? uploadLimiter.current : downloadLimiter.current
-    const executeRun = async (run: TransferRun) => {
-      const operation = run.operation
-      const operationItemIds = new Set(operation.itemIds)
-      try {
-        while (true) {
-          if (run.status === 'cancelled') return
-          if (run.status === 'paused') {
-            await waitForTransferResume(run)
-            continue
-          }
-          if (run.status !== 'queued') return
-
-          run.status = 'running'
-          run.taskID = `${operation.id}-${++transferTaskSequence}`
-          setTransferQueue((current) => current.map((item) => (
-            operationItemIds.has(item.id)
-              ? {
-                ...item,
-                state: operation.isDirectory && !item.isDirectory ? 'pending' : 'transferring',
-                detail: operation.isDirectory && !item.isDirectory
-                  ? '等待传输'
-                  : operation.direction === 'upload' ? '正在上传' : '正在下载',
-                transferred: 0,
-                bytesPerSecond: 0,
-              }
-              : item
-          )))
-
-          try {
-            let existing = false
-            if (operation.direction === 'upload') {
-              const result = await FolderService.UploadEntryWithTask(
-                run.taskID,
-                operation.rootPath,
-                operation.path,
-              )
-              if (!result) throw new Error('SyncNest Server 未返回上传结果')
-              existing = !operation.isDirectory && result.existing > 0
-              await uploadEntryThumbnails(operation)
-            } else {
-              const result = await FolderService.DownloadEntryWithTask(
-                run.taskID,
-                operation.rootPath,
-                operation.path,
-              )
-              if (!result) throw new Error('SyncNest Server 未返回下载结果')
-              downloadedPaths.add(operation.path)
-            }
-            run.status = 'done'
-            setTransferQueue((current) => current.map((item) => (
-              operationItemIds.has(item.id)
-                ? {
-                  ...item,
-                  state: 'success',
-                  transferred: item.total,
-                  bytesPerSecond: 0,
-                  detail: item.isDirectory
-                    ? '空文件夹创建完成'
-                    : existing ? '已存在，秒传完成' : '传输完成',
-                }
-                : item
-            )))
-            transferred += 1
-            return
-          } catch (reason) {
-            const status = currentTransferStatus(run)
-            if (status === 'paused') continue
-            if (status === 'cancelled') return
-            const message = reason instanceof Error
-              ? reason.message
-              : `“${operation.name}”${operation.direction === 'upload' ? '上传' : '下载'}失败`
-            failures.push(`“${operation.name}”：${message}`)
-            run.status = 'done'
-            setTransferQueue((current) => current.map((item) => (
-              operationItemIds.has(item.id)
-                ? { ...item, state: 'error', detail: message, bytesPerSecond: 0 }
-                : item
-            )))
-            return
-          } finally {
-            run.taskID = ''
-          }
-        }
-      } finally {
-        const key = scheduledKeys.get(operation.path)
-        if (key) scheduledTransfers.current.delete(key)
-        if (transferRuns.current.get(operation.id) === run) {
-          transferRuns.current.delete(operation.id)
-        }
-        setTransferHistoryRevision((revision) => revision + 1)
-      }
-    }
-
-    await Promise.all(operations.map((operation) => {
+    const outcomes = await Promise.all(operations.map((operation) => {
       const run: TransferRun = {
         operation,
         status: 'queued',
         taskID: '',
       }
       transferRuns.current.set(operation.id, run)
-      return limiter.run(() => executeRun(run))
+      return limiter.run(() => executeTransferRun(run, limiter, failures, reportBrowserErrors))
     }))
+    transferred = outcomes.filter(Boolean).length
 
-    if (downloadedPaths.size > 0) {
-      setEntries((current) => current.map((item) => (
-        downloadedPaths.has(item.path) ? { ...item, local: true, syncStatus: 'synced' } : item
-      )))
-    }
     if (transferred > 0) setReloadKey((key) => key + 1)
     if (reportBrowserErrors && failures.length > 0) {
       setBrowserError(failures.length === 1
@@ -2403,6 +2531,7 @@ function App() {
     const run = transferRuns.current.get(operationId)
     if (!run || run.status !== 'paused') return
     run.status = 'queued'
+    run.wasPaused = true
     const itemIds = new Set(run.operation.itemIds)
     setTransferQueue((current) => current.map((item) => (
       itemIds.has(item.id)
@@ -2427,11 +2556,103 @@ function App() {
     transferRuns.current.delete(operationId)
     const itemIds = new Set(run.operation.itemIds)
     setTransferQueue((current) => current.filter((item) => !itemIds.has(item.id)))
-    scheduledTransfers.current.delete(
-      `${run.operation.direction}\0${normalizedTransferPath(run.operation.rootPath)}\0${normalizedTransferPath(run.operation.path)}`,
-    )
+    scheduledTransfers.current.delete(transferScheduleKey(run.operation))
     setTransferHistoryRevision((revision) => revision + 1)
   }
+
+  const persistTransferStateSnapshot = () => {
+    const snapshot = transferStateSnapshot.current
+    if (!snapshot) return
+    try {
+      window.localStorage.setItem(preferences.transferState, JSON.stringify(snapshot))
+    } catch {
+      // The queue keeps running in memory when storage is unavailable or full.
+    }
+  }
+
+  // Restore in-flight queue rows that were saved before the client last exited.
+  // The backend cannot continue a partial request, so restored runs wait in a
+  // paused state until the user resumes them.
+  useEffect(() => {
+    if (transferStateHydrationStarted.current) {
+      setTransferStateHydrated(true)
+      return
+    }
+    transferStateHydrationStarted.current = true
+    const restored = loadPersistedTransferRuns()
+    if (restored.length > 0) {
+      const restoredItems: TransferQueueItem[] = []
+      for (const entry of restored) {
+        const operation = entry.operation
+        const limiter = operation.direction === 'upload' ? uploadLimiter.current : downloadLimiter.current
+        const run: TransferRun = { operation, status: 'paused', taskID: '' }
+        run.resume = () => {
+          void limiter.run(() => executeTransferRun(run, limiter, [], true))
+        }
+        transferRuns.current.set(operation.id, run)
+        scheduledTransfers.current.add(transferScheduleKey(operation))
+        restoredItems.push(...entry.items)
+      }
+      setTransferQueue((current) => (
+        current.length > 0 ? [...restoredItems, ...current] : restoredItems
+      ))
+      setTransferQueueOpen(true)
+    }
+    setTransferStateHydrated(true)
+    // executeTransferRun only reads stable setters and refs on resume.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Persist only rows that are still queued, transferring, or paused. Finished
+  // and failed transfers already live in the backend transfer history.
+  useEffect(() => {
+    if (!transferStateHydrated) return
+    const runs = new Map<string, PersistedTransferRun>()
+    for (const item of transferQueue) {
+      if (!activeTransferItem(item)) continue
+      let entry = runs.get(item.operationId)
+      if (!entry) {
+        const operation = transferRuns.current.get(item.operationId)?.operation
+        if (!operation) continue
+        entry = { operation, items: [] }
+        runs.set(item.operationId, entry)
+      }
+      entry.items.push(item)
+    }
+    transferStateSnapshot.current = {
+      version: transferStateVersion,
+      savedAt: Date.now(),
+      runs: [...runs.values()],
+    }
+    if (transferStateSaveTimer.current !== 0) return
+    transferStateSaveTimer.current = window.setTimeout(() => {
+      transferStateSaveTimer.current = 0
+      persistTransferStateSnapshot()
+    }, transferStateSaveDelayMS)
+  }, [transferQueue, transferStateHydrated])
+
+  useEffect(() => {
+    const flush = () => {
+      if (transferStateSaveTimer.current !== 0) {
+        window.clearTimeout(transferStateSaveTimer.current)
+        transferStateSaveTimer.current = 0
+      }
+      persistTransferStateSnapshot()
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('beforeunload', flush)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('beforeunload', flush)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      flush()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const showBrowserMenu = (event: ReactMouseEvent) => {
     event.preventDefault()
@@ -4015,6 +4236,7 @@ function App() {
               item.state === 'pending' || item.state === 'transferring' || item.state === 'paused'
             ))}
             direction={transferFilter}
+            folderNames={Object.fromEntries(folders.map((folder) => [folder.path, folder.name]))}
             revision={transferHistoryRevision}
             onPause={pauseTransferOperation}
             onResume={resumeTransferOperation}
@@ -4160,9 +4382,9 @@ function App() {
                     className="upload-selection-button"
                     type="button"
                     onClick={() => void uploadEntries(selectedEntries)}
-                    disabled={uploadBusy}
+                    disabled={uploadPreparing}
                   >
-                    {uploadBusy
+                    {uploadPreparing
                       ? <RefreshCw className="spin" size={14} />
                       : <CloudUpload size={14} />}
                     上传{selectedEntries.length > 1 ? ` ${selectedEntries.length} 项` : ''}
@@ -4255,13 +4477,13 @@ function App() {
                         <strong title={item.path}>{relativeTransferPath(item.rootPath, item.path)}</strong>
                         <small title={item.detail}>
                           {item.direction === 'upload' ? '上传' : '下载'} · {item.detail}
-                          {!item.isDirectory && ` · ${formatSize(item.size)}`}
+                          {!item.isDirectory && ` · ${formatTransferSize(item.size)}`}
                         </small>
                         {item.state === 'transferring' && !item.isDirectory && (
                           <>
                             <span className="transfer-queue-metrics">
                               <span>
-                                {Math.round(transferItemPercent(item))}% · {formatSize(item.transferred)} / {formatSize(item.total)}
+                                {Math.round(transferItemPercent(item))}% · {formatTransferSize(item.transferred)} / {formatTransferSize(item.total)}
                               </span>
                               <span>{formatTransferSpeed(item.bytesPerSecond)}</span>
                             </span>
@@ -4680,9 +4902,9 @@ function App() {
                     type="button"
                     role="menuitem"
                     onClick={() => void uploadEntries(contextMenuEntries)}
-                    disabled={uploadBusy}
+                    disabled={uploadPreparing}
                   >
-                    {uploadBusy
+                    {uploadPreparing
                       ? <RefreshCw className="spin" size={15} />
                       : <CloudUpload size={15} />}
                     上传{contextMenuEntries.length > 1

@@ -3420,21 +3420,6 @@ button {
   box-shadow: 0 0 0 3px rgba(43, 134, 209, 0.12);
 }
 
-.transfers-empty-line {
-  margin: 0;
-  padding: 18px 4px;
-  color: #9aa0a7;
-  font-size: 10px;
-}
-
-.transfer-history-list {
-  overflow: hidden;
-  background: #fff;
-  border: 1px solid #dfe3e7;
-  border-radius: 7px;
-  box-shadow: 0 1px 2px rgba(28, 35, 43, 0.04);
-}
-
 .transfer-activity-table {
   display: flex;
   flex-direction: column;
@@ -3443,14 +3428,43 @@ button {
 
 .transfer-activity-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px 150px 180px;
+  grid-template-columns: minmax(0, 1fr) 92px 158px 190px;
   align-items: center;
   gap: 12px;
-  padding: 0 12px 9px;
-  color: #7d848c;
+  padding: 0 14px 9px;
+  color: #79818a;
   font-size: 11px;
   font-weight: 500;
+  letter-spacing: 0.01em;
   line-height: 1;
+}
+
+.transfer-sort {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+}
+
+.transfer-sort:hover {
+  color: #4b545d;
+}
+
+.transfer-sort.active {
+  color: #2c6fae;
+}
+
+.transfer-sort>svg {
+  flex: 0 0 auto;
+  opacity: 0.7;
 }
 
 .transfer-activity-list {
@@ -3462,17 +3476,26 @@ button {
 
 .transfer-activity-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px 150px 180px;
+  grid-template-columns: minmax(0, 1fr) 92px 158px 190px;
   align-items: center;
   gap: 12px;
   min-height: 58px;
-  padding: 9px 12px;
+  padding: 9px 14px;
   background: #f5f7f9;
   border-radius: 10px;
+  transition: background-color 140ms ease;
+}
+
+.transfer-activity-item:hover {
+  background: #f1f4f7;
 }
 
 .transfer-activity-item.transferring {
   background: #f2f7fc;
+}
+
+.transfer-activity-item.transferring:hover {
+  background: #edf3fa;
 }
 
 .transfer-activity-item.paused {
@@ -3519,40 +3542,20 @@ button {
 .transfer-activity-title strong {
   min-width: 0;
   overflow: hidden;
-  color: #22272d;
+  color: #20262c;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 400;
+  letter-spacing: 0;
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.transfer-direction {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 3px;
-  height: 18px;
-  padding: 0 5px;
-  color: #3279b4;
-  background: #edf6fd;
-  border-radius: 4px;
-  font-size: 9px;
-  font-weight: 650;
-  line-height: 1;
-}
-
-.transfer-direction.download {
-  color: #317857;
-  background: #edf7f1;
-}
-
-.transfer-activity-path,
-.transfer-history-path {
+.transfer-activity-path {
   display: block;
   overflow: hidden;
-  margin-top: 2px;
-  color: #8c9299;
+  margin-top: 3px;
+  color: #8b939b;
   font-size: 10px;
   line-height: 1.3;
   text-overflow: ellipsis;
@@ -3564,15 +3567,47 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
-.transfer-activity-size {
-  min-width: 0;
+.transfer-record-detail {
+  display: block;
   overflow: hidden;
-  color: #262c33;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
+  margin-top: 3px;
+  color: #6f7a83;
+  font-size: 9px;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.transfer-record-detail.error {
+  color: #a0443e;
+}
+
+.transfer-activity-size {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 5px;
+  overflow: hidden;
+  color: #262c33;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.transfer-activity-size strong {
+  flex: 0 0 auto;
+  color: #20262c;
+  font-weight: 400;
+}
+
+.transfer-activity-size-total {
+  min-width: 0;
+  overflow: hidden;
+  color: #8b939b;
+  font-size: 10px;
+  font-weight: 400;
+  text-overflow: ellipsis;
 }
 
 .transfer-activity-status {
@@ -3582,11 +3617,21 @@ button {
   min-width: 0;
 }
 
+.transfer-activity-status-line {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .transfer-activity-status-label {
+  min-width: 0;
   overflow: hidden;
   color: #6d747c;
-  font-size: 11px;
-  line-height: 1.1;
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3595,35 +3640,89 @@ button {
   color: #2c6fae;
 }
 
+.transfer-activity-speed {
+  color: #7f878f;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.transfer-activity-percent {
+  flex: 0 0 auto;
+  color: #767e86;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.transfer-activity-item.transferring .transfer-activity-percent {
+  color: #2c6fae;
+}
+
+.transfer-history-table.refreshing .transfer-activity-list {
+  opacity: 0.6;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.transfer-history-row .transfer-activity-status-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 400;
+}
+
+.transfer-history-row.success .transfer-activity-status-label {
+  color: #3c835e;
+}
+
+.transfer-history-row.error .transfer-activity-status-label {
+  color: #a0443e;
+}
+
 .transfer-activity-progress {
   display: block;
   height: 6px;
   overflow: hidden;
-  background: #e3e7ec;
+  background: #e4e9ee;
   border-radius: 999px;
 }
 
 .transfer-activity-progress > span {
+  position: relative;
   display: block;
   height: 100%;
-  background: #2b86d1;
+  overflow: hidden;
+  background: linear-gradient(90deg, #2b86d1, #5aa5e0);
   border-radius: inherit;
-  transition: width 120ms linear;
+  transition: width 160ms linear;
+}
+
+.transfer-activity-item.transferring .transfer-activity-progress > span::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.4) 50%, transparent 80%);
+  content: '';
+  transform: translateX(-100%);
+  animation: transfer-progress-sheen 1.8s ease-in-out infinite;
+}
+
+@keyframes transfer-progress-sheen {
+  to {
+    transform: translateX(100%);
+  }
 }
 
 .transfer-activity-item.paused .transfer-activity-progress > span {
   background: #a9bdd3;
 }
 
-.transfer-activity-actions,
-.transfer-history-actions {
+.transfer-activity-actions {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.transfer-activity-actions button,
-.transfer-history-actions button {
+.transfer-activity-actions button {
   display: grid;
   place-items: center;
   width: 28px;
@@ -3636,21 +3735,19 @@ button {
   cursor: pointer;
 }
 
-.transfer-activity-actions button:hover,
-.transfer-history-actions button:hover:not(:disabled) {
+.transfer-activity-actions button:hover:not(:disabled) {
   color: #245d8d;
   background: #e9f0f7;
   border-color: #d6e3ef;
 }
 
-.transfer-activity-actions button.danger:hover,
-.transfer-history-actions button.danger:hover:not(:disabled) {
+.transfer-activity-actions button.danger:hover:not(:disabled) {
   color: #a0443e;
   background: #fff2f0;
   border-color: #f0d2ce;
 }
 
-.transfer-history-actions button:disabled {
+.transfer-activity-actions button:disabled {
   cursor: default;
   opacity: 0.55;
 }
@@ -3700,14 +3797,14 @@ button {
   flex: 0 0 auto;
   align-items: center;
   gap: 5px;
-  height: 27px;
-  padding: 0 8px;
+  height: 28px;
+  padding: 0 9px;
   color: #8f4a44;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 5px;
   cursor: pointer;
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 650;
 }
 
@@ -3733,7 +3830,7 @@ button {
 .transfers-filter-group {
   display: inline-flex;
   flex: 0 0 auto;
-  height: 28px;
+  height: 30px;
   overflow: hidden;
   background: #fff;
   border: 1px solid #d8dde2;
@@ -3741,12 +3838,12 @@ button {
 }
 
 .transfers-filter-group button {
-  padding: 0 10px;
+  padding: 0 12px;
   color: #646b73;
   background: transparent;
   border-right: 1px solid #e4e7ea;
   cursor: pointer;
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-weight: 600;
 }
 
@@ -3767,62 +3864,8 @@ button {
 .transfers-summary {
   margin-left: auto;
   color: #878e95;
-  font-size: 9.5px;
+  font-size: 10.5px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.transfer-history-item {
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) minmax(142px, auto);
-  align-items: center;
-  gap: 11px;
-  padding: 12px 14px;
-  border-bottom: 1px solid #eef0f2;
-}
-
-.transfer-history-item:last-child {
-  border-bottom: 0;
-}
-
-.transfer-history-item.error {
-  background: #fffafa;
-}
-
-.transfer-history-icon {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  color: #3f80ba;
-  background: #edf5fd;
-  border-radius: 6px;
-}
-
-.transfer-history-icon.download {
-  color: #397c59;
-  background: #edf7f1;
-}
-
-.transfer-history-copy {
-  min-width: 0;
-}
-
-.transfer-history-title {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-}
-
-.transfer-history-title strong {
-  min-width: 0;
-  overflow: hidden;
-  color: #343a40;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.25;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -3834,62 +3877,6 @@ button {
   border-radius: 3px;
   font-size: 8.5px;
   line-height: 1.3;
-}
-
-.transfer-history-detail {
-  display: block;
-  overflow: hidden;
-  margin-top: 3px;
-  color: #6f7a83;
-  font-size: 9.5px;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.transfer-history-detail.error {
-  color: #a0443e;
-}
-
-.transfer-history-meta {
-  display: grid;
-  min-width: 0;
-  justify-items: end;
-  gap: 3px;
-  color: #8a9198;
-  font-size: 9px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.transfer-history-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 9.5px;
-  font-weight: 650;
-}
-
-.transfer-history-state.success {
-  color: #3c835e;
-}
-
-.transfer-history-state.error {
-  color: #a0443e;
-}
-
-.transfer-history-meta time {
-  color: #969ca3;
-}
-
-.transfer-history-actions {
-  margin-top: 2px;
-}
-
-.transfer-history-list.refreshing {
-  opacity: 0.6;
-  pointer-events: none;
-  transition: opacity 120ms ease;
 }
 
 .transfers-message {
@@ -4024,20 +4011,6 @@ button {
     display: inline;
   }
 
-  .transfer-history-item {
-    grid-template-columns: 32px minmax(0, 1fr);
-    align-items: start;
-  }
-
-  .transfer-history-meta {
-    grid-column: 2;
-    grid-auto-flow: column;
-    justify-content: start;
-    justify-items: start;
-    align-items: center;
-    gap: 10px;
-    margin-top: 3px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
