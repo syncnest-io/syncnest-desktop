@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
 	"github.com/samber/do/v2"
 	"github.com/syncnest-io/syncnest-desktop/internal/auth"
@@ -120,18 +121,29 @@ func main() {
 		EnableFileDrop:   true,
 	})
 
-	var quitting bool
+	var quitting atomic.Bool
+	var menuBarVisible atomic.Bool
+	menuBarVisible.Store(true)
 	showWindow := func() {
+		// Restore the Dock icon before showing the window so the app is a
+		// regular foreground app again when it returns from the menu bar.
+		setDockIconVisible(true)
 		window.UnMinimise()
 		window.Show()
 		window.Focus()
 	}
 	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-		if quitting {
+		if quitting.Load() {
 			return
 		}
 		window.Hide()
 		event.Cancel()
+		// Closing the window only hides it to the menu bar. Hide the Dock icon
+		// as well, unless the user turned the menu bar icon off; otherwise the
+		// app would be unreachable while still running.
+		if menuBarVisible.Load() {
+			setDockIconVisible(false)
+		}
 	})
 
 	menuBar := app.SystemTray.New()
@@ -160,12 +172,13 @@ func main() {
 	})
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(ctx *application.Context) {
-		quitting = true
+		quitting.Store(true)
 		app.Quit()
 	})
 	menuBar.SetMenu(menu)
 
 	systemService := transport.NewSystemService(func(visible bool) {
+		menuBarVisible.Store(visible)
 		if visible {
 			menuBar.Show()
 			return
