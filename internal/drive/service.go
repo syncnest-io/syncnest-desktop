@@ -23,6 +23,9 @@ type Service interface {
 	UploadThumbnailIfMissing(rootPath, path, dataURL string, width, height int) error
 	GetRemoteThumbnail(rootPath, path string) (string, error)
 	SetSyncHiddenFiles(enabled bool)
+	SetAutoSyncEnabled(enabled bool)
+	GetSyncStatus() model.SyncStatus
+	SyncNow() (model.SyncStatus, error)
 	SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond int64)
 	UploadEntry(rootPath, path string) (*model.UploadResult, error)
 	UploadEntryWithTask(taskID, rootPath, path string) (*model.UploadResult, error)

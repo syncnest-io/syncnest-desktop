@@ -113,6 +113,22 @@ func (s *FolderService) SetTransferLimits(uploadBytesPerSecond, downloadBytesPer
 	s.service.SetTransferLimits(uploadBytesPerSecond, downloadBytesPerSecond)
 }
 
+// SetAutoSyncEnabled starts or stops backend-driven incremental synchronization.
+func (s *FolderService) SetAutoSyncEnabled(enabled bool) {
+	s.service.SetAutoSyncEnabled(enabled)
+}
+
+// GetSyncStatus returns the latest synchronization snapshot for the UI.
+func (s *FolderService) GetSyncStatus() SyncStatus {
+	return syncStatusFromModel(s.service.GetSyncStatus())
+}
+
+// SyncNow triggers one synchronization cycle immediately.
+func (s *FolderService) SyncNow() (SyncStatus, error) {
+	status, err := s.service.SyncNow()
+	return syncStatusFromModel(status), err
+}
+
 func (s *FolderService) UploadEntry(rootPath, path string) (*UploadResult, error) {
 	result, err := s.service.UploadEntry(rootPath, path)
 	if err != nil {

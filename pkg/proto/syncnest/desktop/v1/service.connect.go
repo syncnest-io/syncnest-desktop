@@ -36,6 +36,11 @@ const (
 	// DesktopServiceListEntryChangesProcedure is the procedure name of the DesktopService's
 	// ListEntryChanges RPC.
 	DesktopServiceListEntryChangesProcedure = "/syncnest.desktop.v1.DesktopService/ListEntryChanges"
+	// DesktopServiceGetEntryChangeCursorProcedure is the procedure name of the DesktopService's
+	// GetEntryChangeCursor RPC.
+	DesktopServiceGetEntryChangeCursorProcedure = "/syncnest.desktop.v1.DesktopService/GetEntryChangeCursor"
+	// DesktopServiceMoveEntryProcedure is the procedure name of the DesktopService's MoveEntry RPC.
+	DesktopServiceMoveEntryProcedure = "/syncnest.desktop.v1.DesktopService/MoveEntry"
 	// DesktopServiceDeleteEntryProcedure is the procedure name of the DesktopService's DeleteEntry RPC.
 	DesktopServiceDeleteEntryProcedure = "/syncnest.desktop.v1.DesktopService/DeleteEntry"
 	// DesktopServiceDeleteFolderProcedure is the procedure name of the DesktopService's DeleteFolder
@@ -94,6 +99,20 @@ var (
 			StreamType: connect.StreamTypeUnary,
 			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("ListEntryChanges"),
 			Procedure:  DesktopServiceListEntryChangesProcedure,
+		}
+	})
+	desktopServiceGetEntryChangeCursorSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("GetEntryChangeCursor"),
+			Procedure:  DesktopServiceGetEntryChangeCursorProcedure,
+		}
+	})
+	desktopServiceMoveEntrySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("MoveEntry"),
+			Procedure:  DesktopServiceMoveEntryProcedure,
 		}
 	})
 	desktopServiceDeleteEntrySpec = sync.OnceValue(func() connect.Spec {
@@ -161,6 +180,8 @@ type DesktopServiceClient interface {
 	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	ListEntryChanges(context.Context, *ListEntryChangesRequest) (*ListEntryChangesResponse, error)
+	GetEntryChangeCursor(context.Context, *GetEntryChangeCursorRequest) (*GetEntryChangeCursorResponse, error)
+	MoveEntry(context.Context, *MoveEntryRequest) (*MoveEntryResponse, error)
 	DeleteEntry(context.Context, *DeleteEntryRequest) (*DeleteEntryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	PrepareUpload(context.Context, *PrepareUploadRequest) (*PrepareUploadResponse, error)
@@ -184,6 +205,8 @@ type DesktopServiceHandler interface {
 	AddDirectory(context.Context, *AddDirectoryRequest) (*AddDirectoryResponse, error)
 	ListDirectory(context.Context, *ListDirectoryRequest) (*ListDirectoryResponse, error)
 	ListEntryChanges(context.Context, *ListEntryChangesRequest) (*ListEntryChangesResponse, error)
+	GetEntryChangeCursor(context.Context, *GetEntryChangeCursorRequest) (*GetEntryChangeCursorResponse, error)
+	MoveEntry(context.Context, *MoveEntryRequest) (*MoveEntryResponse, error)
 	DeleteEntry(context.Context, *DeleteEntryRequest) (*DeleteEntryResponse, error)
 	DeleteFolder(context.Context, *DeleteFolderRequest) (*DeleteFolderResponse, error)
 	PrepareUpload(context.Context, *PrepareUploadRequest) (*PrepareUploadResponse, error)
@@ -204,6 +227,8 @@ func RegisterDesktopServiceHandler(server *connect.Server, svc DesktopServiceHan
 		connect.Method{Spec: desktopServiceAddDirectorySpec(), Handler: adapter.addDirectory},
 		connect.Method{Spec: desktopServiceListDirectorySpec(), Handler: adapter.listDirectory},
 		connect.Method{Spec: desktopServiceListEntryChangesSpec(), Handler: adapter.listEntryChanges},
+		connect.Method{Spec: desktopServiceGetEntryChangeCursorSpec(), Handler: adapter.getEntryChangeCursor},
+		connect.Method{Spec: desktopServiceMoveEntrySpec(), Handler: adapter.moveEntry},
 		connect.Method{Spec: desktopServiceDeleteEntrySpec(), Handler: adapter.deleteEntry},
 		connect.Method{Spec: desktopServiceDeleteFolderSpec(), Handler: adapter.deleteFolder},
 		connect.Method{Spec: desktopServicePrepareUploadSpec(), Handler: adapter.prepareUpload},
@@ -236,6 +261,14 @@ func (UnimplementedDesktopServiceHandler) ListDirectory(context.Context, *ListDi
 
 func (UnimplementedDesktopServiceHandler) ListEntryChanges(context.Context, *ListEntryChangesRequest) (*ListEntryChangesResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.ListEntryChanges is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) GetEntryChangeCursor(context.Context, *GetEntryChangeCursorRequest) (*GetEntryChangeCursorResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.GetEntryChangeCursor is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) MoveEntry(context.Context, *MoveEntryRequest) (*MoveEntryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.MoveEntry is not implemented")
 }
 
 func (UnimplementedDesktopServiceHandler) DeleteEntry(context.Context, *DeleteEntryRequest) (*DeleteEntryResponse, error) {
@@ -309,6 +342,22 @@ func (c *desktopServiceClient) ListDirectory(ctx context.Context, req *ListDirec
 func (c *desktopServiceClient) ListEntryChanges(ctx context.Context, req *ListEntryChangesRequest) (*ListEntryChangesResponse, error) {
 	var res ListEntryChangesResponse
 	if err := c.client.CallUnary(ctx, desktopServiceListEntryChangesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) GetEntryChangeCursor(ctx context.Context, req *GetEntryChangeCursorRequest) (*GetEntryChangeCursorResponse, error) {
+	var res GetEntryChangeCursorResponse
+	if err := c.client.CallUnary(ctx, desktopServiceGetEntryChangeCursorSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) MoveEntry(ctx context.Context, req *MoveEntryRequest) (*MoveEntryResponse, error) {
+	var res MoveEntryResponse
+	if err := c.client.CallUnary(ctx, desktopServiceMoveEntrySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -434,6 +483,30 @@ func (h desktopServiceHandler) listEntryChanges(ctx context.Context, _ connect.S
 		return err
 	}
 	res, err := h.svc.ListEntryChanges(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) getEntryChangeCursor(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req GetEntryChangeCursorRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetEntryChangeCursor(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) moveEntry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req MoveEntryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.MoveEntry(ctx, &req)
 	if err != nil {
 		return err
 	}

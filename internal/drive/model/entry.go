@@ -55,13 +55,14 @@ type BlobVariant struct {
 }
 
 type RemoteEntryChange struct {
-	Sequence     uint64
-	EntryID      string
-	RelativePath string
-	Kind         string
-	EntryKind    string
-	Revision     uint64
-	ChangedAt    time.Time
+	Sequence             uint64
+	EntryID              string
+	RelativePath         string
+	PreviousRelativePath string
+	Kind                 string
+	EntryKind            string
+	Revision             uint64
+	ChangedAt            time.Time
 }
 
 type RemoteEntryChangesPage struct {

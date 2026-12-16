@@ -70,6 +70,13 @@ export function GetRemoteThumbnail(rootPath: string, path: string): $Cancellable
     return $Call.ByID(2247475198, rootPath, path);
 }
 
+/**
+ * GetSyncStatus returns the latest synchronization snapshot for the UI.
+ */
+export function GetSyncStatus(): $CancellablePromise<$models.SyncStatus> {
+    return $Call.ByID(949110557);
+}
+
 export function GetVideoPreviewURL(rootPath: string, path: string): $CancellablePromise<string> {
     return $Call.ByID(243301182, rootPath, path);
 }
@@ -130,6 +137,13 @@ export function SavePreviewThumbnail(rootPath: string, path: string, dataURL: st
     return $Call.ByID(2174246977, rootPath, path, dataURL, maxWidth, maxHeight);
 }
 
+/**
+ * SetAutoSyncEnabled starts or stops backend-driven incremental synchronization.
+ */
+export function SetAutoSyncEnabled(enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2542554413, enabled);
+}
+
 export function SetClipboardFiles(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(3117211197, rootPath, paths);
 }
@@ -144,6 +158,13 @@ export function SetTransferLimits(uploadBytesPerSecond: number, downloadBytesPer
 
 export function StartFileDrag(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(54969832, rootPath, paths);
+}
+
+/**
+ * SyncNow triggers one synchronization cycle immediately.
+ */
+export function SyncNow(): $CancellablePromise<$models.SyncStatus> {
+    return $Call.ByID(105209361);
 }
 
 export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {

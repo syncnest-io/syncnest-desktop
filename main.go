@@ -168,7 +168,11 @@ func main() {
 	menu.AddSeparator()
 	autoSyncItem := menu.AddCheckbox("自动同步", false)
 	autoSyncItem.OnClick(func(ctx *application.Context) {
-		app.Event.Emit("syncnest:auto-sync-toggled", ctx.IsChecked())
+		enabled := ctx.IsChecked()
+		if driveService != nil {
+			driveService.SetAutoSyncEnabled(enabled)
+		}
+		app.Event.Emit("syncnest:auto-sync-toggled", enabled)
 	})
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(ctx *application.Context) {

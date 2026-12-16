@@ -64,6 +64,12 @@ type recordingFolderRegistrar struct {
 	getVariantFolderID     string
 	getVariantPath         string
 	getVariantName         string
+	latestCursor           uint64
+	moveEntryIDs           []string
+	moveParentIDs          []string
+	moveNames              []string
+	moveRevisions          []uint64
+	moveErr                error
 }
 
 type concurrentDownloadRegistrar struct {
@@ -242,6 +248,47 @@ func (r *recordingFolderRegistrar) ListEntryChanges(_ context.Context, _ string,
 	return page, nil
 }
 
+func (r *recordingFolderRegistrar) LatestEntryChangeCursor(_ context.Context, _ string) (uint64, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+	return r.latestCursor, nil
+}
+
+func (r *recordingFolderRegistrar) MoveEntry(_ context.Context, folderID, entryID string, expectedRevision uint64, parentID, name string) (remoteDirectoryEntry, error) {
+	r.moveEntryIDs = append(r.moveEntryIDs, entryID)
+	r.moveParentIDs = append(r.moveParentIDs, parentID)
+	r.moveNames = append(r.moveNames, name)
+	r.moveRevisions = append(r.moveRevisions, expectedRevision)
+	if r.moveErr != nil {
+		return remoteDirectoryEntry{}, r.moveErr
+	}
+	if r.err != nil {
+		return remoteDirectoryEntry{}, r.err
+	}
+	parentPath := parentID
+	if parentPath == "" {
+		parentPath = ""
+	}
+	for index, entry := range r.directoryEntriesByPath[parentPath] {
+		if entry.ID == entryID {
+			entry.Name = name
+			entry.Revision = expectedRevision + 1
+			r.directoryEntriesByPath[parentPath][index] = entry
+			return entry, nil
+		}
+	}
+	for index, entry := range r.directoryEntries {
+		if entry.ID == entryID {
+			entry.Name = name
+			entry.Revision = expectedRevision + 1
+			r.directoryEntries[index] = entry
+			return entry, nil
+		}
+	}
+	return remoteDirectoryEntry{ID: entryID, Name: name, Revision: expectedRevision + 1}, nil
+}
+
 func TestListDirectoryAppliesRemoteDeletionToUnchangedLocalFile(t *testing.T) {
 	tempDir := t.TempDir()
 	rootPath := filepath.Join(tempDir, "Workspace")
@@ -274,9 +321,12 @@ func TestListDirectoryAppliesRemoteDeletionToUnchangedLocalFile(t *testing.T) {
 		Sequence: 8, EntryID: "entry-1", RelativePath: "notes.txt",
 		Kind: "deleted", EntryKind: "file", Revision: 3,
 	}}
+	if _, err := service.applyRemoteEntryChanges(rootPath); err != nil {
+		t.Fatalf("apply remote deletion: %v", err)
+	}
 	listing, err := service.ListDirectory(rootPath, rootPath)
 	if err != nil {
-		t.Fatalf("apply remote deletion: %v", err)
+		t.Fatalf("list after remote deletion: %v", err)
 	}
 	if len(listing.Entries) != 0 {
 		t.Fatalf("listing entries = %#v, want empty", listing.Entries)
@@ -293,11 +343,12 @@ func TestListDirectoryAppliesRemoteDeletionToUnchangedLocalFile(t *testing.T) {
 	if cursor != 8 {
 		t.Fatalf("remote change cursor = %d, want 8", cursor)
 	}
+	changeRequests := len(remote.changeCursors)
 	if _, err := service.ListDirectory(rootPath, rootPath); err != nil {
 		t.Fatalf("list after deletion: %v", err)
 	}
-	if got := remote.changeCursors[len(remote.changeCursors)-1]; got != 8 {
-		t.Fatalf("next requested cursor = %d, want 8", got)
+	if len(remote.changeCursors) != changeRequests {
+		t.Fatalf("ListDirectory requested the change log again")
 	}
 }
 
@@ -336,6 +387,9 @@ func TestListDirectoryKeepsLocallyModifiedFileOnRemoteDeletion(t *testing.T) {
 		Kind: "deleted", EntryKind: "file", Revision: 2,
 	}}
 
+	if _, err := service.applyRemoteEntryChanges(rootPath); err != nil {
+		t.Fatalf("apply remote deletion: %v", err)
+	}
 	listing, err := service.ListDirectory(rootPath, rootPath)
 	if err != nil {
 		t.Fatalf("list deletion conflict: %v", err)
@@ -380,6 +434,9 @@ func TestListDirectoryIgnoresTombstoneForRecreatedPath(t *testing.T) {
 		Kind: "deleted", EntryKind: "file", Revision: 4,
 	}}
 
+	if _, err := service.applyRemoteEntryChanges(rootPath); err != nil {
+		t.Fatalf("apply remote tombstone: %v", err)
+	}
 	listing, err := service.ListDirectory(rootPath, rootPath)
 	if err != nil {
 		t.Fatalf("list recreated path: %v", err)

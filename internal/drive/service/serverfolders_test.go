@@ -1043,3 +1043,108 @@ func newTestDirectoryTransport(t *testing.T, service desktopv1.DirectoryServiceH
 	desktopv1.RegisterDirectoryServiceHandler(dispatcher, service)
 	return connectinprocess.New(dispatcher)
 }
+
+type uploadDeadlineRecordingService struct {
+	*uploadTestDesktopService
+	prepareDeadline     time.Time
+	prepareHasDeadline  bool
+	completeDeadline    time.Time
+	completeHasDeadline bool
+}
+
+func (s *uploadDeadlineRecordingService) PrepareUpload(ctx context.Context, request *desktopv1.PrepareUploadRequest) (*desktopv1.PrepareUploadResponse, error) {
+	s.prepareDeadline, s.prepareHasDeadline = ctx.Deadline()
+	return s.uploadTestDesktopService.PrepareUpload(ctx, request)
+}
+
+func (s *uploadDeadlineRecordingService) CompleteUpload(ctx context.Context, request *desktopv1.CompleteUploadRequest) (*desktopv1.CompleteUploadResponse, error) {
+	s.completeDeadline, s.completeHasDeadline = ctx.Deadline()
+	return s.uploadTestDesktopService.CompleteUpload(ctx, request)
+}
+
+type downloadDeadlineRecordingService struct {
+	*downloadTestDesktopService
+	prepareDeadline    time.Time
+	prepareHasDeadline bool
+}
+
+func (s *downloadDeadlineRecordingService) PrepareDownload(ctx context.Context, request *desktopv1.PrepareDownloadRequest) (*desktopv1.PrepareDownloadResponse, error) {
+	s.prepareDeadline, s.prepareHasDeadline = ctx.Deadline()
+	return s.downloadTestDesktopService.PrepareDownload(ctx, request)
+}
+
+func assertShortRequestDeadline(t *testing.T, operation string, deadline time.Time, present bool) {
+	t.Helper()
+	if !present {
+		t.Fatalf("%s request context has no deadline", operation)
+	}
+	if remaining := time.Until(deadline); remaining > serverRequestTimeout {
+		t.Fatalf("%s deadline = %v from now, want at most %v", operation, remaining, serverRequestTimeout)
+	}
+}
+
+func TestServerFolderRegistrarStreamsUploadWithoutTotalDeadline(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "large.bin")
+	content := bytes.Repeat([]byte("x"), 1024)
+	if err := os.WriteFile(filePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := &uploadDeadlineRecordingService{uploadTestDesktopService: &uploadTestDesktopService{wantToken: "access-token"}}
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	putHasDeadline := true
+	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		_, putHasDeadline = request.Context().Deadline()
+		uploadID := strings.TrimPrefix(request.URL.Path, "/files/uploads/")
+		file := service.uploads[uploadID]
+		if file == nil {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
+		}
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			return nil, err
+		}
+		file.content = append(file.content[:0], body...)
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody, Header: make(http.Header), Request: request}, nil
+	})}
+
+	if _, err := registrar.UploadEntry(context.Background(), "root-42", "", filePath, true, nil, nil, nil); err != nil {
+		t.Fatalf("upload file: %v", err)
+	}
+	if putHasDeadline {
+		t.Fatal("streaming upload request has a deadline; large uploads would be cancelled by total elapsed time")
+	}
+	assertShortRequestDeadline(t, "PrepareUpload", service.prepareDeadline, service.prepareHasDeadline)
+	assertShortRequestDeadline(t, "CompleteUpload", service.completeDeadline, service.completeHasDeadline)
+}
+
+func TestServerFolderRegistrarStreamsDownloadWithoutTotalDeadline(t *testing.T) {
+	content := []byte("large download content")
+	digest := sha256.Sum256(content)
+	service := &downloadDeadlineRecordingService{downloadTestDesktopService: &downloadTestDesktopService{
+		wantToken: "access-token",
+		entry: &desktopv1.DriveEntry{
+			Id: "file-1", Name: "large.bin", Size: uint64(len(content)), Revision: 1,
+			ContentHash: hex.EncodeToString(digest[:]), Kind: "file",
+		},
+		downloadURL: "/files/downloads/file-1",
+	}}
+	registrar := newServerFolderRegistrar(newTestDesktopTransport(t, service), func() string { return "access-token" })
+	getHasDeadline := true
+	registrar.httpClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		_, getHasDeadline = request.Context().Deadline()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(content)),
+			Header:     make(http.Header),
+			Request:    request,
+		}, nil
+	})}
+
+	if _, err := registrar.DownloadFile(context.Background(), "root-42", "large.bin", &bytes.Buffer{}, 0, nil, nil); err != nil {
+		t.Fatalf("download file: %v", err)
+	}
+	if getHasDeadline {
+		t.Fatal("streaming download request has a deadline; large downloads would be cancelled by total elapsed time")
+	}
+	assertShortRequestDeadline(t, "PrepareDownload", service.prepareDeadline, service.prepareHasDeadline)
+}

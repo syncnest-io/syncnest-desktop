@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ type folderWatcher struct {
 	roots      map[int64]watchedRoot
 	timers     map[int64]*time.Timer
 	generation map[int64]uint64
+	pending    map[int64]map[string]struct{}
 	closed     bool
 	done       chan struct{}
 	wait       sync.WaitGroup
@@ -42,6 +44,7 @@ func newFolderWatcher(service *FolderService) (*folderWatcher, error) {
 		roots:      make(map[int64]watchedRoot),
 		timers:     make(map[int64]*time.Timer),
 		generation: make(map[int64]uint64),
+		pending:    make(map[int64]map[string]struct{}),
 		done:       make(chan struct{}),
 	}
 	folders, err := service.folders.ListFolders()
@@ -121,6 +124,7 @@ func (w *folderWatcher) removeRoot(folderID int64) {
 		return
 	}
 	delete(w.roots, folderID)
+	delete(w.pending, folderID)
 	w.generation[folderID]++
 	if timer := w.timers[folderID]; timer != nil {
 		timer.Stop()
@@ -175,52 +179,128 @@ func (w *folderWatcher) handleEvent(event fsnotify.Event) {
 		}
 	}
 
+	createdDirectory := false
 	if event.Has(fsnotify.Create) {
 		if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
+			createdDirectory = true
 			_ = w.addDirectoryTree(event.Name)
 		}
 	}
+
 	for _, root := range w.roots {
-		if pathWithinRoot(root.Path, event.Name) {
-			w.scheduleRescan(root)
+		if !pathWithinRoot(root.Path, event.Name) {
+			continue
 		}
+		parents := []string{filepath.Dir(event.Name)}
+		if createdDirectory {
+			// Files created together with their parent directory may not emit
+			// individual events, so index the whole new subtree right away.
+			parents = append(parents, directoryTreePaths(event.Name)...)
+		}
+		w.scheduleRefresh(root, parents...)
 	}
 }
 
-func (w *folderWatcher) scheduleRescan(root watchedRoot) {
+// scheduleRefresh debounces index refreshes per root and only records the
+// directories that actually changed, so a large tree is never rescanned.
+func (w *folderWatcher) scheduleRefresh(root watchedRoot, directories ...string) {
 	w.generation[root.folderID]++
 	generation := w.generation[root.folderID]
+	pending := w.pending[root.folderID]
+	if pending == nil {
+		pending = make(map[string]struct{}, len(directories))
+		w.pending[root.folderID] = pending
+	}
+	for _, directory := range directories {
+		if directory == "" {
+			continue
+		}
+		pending[directory] = struct{}{}
+	}
 	if timer := w.timers[root.folderID]; timer != nil {
 		timer.Stop()
 	}
 	w.timers[root.folderID] = time.AfterFunc(indexDebounceDelay, func() {
-		w.rescan(root, generation)
+		w.refresh(root, generation)
 	})
 }
 
-func (w *folderWatcher) rescan(root watchedRoot, generation uint64) {
+func (w *folderWatcher) refresh(root watchedRoot, generation uint64) {
 	w.mu.Lock()
 	if w.closed || w.generation[root.folderID] != generation {
 		w.mu.Unlock()
 		return
 	}
 	delete(w.timers, root.folderID)
+	directories := make([]string, 0, len(w.pending[root.folderID]))
+	for directory := range w.pending[root.folderID] {
+		directories = append(directories, directory)
+	}
+	delete(w.pending, root.folderID)
 	w.mu.Unlock()
 
-	w.service.mu.Lock()
-	if w.isClosed() {
-		w.service.mu.Unlock()
+	// A missing root means the volume is unavailable. Never mark indexed
+	// entries as deleted in that case; only a live directory listing can
+	// prove an entry is gone.
+	rootInfo, err := os.Stat(root.Path)
+	if err != nil || !rootInfo.IsDir() {
 		return
 	}
-	info, statErr := os.Stat(root.Path)
-	if statErr == nil && info.IsDir() {
-		_ = w.service.replaceFolderIndex(root.folderID, root.Path)
+
+	sort.Strings(directories)
+	for _, directory := range directories {
+		info, err := os.Stat(directory)
+		if err != nil || !info.IsDir() {
+			// Removed directories are handled by refreshing their parent,
+			// which marks the whole subtree as deleted.
+			continue
+		}
+		items, err := os.ReadDir(directory)
+		if err != nil {
+			continue
+		}
+		visible := make([]os.DirEntry, 0, len(items))
+		for _, item := range items {
+			if isSyncNestInternalName(item.Name()) {
+				continue
+			}
+			visible = append(visible, item)
+		}
+		w.service.mu.Lock()
+		err = w.service.refreshDirectory(root.folderID, root.Path, directory, visible)
+		w.service.mu.Unlock()
+		if err != nil {
+			continue
+		}
 	}
-	w.service.mu.Unlock()
 
 	if w.service.folderChanged != nil {
 		w.service.folderChanged(root.registeredPath)
 	}
+	w.service.requestSync()
+}
+
+// directoryTreePaths lists every directory below path, skipping SyncNest's
+// internal state directory.
+func directoryTreePaths(rootPath string) []string {
+	directories := []string{rootPath}
+	_ = filepath.WalkDir(rootPath, func(path string, item os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == rootPath {
+				return walkErr
+			}
+			return nil
+		}
+		if !item.IsDir() || path == rootPath {
+			return nil
+		}
+		if isSyncNestInternalPath(rootPath, path) {
+			return filepath.SkipDir
+		}
+		directories = append(directories, path)
+		return nil
+	})
+	return directories
 }
 
 func (w *folderWatcher) isClosed() bool {

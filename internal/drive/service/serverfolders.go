@@ -26,7 +26,6 @@ import (
 
 const (
 	serverRequestTimeout   = 15 * time.Second
-	uploadRequestTimeout   = 30 * time.Minute
 	uploadReadBufferSize   = 256 * 1024
 	progressReportInterval = 100 * time.Millisecond
 )
@@ -57,8 +56,9 @@ type serverFolderRegistrar struct {
 }
 
 func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serverFolderRegistrar {
-	// RPC contexts bound each request. A client-wide timeout would terminate
-	// large file transfers after the short unary request deadline.
+	// Unary calls carry their own short request deadlines. The file data plane
+	// uses a separate client without an overall timeout so that a large
+	// transfer is stopped only by cancellation or an idle connection.
 	httpClient := &http.Client{}
 	registrar := newServerFolderRegistrarWithClients(
 		credentials,
@@ -71,7 +71,7 @@ func newAuthenticatedServerFolderRegistrar(credentials serverCredentials) *serve
 			return desktopv1.NewDirectoryServiceClient(connect.NewClient(transport))
 		},
 	)
-	registrar.httpClient = httpClient
+	registrar.httpClient = newFileTransferHTTPClient()
 	return registrar
 }
 
@@ -282,6 +282,76 @@ func (r *serverFolderRegistrar) DeleteEntry(ctx context.Context, folderID, entry
 	}
 }
 
+func (r *serverFolderRegistrar) LatestEntryChangeCursor(ctx context.Context, folderID string) (uint64, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return 0, err
+	}
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &desktopv1.GetEntryChangeCursorRequest{FolderId: folderID}
+	response, err := callGetEntryChangeCursor(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return 0, refreshErr
+		}
+		response, err = callGetEntryChangeCursor(requestContext, client, token, request)
+	}
+	if err != nil {
+		return 0, mapListDirectoryError(err)
+	}
+	return response.GetSequence(), nil
+}
+
+func (r *serverFolderRegistrar) MoveEntry(
+	ctx context.Context,
+	folderID, entryID string,
+	expectedRevision uint64,
+	parentID, name string,
+) (remoteDirectoryEntry, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &desktopv1.MoveEntryRequest{
+		FolderId: folderID, EntryId: entryID, ExpectedRevision: expectedRevision,
+		ParentId: parentID, Name: name,
+	}
+	response, err := callMoveEntry(requestContext, client, token, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteDirectoryEntry{}, refreshErr
+		}
+		response, err = callMoveEntry(requestContext, client, token, request)
+	}
+	switch connect.CodeOf(err) {
+	case connect.CodeAlreadyExists:
+		return remoteDirectoryEntry{}, errors.New("服务器目标位置已存在同名项目")
+	case connect.CodeNotFound:
+		return remoteDirectoryEntry{}, errors.New("服务器项目已被删除")
+	case connect.CodeAborted:
+		return remoteDirectoryEntry{}, errors.New("服务器项目已被其他客户端修改，请刷新后处理冲突")
+	case connect.CodeUnauthenticated:
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 访问令牌无效或已过期")
+	case connect.CodeUnavailable, connect.CodeDeadlineExceeded:
+		return remoteDirectoryEntry{}, errors.New("无法连接 SyncNest Server")
+	case connect.CodeInvalidArgument:
+		return remoteDirectoryEntry{}, errors.New("服务器拒绝了移动请求")
+	default:
+		if err != nil {
+			return remoteDirectoryEntry{}, errors.New("SyncNest Server 移动项目失败")
+		}
+	}
+	if response.GetEntry() == nil {
+		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回移动后的项目")
+	}
+	return remoteEntryFromProto(response.GetEntry()), nil
+}
+
 func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
@@ -375,8 +445,9 @@ func (r *serverFolderRegistrar) ListEntryChanges(ctx context.Context, folderID s
 		}
 		page.Changes = append(page.Changes, remoteEntryChange{
 			Sequence: change.GetSequence(), EntryID: change.GetEntryId(),
-			RelativePath: change.GetRelativePath(), Kind: change.GetKind(),
-			EntryKind: change.GetEntryKind(), Revision: change.GetRevision(), ChangedAt: changedAt,
+			RelativePath: change.GetRelativePath(), PreviousRelativePath: change.GetPreviousRelativePath(),
+			Kind: change.GetKind(), EntryKind: change.GetEntryKind(),
+			Revision: change.GetRevision(), ChangedAt: changedAt,
 		})
 		previousSequence = change.GetSequence()
 	}
@@ -392,16 +463,16 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 		return remoteDirectoryEntry{}, err
 	}
 
-	requestContext, cancel := context.WithTimeout(ctx, uploadRequestTimeout)
+	prepareContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
 	request := &desktopv1.PrepareDownloadRequest{FolderId: folderID, RelativePath: relativePath}
-	response, err := callPrepareDownload(requestContext, client, token, request)
+	response, err := callPrepareDownload(prepareContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
-		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		token, refreshErr := r.credentials.ForceRefresh(prepareContext)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		response, err = callPrepareDownload(requestContext, client, token, request)
+		response, err = callPrepareDownload(prepareContext, client, token, request)
 	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapDownloadError(err)
@@ -433,13 +504,13 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 	if response.GetDownloadUrl() == "" {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回下载地址")
 	}
-	written, status, err := r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
+	written, status, err := r.downloadHTTP(ctx, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
 	if status == http.StatusUnauthorized {
-		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		token, refreshErr := r.credentials.ForceRefresh(ctx)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		written, status, err = r.downloadHTTP(requestContext, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
+		written, status, err = r.downloadHTTP(ctx, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
 	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapFileHTTPError("下载文件", status, err)
@@ -816,7 +887,7 @@ func (r *serverFolderRegistrar) uploadFile(
 		return remoteDirectoryEntry{}, err
 	}
 
-	requestContext, cancel := context.WithTimeout(ctx, uploadRequestTimeout)
+	prepareContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
 	prepareRequest := &desktopv1.PrepareUploadRequest{
 		FolderId:            folderID,
@@ -830,11 +901,11 @@ func (r *serverFolderRegistrar) uploadFile(
 		ExpectedRevision:    baseline.RemoteRevision,
 		ExpectedContentHash: baseline.ContentHash,
 	}
-	prepared, err := callPrepareUpload(requestContext, client, token, prepareRequest)
+	prepared, err := callPrepareUpload(prepareContext, client, token, prepareRequest)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
-		token, err = r.credentials.ForceRefresh(requestContext)
+		token, err = r.credentials.ForceRefresh(prepareContext)
 		if err == nil {
-			prepared, err = callPrepareUpload(requestContext, client, token, prepareRequest)
+			prepared, err = callPrepareUpload(prepareContext, client, token, prepareRequest)
 		}
 	}
 	if connect.CodeOf(err) == connect.CodeAlreadyExists {
@@ -864,32 +935,38 @@ func (r *serverFolderRegistrar) uploadFile(
 		offset = 0
 	}
 	if !prepared.GetUploadSkipped() {
-		status, err := r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
+		status, err := r.uploadHTTP(ctx, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
 		if status == http.StatusUnauthorized {
-			token, refreshErr := r.credentials.ForceRefresh(requestContext)
+			token, refreshErr := r.credentials.ForceRefresh(ctx)
 			if refreshErr != nil {
 				return remoteDirectoryEntry{}, refreshErr
 			}
-			status, err = r.uploadHTTP(requestContext, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
+			status, err = r.uploadHTTP(ctx, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
 		}
 		if err != nil {
 			// Keep the resumable session for pauses, network failures, and server
 			// errors so a later attempt can continue from the stored offset. Only
 			// drop it when the server rejected the request irrecoverably.
 			if shouldAbortUpload(status, err) {
-				_ = callAbortUpload(requestContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
+				abortContext, cancelAbort := context.WithTimeout(ctx, serverRequestTimeout)
+				_ = callAbortUpload(abortContext, client, token, &desktopv1.AbortUploadRequest{UploadId: prepared.GetUploadId()})
+				cancelAbort()
 			}
 			return remoteDirectoryEntry{}, mapFileHTTPError("上传文件", status, err)
 		}
 	}
 
-	completed, err := callCompleteUpload(requestContext, client, token, &desktopv1.CompleteUploadRequest{UploadId: prepared.GetUploadId()})
+	// The streamed body may legitimately run for hours, so completion needs its
+	// own short deadline instead of reusing the prepare context.
+	completeContext, cancelComplete := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancelComplete()
+	completed, err := callCompleteUpload(completeContext, client, token, &desktopv1.CompleteUploadRequest{UploadId: prepared.GetUploadId()})
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
-		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		token, refreshErr := r.credentials.ForceRefresh(completeContext)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		completed, err = callCompleteUpload(requestContext, client, token, &desktopv1.CompleteUploadRequest{UploadId: prepared.GetUploadId()})
+		completed, err = callCompleteUpload(completeContext, client, token, &desktopv1.CompleteUploadRequest{UploadId: prepared.GetUploadId()})
 	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapUploadError(err)
@@ -1058,6 +1135,18 @@ func callListEntryChanges(ctx context.Context, client desktopv1.DesktopServiceCl
 	requestContext, callInfo := connect.NewClientContext(ctx)
 	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
 	return client.ListEntryChanges(requestContext, request)
+}
+
+func callGetEntryChangeCursor(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.GetEntryChangeCursorRequest) (*desktopv1.GetEntryChangeCursorResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.GetEntryChangeCursor(requestContext, request)
+}
+
+func callMoveEntry(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.MoveEntryRequest) (*desktopv1.MoveEntryResponse, error) {
+	requestContext, callInfo := connect.NewClientContext(ctx)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	return client.MoveEntry(requestContext, request)
 }
 
 func callPrepareUpload(ctx context.Context, client desktopv1.DesktopServiceClient, token string, request *desktopv1.PrepareUploadRequest) (*desktopv1.PrepareUploadResponse, error) {

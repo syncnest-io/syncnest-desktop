@@ -23,6 +23,7 @@ export type {
     Folder,
     MoveEntryResult,
     ServerStatus,
+    SyncStatus,
     TransferRecord,
     UpdateStatus,
     UploadResult

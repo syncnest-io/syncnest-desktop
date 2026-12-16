@@ -48,6 +48,8 @@ type folderRegistrar interface {
 	DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error
 	DeleteEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64) error
 	ListEntryChanges(ctx context.Context, folderID string, afterSequence uint64) (remoteEntryChangesPage, error)
+	LatestEntryChangeCursor(ctx context.Context, folderID string) (uint64, error)
+	MoveEntry(ctx context.Context, folderID, entryID string, expectedRevision uint64, parentID, name string) (remoteDirectoryEntry, error)
 	ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error)
 	UploadEntry(ctx context.Context, folderID, relativeParentPath, path string, includeHidden bool, baselines map[string]entrySyncBaseline, progress transferProgress, limiter *bandwidthLimiter) (*UploadResult, error)
 	DownloadFile(ctx context.Context, folderID, relativePath string, destination io.Writer, offset int64, progress transferProgress, limiter *bandwidthLimiter) (remoteDirectoryEntry, error)
@@ -85,6 +87,14 @@ type FolderService struct {
 	syncHiddenFiles   atomic.Bool
 	transferTasksMu   sync.Mutex
 	transferTasks     map[string]context.CancelFunc
+
+	autoSyncEnabled  atomic.Bool
+	autoSyncWake     chan struct{}
+	autoSyncStop     chan struct{}
+	autoSyncStopOnce sync.Once
+	autoSyncCycleMu  sync.Mutex
+	autoSyncStatusMu sync.Mutex
+	autoSyncStatus   model.SyncStatus
 }
 
 var _ drive.Service = (*FolderService)(nil)
@@ -134,6 +144,7 @@ func New(i do.Injector) (*FolderService, error) {
 		return nil, err
 	}
 	service.remote = newAuthenticatedServerFolderRegistrar(credentials)
+	service.startAutoSync()
 	return service, nil
 }
 
@@ -170,7 +181,10 @@ func newFolderServiceWithDAOs(app *application.App, folders drive.FolderDAO, ent
 		app: app, folders: newFolderStore(folders), entries: newFileEntryStore(entries),
 		transfers:       newTransferStore(transfers),
 		uploadBandwidth: &bandwidthLimiter{}, downloadBandwidth: &bandwidthLimiter{},
-		transferTasks: make(map[string]context.CancelFunc),
+		transferTasks:  make(map[string]context.CancelFunc),
+		autoSyncWake:   make(chan struct{}, 1),
+		autoSyncStop:   make(chan struct{}),
+		autoSyncStatus: model.SyncStatus{State: syncStateDisabled, Message: "已关闭"},
 	}, nil
 }
 
@@ -264,6 +278,7 @@ func (s *FolderService) start() error {
 }
 
 func (s *FolderService) close() {
+	s.stopAutoSync()
 	if s.watcher != nil {
 		s.watcher.close()
 	}
@@ -301,6 +316,74 @@ func (s *FolderService) markFolderEntriesDeleted(folderID int64) error {
 		return err
 	}
 	return s.folders.SetIndexedAt(folderID, indexedAt)
+}
+
+// refreshSubtrees refreshes the index for the given paths and, for
+// directories, every directory beneath them. Batch file operations use it to
+// index exactly the content they moved or copied.
+func (s *FolderService) refreshSubtrees(folderID int64, resolvedRoot string, roots []string) error {
+	for _, root := range roots {
+		info, err := os.Stat(root)
+		if err != nil || !info.IsDir() {
+			if err := s.refreshParents(folderID, resolvedRoot, filepath.Dir(root)); err != nil {
+				return err
+			}
+			continue
+		}
+		err = filepath.WalkDir(root, func(path string, item os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if path == root {
+					return walkErr
+				}
+				return nil
+			}
+			if !item.IsDir() {
+				return nil
+			}
+			if path != root && isSyncNestInternalPath(root, path) {
+				return filepath.SkipDir
+			}
+			items, err := os.ReadDir(path)
+			if err != nil {
+				return nil
+			}
+			items = withoutSyncNestInternalEntries(items)
+			return s.refreshDirectory(folderID, resolvedRoot, path, items)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refreshParents refreshes the index of the given directories only. Batch file
+// operations use it instead of rescanning the entire registered tree.
+func (s *FolderService) refreshParents(folderID int64, resolvedRoot string, directories ...string) error {
+	seen := make(map[string]struct{}, len(directories))
+	for _, directory := range directories {
+		if directory == "" {
+			continue
+		}
+		directory = filepath.Clean(directory)
+		if _, exists := seen[directory]; exists {
+			continue
+		}
+		seen[directory] = struct{}{}
+		info, err := os.Stat(directory)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		items, err := os.ReadDir(directory)
+		if err != nil {
+			return fmt.Errorf("读取目录内容: %w", err)
+		}
+		items = withoutSyncNestInternalEntries(items)
+		if err := s.refreshDirectory(folderID, resolvedRoot, directory, items); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // OpenInFileManager opens a registered root or one of its entries in the system file manager.
@@ -478,13 +561,6 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	if err != nil {
 		return nil, fmt.Errorf("读取根文件夹: %w", err)
 	}
-	if remote != nil && registeredFolder.RemoteFolderID != "" {
-		registeredFolder, err = s.applyRemoteEntryChanges(registeredFolder, folderID, resolvedRoot)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	s.mu.Lock()
 	registeredFolder, folderID, err = s.folders.FindFolder(rootPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -593,114 +669,488 @@ func (s *FolderService) ListDirectory(rootPath, path string) (*DirectoryListing,
 	return &DirectoryListing{Path: resolvedPath, Local: localDirectory, Entries: entries}, nil
 }
 
-func (s *FolderService) applyRemoteEntryChanges(folder Folder, folderID int64, resolvedRoot string) (Folder, error) {
+type remoteChangeStats struct {
+	Processed int
+	Changed   int
+	Conflicts int
+}
+
+type remoteChangeOutcome struct {
+	changed  bool
+	conflict bool
+}
+
+// applyRemoteEntryChanges consumes the server change log for a mounted folder
+// and reconciles the local index/disk with it. It advances the stored cursor as
+// it goes so that a process restart resumes from the last applied change.
+func (s *FolderService) applyRemoteEntryChanges(rootPath string) (remoteChangeStats, error) {
 	s.remoteChangeMu.Lock()
 	defer s.remoteChangeMu.Unlock()
 
 	s.mu.Lock()
-	currentFolder, currentFolderID, err := s.folders.FindFolder(filepath.Clean(folder.Path))
+	folder, folderID, err := s.folders.FindFolder(filepath.Clean(rootPath))
 	remote := s.remote
 	s.mu.Unlock()
 	if err != nil {
-		return folder, err
+		return remoteChangeStats{}, err
 	}
-	if remote == nil || currentFolder.RemoteFolderID == "" {
-		return currentFolder, nil
+	if remote == nil || folder.RemoteFolderID == "" {
+		return remoteChangeStats{}, nil
 	}
-	folder = currentFolder
-	folderID = currentFolderID
+	resolvedRoot, err := filepath.EvalSymlinks(folder.Path)
+	if err != nil {
+		return remoteChangeStats{}, fmt.Errorf("读取根文件夹: %w", err)
+	}
+
+	stats := remoteChangeStats{}
 	cursor := folder.RemoteChangeCursor
 	for {
 		page, err := remote.ListEntryChanges(context.Background(), folder.RemoteFolderID, cursor)
 		if err != nil {
-			return folder, err
+			return stats, err
 		}
 		s.mu.Lock()
 		for _, change := range page.Changes {
-			if err := s.applyRemoteEntryChange(folderID, resolvedRoot, change); err != nil {
+			outcome, applyErr := s.applyRemoteEntryChange(folderID, resolvedRoot, change)
+			if applyErr != nil {
 				s.mu.Unlock()
-				return folder, err
+				return stats, applyErr
+			}
+			stats.Processed++
+			if outcome.changed {
+				stats.Changed++
+			}
+			if outcome.conflict {
+				stats.Conflicts++
 			}
 		}
 		if page.NextSequence < cursor || (page.HasMore && page.NextSequence == cursor) {
 			s.mu.Unlock()
-			return folder, errors.New("SyncNest Server 返回了无效的变更游标")
+			return stats, errors.New("SyncNest Server 返回了无效的变更游标")
 		}
 		if page.NextSequence != cursor {
 			if err := s.folders.SetRemoteChangeCursor(folderID, page.NextSequence); err != nil {
 				s.mu.Unlock()
-				return folder, err
+				return stats, err
 			}
 			cursor = page.NextSequence
-			folder.RemoteChangeCursor = cursor
 		}
 		s.mu.Unlock()
 		if !page.HasMore {
-			return folder, nil
+			return stats, nil
 		}
 	}
 }
 
-func (s *FolderService) applyRemoteEntryChange(folderID int64, resolvedRoot string, change remoteEntryChange) error {
-	if change.Kind != "deleted" || (change.EntryKind != "file" && change.EntryKind != "directory") ||
-		change.EntryID == "" || change.Revision == 0 {
-		return errors.New("SyncNest Server 返回了不支持的条目变更")
+func (s *FolderService) applyRemoteEntryChange(folderID int64, resolvedRoot string, change remoteEntryChange) (remoteChangeOutcome, error) {
+	if change.EntryKind != "file" && change.EntryKind != "directory" {
+		return remoteChangeOutcome{}, errors.New("SyncNest Server 返回了不支持的条目变更")
 	}
-	relativePath := pathpkg.Clean(change.RelativePath)
-	if relativePath == "." || relativePath == ".." || pathpkg.IsAbs(relativePath) ||
-		strings.HasPrefix(relativePath, "../") || strings.ContainsRune(relativePath, '\\') {
-		return errors.New("SyncNest Server 返回了无效的删除路径")
+	if change.EntryID == "" || change.Revision == 0 {
+		return remoteChangeOutcome{}, errors.New("SyncNest Server 返回了不支持的条目变更")
+	}
+	switch change.Kind {
+	case "created", "updated":
+		return s.applyRemoteEntryUpsert(folderID, resolvedRoot, change)
+	case "moved":
+		return s.applyRemoteEntryMove(folderID, resolvedRoot, change)
+	case "deleted":
+		return s.applyRemoteEntryDeletion(folderID, resolvedRoot, change)
+	default:
+		return remoteChangeOutcome{}, errors.New("SyncNest Server 返回了不支持的条目变更")
+	}
+}
+
+func (s *FolderService) applyRemoteEntryUpsert(folderID int64, resolvedRoot string, change remoteEntryChange) (remoteChangeOutcome, error) {
+	relativePath, err := normalizeRemoteEntryPath(change.RelativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
 	}
 	if isSyncNestInternalRelativePath(relativePath) {
-		return nil
+		return remoteChangeOutcome{}, nil
 	}
-	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(relativePath))
-	if !pathWithinRoot(resolvedRoot, localPath) {
-		return errors.New("SyncNest Server 返回了同步根目录之外的删除路径")
+	localPath, err := resolveRemoteChangePath(resolvedRoot, relativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
 	}
 
 	baseline, entryType, found, err := s.entries.ActiveEntrySyncBaseline(folderID, relativePath)
 	if err != nil {
-		return err
+		return remoteChangeOutcome{}, err
+	}
+	info, statErr := os.Lstat(localPath)
+	localExists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return remoteChangeOutcome{}, fmt.Errorf("检查远程条目: %w", statErr)
+	}
+	localIsDirectory := localExists && info.IsDir()
+
+	if found {
+		if baseline.RemoteEntryID != change.EntryID || entryType != change.EntryKind {
+			// A different remote entry now occupies a path we already track.
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return remoteChangeOutcome{}, err
+			}
+			return remoteChangeOutcome{conflict: true}, nil
+		}
+		if baseline.RemoteRevision >= change.Revision {
+			// Replay or stale record: identity already matches, nothing to do.
+			return remoteChangeOutcome{}, nil
+		}
+		if change.EntryKind == "directory" {
+			if localExists && !localIsDirectory {
+				if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+					return remoteChangeOutcome{}, err
+				}
+				return remoteChangeOutcome{conflict: true}, nil
+			}
+			if err := s.entries.SetRemoteEntryRevision(folderID, relativePath, change.Revision); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return remoteChangeOutcome{}, nil
+				}
+				return remoteChangeOutcome{}, err
+			}
+			return remoteChangeOutcome{changed: true}, nil
+		}
+		// File revision advanced. Only schedule an overwrite when the local copy
+		// still matches the last synchronized baseline.
+		if !localExists {
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "download"); err != nil {
+				return remoteChangeOutcome{}, err
+			}
+			return remoteChangeOutcome{changed: true}, nil
+		}
+		if !info.Mode().IsRegular() || baseline.ContentHash == "" {
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return remoteChangeOutcome{}, err
+			}
+			return remoteChangeOutcome{conflict: true}, nil
+		}
+		contentHash, err := hashFile(localPath)
+		if err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		if contentHash != baseline.ContentHash {
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return remoteChangeOutcome{}, err
+			}
+			return remoteChangeOutcome{conflict: true}, nil
+		}
+		if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "download"); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		return remoteChangeOutcome{changed: true}, nil
+	}
+
+	if localExists {
+		// The path holds a local item that is not tied to this remote entry.
+		// Record the remote identity but never overwrite the local content.
+		if err := s.entries.EnsureRemoteEntryPlaceholder(folderID, relativePath, change.EntryKind, change.EntryID, change.Revision, 0, ""); err != nil && !errors.Is(err, ErrRemotePathConflict) {
+			return remoteChangeOutcome{}, err
+		}
+		if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		return remoteChangeOutcome{conflict: true}, nil
+	}
+
+	if err := s.entries.EnsureRemoteEntryPlaceholder(folderID, relativePath, change.EntryKind, change.EntryID, change.Revision, 0, ""); err != nil {
+		if errors.Is(err, ErrRemotePathConflict) {
+			if statusErr := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); statusErr != nil {
+				return remoteChangeOutcome{}, statusErr
+			}
+			return remoteChangeOutcome{conflict: true}, nil
+		}
+		return remoteChangeOutcome{}, err
+	}
+	if change.EntryKind == "directory" {
+		if err := s.entries.SetRemoteEntryRevision(folderID, relativePath, change.Revision); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return remoteChangeOutcome{}, err
+			}
+		}
+	}
+	return remoteChangeOutcome{changed: true}, nil
+}
+
+func (s *FolderService) applyRemoteEntryMove(folderID int64, resolvedRoot string, change remoteEntryChange) (remoteChangeOutcome, error) {
+	relativePath, err := normalizeRemoteEntryPath(change.RelativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+	previousPath, err := normalizeRemoteEntryPath(change.PreviousRelativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+	if isSyncNestInternalRelativePath(relativePath) || isSyncNestInternalRelativePath(previousPath) {
+		return remoteChangeOutcome{}, nil
+	}
+	if relativePath == previousPath {
+		return remoteChangeOutcome{}, nil
+	}
+	newLocalPath, err := resolveRemoteChangePath(resolvedRoot, relativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+	previousLocalPath, err := resolveRemoteChangePath(resolvedRoot, previousPath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+
+	// Idempotency: the entry already lives at its destination.
+	newBaseline, newType, newFound, err := s.entries.ActiveEntrySyncBaseline(folderID, relativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+	if newFound {
+		if newBaseline.RemoteEntryID == change.EntryID && newType == change.EntryKind {
+			if newBaseline.RemoteRevision < change.Revision {
+				if err := s.entries.SetRemoteEntryRevision(folderID, relativePath, change.Revision); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return remoteChangeOutcome{}, err
+				}
+			}
+			return remoteChangeOutcome{}, nil
+		}
+		if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		return remoteChangeOutcome{conflict: true}, nil
+	}
+
+	previousBaseline, previousType, previousFound, err := s.entries.ActiveEntrySyncBaseline(folderID, previousPath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+	if !previousFound || previousBaseline.RemoteEntryID != change.EntryID || previousType != change.EntryKind {
+		// The entry was never materialized on this device. Surface it at the new
+		// path without touching any unrelated local item.
+		if _, statErr := os.Lstat(newLocalPath); statErr == nil {
+			_ = s.entries.EnsureRemoteEntryPlaceholder(folderID, relativePath, change.EntryKind, change.EntryID, change.Revision, 0, "")
+			if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+				return remoteChangeOutcome{}, err
+			}
+			return remoteChangeOutcome{conflict: true}, nil
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return remoteChangeOutcome{}, fmt.Errorf("检查远程移动目标: %w", statErr)
+		}
+		if err := s.entries.EnsureRemoteEntryPlaceholder(folderID, relativePath, change.EntryKind, change.EntryID, change.Revision, 0, ""); err != nil {
+			if errors.Is(err, ErrRemotePathConflict) {
+				if statusErr := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); statusErr != nil {
+					return remoteChangeOutcome{}, statusErr
+				}
+				return remoteChangeOutcome{conflict: true}, nil
+			}
+			return remoteChangeOutcome{}, err
+		}
+		if change.EntryKind == "directory" {
+			if err := s.entries.SetRemoteEntryRevision(folderID, relativePath, change.Revision); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return remoteChangeOutcome{}, err
+			}
+		}
+		return remoteChangeOutcome{changed: true}, nil
+	}
+
+	_, statErr := os.Lstat(previousLocalPath)
+	previousExists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return remoteChangeOutcome{}, fmt.Errorf("检查远程移动源: %w", statErr)
+	}
+	if previousExists {
+		unchanged, err := s.baselineSubtreeUnchanged(folderID, resolvedRoot, previousPath, change.EntryKind, previousBaseline)
+		if err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		if !unchanged {
+			if err := s.entries.SetEntrySyncStatus(folderID, previousPath, "conflict"); err != nil {
+				return remoteChangeOutcome{}, err
+			}
+			return remoteChangeOutcome{conflict: true}, nil
+		}
+	}
+	if _, statErr := os.Lstat(newLocalPath); statErr == nil {
+		if err := s.entries.SetEntrySyncStatus(folderID, previousPath, "conflict"); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		return remoteChangeOutcome{conflict: true}, nil
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return remoteChangeOutcome{}, fmt.Errorf("检查远程移动目标: %w", statErr)
+	}
+
+	renamed := false
+	if previousExists {
+		if err := os.MkdirAll(filepath.Dir(newLocalPath), 0o755); err != nil {
+			return remoteChangeOutcome{}, fmt.Errorf("创建远程移动目标目录: %w", err)
+		}
+		if err := os.Rename(previousLocalPath, newLocalPath); err != nil {
+			return remoteChangeOutcome{}, fmt.Errorf("应用其他客户端的移动: %w", err)
+		}
+		renamed = true
+	}
+	if err := s.entries.MoveEntrySubtree(folderID, previousPath, relativePath, change.EntryID, change.Revision); err != nil {
+		if renamed {
+			_ = os.Rename(newLocalPath, previousLocalPath)
+		}
+		if errors.Is(err, ErrRemotePathConflict) {
+			if statusErr := s.entries.SetEntrySyncStatus(folderID, previousPath, "conflict"); statusErr != nil {
+				return remoteChangeOutcome{}, statusErr
+			}
+			return remoteChangeOutcome{conflict: true}, nil
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return remoteChangeOutcome{}, nil
+		}
+		return remoteChangeOutcome{}, err
+	}
+	if !previousExists && change.EntryKind == "file" {
+		if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "download"); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+	}
+	return remoteChangeOutcome{changed: true}, nil
+}
+
+func (s *FolderService) applyRemoteEntryDeletion(folderID int64, resolvedRoot string, change remoteEntryChange) (remoteChangeOutcome, error) {
+	relativePath, err := normalizeRemoteEntryPath(change.RelativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+	if isSyncNestInternalRelativePath(relativePath) {
+		return remoteChangeOutcome{}, nil
+	}
+	localPath, err := resolveRemoteChangePath(resolvedRoot, relativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
+	}
+
+	baseline, entryType, found, err := s.entries.ActiveEntrySyncBaseline(folderID, relativePath)
+	if err != nil {
+		return remoteChangeOutcome{}, err
 	}
 	// A retained tombstone can predate this mount or a delete-and-recreate at
-	// the same path. Stable entry IDs prevent it from touching the new file.
+	// the same path. Stable entry IDs prevent it from touching the new entry.
 	if !found || baseline.RemoteEntryID != change.EntryID {
-		return nil
+		return remoteChangeOutcome{}, nil
 	}
-	conflict := func() error {
-		return s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict")
+	conflict := func() (remoteChangeOutcome, error) {
+		if err := s.entries.SetEntrySyncStatus(folderID, relativePath, "conflict"); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		return remoteChangeOutcome{conflict: true}, nil
 	}
 	if baseline.RemoteRevision != change.Revision || entryType != change.EntryKind {
 		return conflict()
 	}
+
 	if change.EntryKind == "directory" {
-		// Directory deletion needs a subtree-wide baseline. Preserve it until
-		// descendant revisions can be validated atomically by the server.
-		return conflict()
+		unchanged, err := s.baselineSubtreeUnchanged(folderID, resolvedRoot, relativePath, "directory", baseline)
+		if err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		if !unchanged {
+			return conflict()
+		}
+		if err := os.RemoveAll(localPath); err != nil {
+			return remoteChangeOutcome{}, fmt.Errorf("应用其他客户端的删除: %w", err)
+		}
+		if err := s.entries.RemoveRemoteDeletedEntry(folderID, relativePath, true); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		return remoteChangeOutcome{changed: true}, nil
 	}
 
-	info, err := os.Lstat(localPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return s.entries.RemoveRemoteDeletedEntry(folderID, relativePath, false)
+	info, statErr := os.Lstat(localPath)
+	if errors.Is(statErr, os.ErrNotExist) {
+		if err := s.entries.RemoveRemoteDeletedEntry(folderID, relativePath, false); err != nil {
+			return remoteChangeOutcome{}, err
+		}
+		return remoteChangeOutcome{changed: true}, nil
 	}
-	if err != nil {
-		return fmt.Errorf("检查远程已删除文件: %w", err)
+	if statErr != nil {
+		return remoteChangeOutcome{}, fmt.Errorf("检查远程已删除文件: %w", statErr)
 	}
 	if !info.Mode().IsRegular() || baseline.ContentHash == "" {
 		return conflict()
 	}
 	contentHash, err := hashFile(localPath)
 	if err != nil {
-		return err
+		return remoteChangeOutcome{}, err
 	}
 	if contentHash != baseline.ContentHash {
 		return conflict()
 	}
 	if err := os.Remove(localPath); err != nil {
-		return fmt.Errorf("应用其他客户端的删除: %w", err)
+		return remoteChangeOutcome{}, fmt.Errorf("应用其他客户端的删除: %w", err)
 	}
-	return s.entries.RemoveRemoteDeletedEntry(folderID, relativePath, false)
+	if err := s.entries.RemoveRemoteDeletedEntry(folderID, relativePath, false); err != nil {
+		return remoteChangeOutcome{}, err
+	}
+	return remoteChangeOutcome{changed: true}, nil
+}
+
+// baselineSubtreeUnchanged reports whether a tracked entry (and, for a
+// directory, every file beneath it) still matches the last synchronized hash.
+func (s *FolderService) baselineSubtreeUnchanged(
+	folderID int64,
+	resolvedRoot, relativePath, entryKind string,
+	baseline entrySyncBaseline,
+) (bool, error) {
+	if entryKind == "file" {
+		return localBaselineUnchanged(resolvedRoot, relativePath, baseline.ContentHash)
+	}
+	entries, err := s.entries.SubtreeBaselines(folderID, relativePath)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.entryType != "file" {
+			continue
+		}
+		unchanged, err := localBaselineUnchanged(resolvedRoot, entry.relativePath, entry.contentHash)
+		if err != nil {
+			return false, err
+		}
+		if !unchanged {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func localBaselineUnchanged(resolvedRoot, relativePath, contentHash string) (bool, error) {
+	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(relativePath))
+	info, err := os.Lstat(localPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || contentHash == "" {
+		return false, nil
+	}
+	current, err := hashFile(localPath)
+	if err != nil {
+		return false, err
+	}
+	return current == contentHash, nil
+}
+
+func normalizeRemoteEntryPath(raw string) (string, error) {
+	cleaned := pathpkg.Clean(strings.TrimSpace(raw))
+	if cleaned == "" || cleaned == "." || cleaned == ".." ||
+		pathpkg.IsAbs(cleaned) || strings.HasPrefix(cleaned, "../") ||
+		strings.ContainsRune(cleaned, '\\') || strings.ContainsRune(cleaned, 0) {
+		return "", errors.New("SyncNest Server 返回了无效的条目路径")
+	}
+	return cleaned, nil
+}
+
+func resolveRemoteChangePath(resolvedRoot, relativePath string) (string, error) {
+	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(relativePath))
+	if !pathWithinRoot(resolvedRoot, localPath) {
+		return "", errors.New("SyncNest Server 返回了同步根目录之外的条目路径")
+	}
+	return localPath, nil
 }
 
 func resolveBrowsableDirectory(registeredRoot, resolvedRoot, requestedPath string) (string, bool, error) {
@@ -1353,12 +1803,13 @@ func (s *FolderService) downloadEntry(ctx context.Context, rootPath, path string
 	_ = os.RemoveAll(stagingDirectory)
 	_ = os.Remove(filepath.Dir(stagingDirectory))
 
-	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
-		return nil, err
-	}
 	if err := s.saveDownloadBaselines(folderID, resolvedRoot, root); err != nil {
 		return nil, err
 	}
+	if err := s.entries.EnsureIndexedDirectories(folderID, root.RelativePath); err != nil {
+		return nil, err
+	}
+	_ = s.folders.SetIndexedAt(folderID, time.Now().UTC().Format(time.RFC3339Nano))
 	return result, nil
 }
 
@@ -1679,23 +2130,26 @@ func (s *FolderService) emitTransferProgress(direction, rootPath, relativePath s
 	})
 }
 
+// saveDownloadBaselines records the synchronized baseline for every node the
+// download materialized. It only touches the downloaded subtree instead of
+// rescanning the whole registered folder.
 func (s *FolderService) saveDownloadBaselines(folderID int64, resolvedRoot string, node *downloadNode) error {
 	localPath := filepath.Join(resolvedRoot, filepath.FromSlash(node.RelativePath))
 	info, err := os.Stat(localPath)
 	if err != nil {
 		return fmt.Errorf("读取已下载项目: %w", err)
 	}
-	if !node.Remote.IsDirectory {
-		if err := s.entries.UpdateEntryHash(folderID, node.RelativePath, node.Remote.ContentHash); err != nil {
-			return err
-		}
+	entryType := "file"
+	if node.Remote.IsDirectory {
+		entryType = "directory"
 	}
-	if err := s.entries.SaveEntrySyncBaseline(
+	if err := s.entries.SaveDownloadedEntry(
 		folderID,
 		node.RelativePath,
+		entryType,
+		node.Remote.ContentHash,
 		node.Remote.ID,
 		node.Remote.Revision,
-		node.Remote.ContentHash,
 		info.Size(),
 		info.ModTime().Format(time.RFC3339Nano),
 	); err != nil {
@@ -1769,11 +2223,17 @@ func (s *FolderService) RenameEntry(rootPath, path, name string) error {
 	if err := os.Rename(resolvedPath, targetPath); err != nil {
 		return fmt.Errorf("重命名项目: %w", err)
 	}
-	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+	refreshIndex := func() error {
+		if err := s.refreshParents(folderID, resolvedRoot, filepath.Dir(resolvedPath), filepath.Dir(targetPath)); err != nil {
+			return err
+		}
+		return s.refreshSubtrees(folderID, resolvedRoot, []string{targetPath})
+	}
+	if err := refreshIndex(); err != nil {
 		if rollbackErr := os.Rename(targetPath, resolvedPath); rollbackErr != nil {
 			return fmt.Errorf("更新索引失败: %v; 回滚名称失败: %w", err, rollbackErr)
 		}
-		_ = s.replaceFolderIndex(folderID, resolvedRoot)
+		_ = refreshIndex()
 		return fmt.Errorf("更新索引失败，名称已回滚: %w", err)
 	}
 	return nil
@@ -1820,11 +2280,23 @@ func (s *FolderService) MoveEntries(rootPath string, sourcePaths []string, desti
 		}
 		moved = append(moved, item)
 	}
-	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+	parents := make([]string, 0, len(moves))
+	targets := make([]string, 0, len(moves))
+	for _, item := range moves {
+		parents = append(parents, filepath.Dir(item.source), filepath.Dir(item.target))
+		targets = append(targets, item.target)
+	}
+	refreshIndex := func() error {
+		if err := s.refreshParents(folderID, resolvedRoot, parents...); err != nil {
+			return err
+		}
+		return s.refreshSubtrees(folderID, resolvedRoot, targets)
+	}
+	if err := refreshIndex(); err != nil {
 		if rollbackErr := rollback(); rollbackErr != nil {
 			return nil, fmt.Errorf("更新索引失败: %v; 回滚失败: %w", err, rollbackErr)
 		}
-		_ = s.replaceFolderIndex(folderID, resolvedRoot)
+		_ = refreshIndex()
 		return nil, fmt.Errorf("更新索引失败，移动已回滚: %w", err)
 	}
 	return &MoveEntryResult{Moved: true}, nil
@@ -1895,9 +2367,13 @@ func (s *FolderService) copyEntries(
 		}
 		copied = append(copied, item)
 	}
-	if err := s.replaceFolderIndex(folderID, resolvedRoot); err != nil {
+	targets := make([]string, 0, len(copied))
+	for _, item := range copied {
+		targets = append(targets, item.target)
+	}
+	if err := s.refreshSubtrees(folderID, resolvedRoot, targets); err != nil {
 		cleanup()
-		_ = s.replaceFolderIndex(folderID, resolvedRoot)
+		_ = s.refreshSubtrees(folderID, resolvedRoot, targets)
 		return nil, fmt.Errorf("更新索引失败，%s内容已清理: %w", operation, err)
 	}
 	return &MoveEntryResult{Moved: true}, nil

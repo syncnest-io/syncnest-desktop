@@ -195,11 +195,10 @@ const updateAvailableEvent = 'syncnest:update-available'
 const transferProgressEvent = 'syncnest:transfer-progress'
 const openSettingsEvent = 'syncnest:open-settings'
 const autoSyncToggledEvent = 'syncnest:auto-sync-toggled'
+const autoSyncStatusEvent = 'syncnest:auto-sync-status'
 const serverCheckIntervalMS = 30_000
 const serverCheckRetryMS = 1_500
 const serverCheckMaxAttempts = 2
-const autoSyncIntervalMS = 30_000
-const autoSyncChangeDelayMS = 500
 const defaultTransferConcurrency = 3
 const maxTransferConcurrency = 8
 const defaultTransferSpeedLimitKB = 128
@@ -1194,7 +1193,6 @@ function App() {
   const loadedDirectory = useRef('')
   const fileBrowserRef = useRef<HTMLElement | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
-  const autoSyncActive = useRef(false)
   const scheduledTransfers = useRef(new Set<string>())
   const uploadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.uploadConcurrency)))
   const downloadLimiter = useRef(new TransferLimiter(storedTransferConcurrency(preferences.downloadConcurrency)))
@@ -1348,8 +1346,6 @@ function App() {
         total + (item.state === 'error' ? 100 : transferItemPercent(item))
       ), 0) / transferQueue.length
   const pasteAvailable = Boolean(entryClipboard) || systemClipboardHasFiles
-  const mountedFolderPaths = folders.filter((folder) => folder.mounted && folder.available).map((folder) => folder.path)
-  const mountedFolderPathsKey = mountedFolderPaths.join('\0')
   const orderedFolders = useMemo(() => {
     if (folderOrder.length === 0) return folders
     const positions = new Map(folderOrder.map((key, index) => [key, index]))
@@ -1531,6 +1527,7 @@ function App() {
   useEffect(() => {
     window.localStorage.setItem(preferences.autoSync, String(autoSyncEnabled))
     void SystemService.SetAutoSyncEnabled(autoSyncEnabled)
+    void FolderService.SetAutoSyncEnabled(autoSyncEnabled)
   }, [autoSyncEnabled])
 
   useEffect(() => {
@@ -1653,119 +1650,46 @@ function App() {
   }), [])
 
   useEffect(() => {
-    if (!autoSyncEnabled) {
-      setAutoSyncMessage('已关闭')
-      setAutoSyncError('')
-      setAutoSyncing(false)
-      return
-    }
-    if (!authSession || serverConnection !== 'online') {
-      setAutoSyncMessage('等待服务器')
-      setAutoSyncing(false)
-      return
-    }
-
-    if (mountedFolderPaths.length === 0) {
-      setAutoSyncMessage('等待关联文件夹')
-      setAutoSyncError('')
-      setAutoSyncing(false)
-      return
-    }
-
-    let cancelled = false
-    const synchronize = async () => {
-      if (autoSyncActive.current) return
-      autoSyncActive.current = true
-      setAutoSyncing(true)
-      setAutoSyncMessage('正在同步')
-      setAutoSyncError('')
-      let changed = 0
-      let conflicts = 0
-      const failures: string[] = []
-      const visited = new Set<string>()
-
-      const synchronizeDirectory = async (
-        rootPath: string,
-        path: string,
-        uploads: DirectoryEntry[],
-        downloads: DirectoryEntry[],
-      ): Promise<void> => {
-        const directoryKey = `${rootPath}\0${path}`
-        if (cancelled || visited.has(directoryKey)) return
-        visited.add(directoryKey)
-
-        let directoryEntries: DirectoryEntry[] = []
-        try {
-          directoryEntries = (await FolderService.ListDirectory(rootPath, path))?.entries ?? []
-        } catch (reason) {
-          failures.push(reason instanceof Error ? reason.message : '读取同步目录失败')
+    const applyStatus = (payload: unknown) => {
+      const status = payload as {
+        state?: unknown
+        message?: unknown
+        error?: unknown
+        changed?: unknown
+      } | null
+      if (!status || typeof status.state !== 'string') return
+      const message = typeof status.message === 'string' ? status.message : ''
+      const error = typeof status.error === 'string' ? status.error : ''
+      const changed = typeof status.changed === 'number' ? status.changed : 0
+      const active = status.state === 'scanning' || status.state === 'syncing'
+      setAutoSyncing(active)
+      switch (status.state) {
+        case 'disabled':
+          setAutoSyncMessage('已关闭')
+          setAutoSyncError('')
           return
-        }
-        for (const entry of directoryEntries) {
-          if (cancelled) return
-          if (isSyncNestInternalEntry(rootPath, entry)) continue
-          if (!syncHiddenFiles && isHiddenEntry(entry)) continue
-          if (entry.syncStatus === 'upload' && entry.local) {
-            uploads.push(entry)
-          } else if (entry.syncStatus === 'download') {
-            downloads.push(entry)
-          } else if (entry.syncStatus === 'conflict') {
-            conflicts += 1
-          } else if (entry.isDirectory) {
-            await synchronizeDirectory(rootPath, entry.path, uploads, downloads)
-          }
-        }
-      }
-
-      try {
-        for (const rootPath of mountedFolderPaths) {
-          if (cancelled) break
-          const uploads: DirectoryEntry[] = []
-          const downloads: DirectoryEntry[] = []
-          await synchronizeDirectory(rootPath, rootPath, uploads, downloads)
-          if (cancelled) break
-          const results = await Promise.all([
-            transferEntries(rootPath, uploads, 'upload', false),
-            transferEntries(rootPath, downloads, 'download', false),
-          ])
-          for (const result of results) {
-            changed += result.transferred
-            failures.push(...result.failures)
-          }
-        }
-        if (cancelled) return
-        if (failures.length > 0) {
+        case 'error':
           setAutoSyncMessage('同步失败')
-          setAutoSyncError(failures[0])
-        } else if (conflicts > 0) {
-          setAutoSyncMessage(`${conflicts} 项冲突`)
-          setAutoSyncError('冲突项目需要手动处理')
-        } else if (changed > 0) {
-          setAutoSyncMessage(`已同步 ${changed} 项`)
-          setReloadKey((key) => key + 1)
-        } else {
-          setAutoSyncMessage('已是最新')
-        }
-      } finally {
-        autoSyncActive.current = false
-        if (!cancelled) setAutoSyncing(false)
+          setAutoSyncError(error || message)
+          return
+        case 'scanning':
+        case 'syncing':
+          setAutoSyncMessage(message || '正在同步')
+          setAutoSyncError('')
+          return
+        default:
+          setAutoSyncMessage(message || '已是最新')
+          setAutoSyncError(error)
+          if (changed > 0) {
+            setReloadKey((key) => key + 1)
+          }
       }
     }
 
-    void synchronize()
-    const interval = window.setInterval(() => void synchronize(), autoSyncIntervalMS)
-    let changeTimer: number | undefined
-    const stopWatchingChanges = Events.On(folderContentsChangedEvent, () => {
-      window.clearTimeout(changeTimer)
-      changeTimer = window.setTimeout(() => void synchronize(), autoSyncChangeDelayMS)
-    })
-    return () => {
-      cancelled = true
-      window.clearInterval(interval)
-      window.clearTimeout(changeTimer)
-      stopWatchingChanges()
-    }
-  }, [authSession, autoSyncEnabled, mountedFolderPathsKey, serverConnection, syncHiddenFiles])
+    const stop = Events.On(autoSyncStatusEvent, (event) => applyStatus(event.data))
+    void FolderService.GetSyncStatus().then(applyStatus).catch(() => undefined)
+    return () => stop()
+  }, [])
 
   useEffect(() => {
     if (!folderPendingRemoval && !folderPendingDeletion && !folderPendingRename) return

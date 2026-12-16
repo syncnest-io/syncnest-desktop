@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
@@ -761,4 +762,283 @@ func indexedEntryFromPath(rootPath, path string, item os.DirEntry) (indexedEntry
 		name:         item.Name(), entryType: entryType, size: size,
 		modifiedAt: info.ModTime().UTC().Format(time.RFC3339Nano),
 	}, nil
+}
+
+// ErrRemotePathConflict is returned when a remote create would overwrite an
+// active local-only index entry at the same path.
+var ErrRemotePathConflict = errors.New("remote entry conflicts with a local-only path")
+
+type subtreeBaselineEntry struct {
+	relativePath     string
+	entryType        string
+	remoteEntryID    string
+	remoteRevision   uint64
+	contentHash      string
+	syncedSize       int64
+	syncedModifiedAt string
+}
+
+func (s *fileEntryStore) EnsureRemoteEntryPlaceholder(
+	folderID int64,
+	relativePath, entryType, remoteEntryID string,
+	remoteRevision uint64,
+	size int64,
+	modifiedAt string,
+) error {
+	parentPath := pathpkg.Dir(relativePath)
+	if parentPath == "." {
+		parentPath = ""
+	}
+	indexedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	return s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		var record model.FileEntry
+		err := tx.Where("folder_id = ? AND relative_path = ? AND deleted_at IS NULL", folderID, relativePath).
+			First(&record).Error
+		switch {
+		case err == nil:
+			if record.RemoteEntryID == remoteEntryID && remoteEntryID != "" {
+				if record.RemoteRevision < remoteRevision {
+					return tx.Model(&model.FileEntry{}).Where("id = ?", record.ID).
+						Updates(map[string]any{"remote_revision": remoteRevision, "sync_status": "download"}).Error
+				}
+				return nil
+			}
+			if record.RemoteEntryID != "" {
+				return ErrRemotePathConflict
+			}
+			if record.EntryType != entryType {
+				return ErrRemotePathConflict
+			}
+			return tx.Model(&model.FileEntry{}).Where("id = ?", record.ID).Updates(map[string]any{
+				"remote_entry_id": remoteEntryID, "remote_revision": remoteRevision,
+				"sync_status": "download",
+			}).Error
+		case !dbkit.IsRecordNotFound(err):
+			return fmt.Errorf("读取远端条目索引: %w", err)
+		}
+		return tx.Exec(`
+			INSERT INTO file_entries(
+				folder_id, relative_path, parent_path, name, entry_type, size,
+				modified_at, sync_status, last_seen_at, remote_entry_id,
+				remote_revision, synced_size, synced_modified_at
+			) VALUES(?, ?, ?, ?, ?, ?, ?, 'download', ?, ?, ?, 0, '')
+			ON CONFLICT(folder_id, relative_path) DO UPDATE SET
+				remote_entry_id = excluded.remote_entry_id,
+				remote_revision = excluded.remote_revision,
+				sync_status = 'download',
+				deleted_at = NULL`,
+			folderID, relativePath, parentPath, pathpkg.Base(relativePath), entryType,
+			size, modifiedAt, indexedAt, remoteEntryID, remoteRevision,
+		).Error
+	})
+}
+
+func (s *fileEntryStore) ActiveSyncEntries(folderID int64) ([]model.FileEntry, error) {
+	var records []model.FileEntry
+	err := s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		return tx.Where("folder_id = ? AND deleted_at IS NULL", folderID).Find(&records).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("读取同步索引: %w", err)
+	}
+	return records, nil
+}
+
+func (s *fileEntryStore) PendingDeletedEntries(folderID int64) ([]model.FileEntry, error) {
+	var records []model.FileEntry
+	err := s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		return tx.Where(
+			"folder_id = ? AND deleted_at IS NOT NULL AND remote_entry_id <> '' AND remote_revision > 0 AND sync_status <> 'deleting'",
+			folderID,
+		).Find(&records).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("读取待同步删除条目: %w", err)
+	}
+	return records, nil
+}
+
+func (s *fileEntryStore) SubtreeBaselines(folderID int64, relativePath string) ([]subtreeBaselineEntry, error) {
+	var records []model.FileEntry
+	err := s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		return tx.Where(
+			"folder_id = ? AND deleted_at IS NULL AND (relative_path = ? OR substr(relative_path, 1, length(?) + 1) = ? || '/')",
+			folderID, relativePath, relativePath, relativePath,
+		).Find(&records).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("读取条目子树基线: %w", err)
+	}
+	baselines := make([]subtreeBaselineEntry, 0, len(records))
+	for index := range records {
+		record := &records[index]
+		baselines = append(baselines, subtreeBaselineEntry{
+			relativePath: record.RelativePath, entryType: record.EntryType,
+			remoteEntryID: record.RemoteEntryID, remoteRevision: record.RemoteRevision,
+			contentHash: record.SyncedContentHash, syncedSize: record.SyncedSize.Int64,
+			syncedModifiedAt: record.SyncedModifiedAt.String,
+		})
+	}
+	return baselines, nil
+}
+
+// MoveEntrySubtree migrates the index for a remote move. Descendant content is
+// unchanged; only the moved root receives the server's new revision.
+func (s *fileEntryStore) MoveEntrySubtree(
+	folderID int64,
+	previousPath, relativePath string,
+	remoteEntryID string,
+	remoteRevision uint64,
+) error {
+	newParentPath := pathpkg.Dir(relativePath)
+	if newParentPath == "." {
+		newParentPath = ""
+	}
+	return s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		var conflicts int64
+		if err := tx.Model(&model.FileEntry{}).Where(
+			"folder_id = ? AND deleted_at IS NULL AND (relative_path = ? OR substr(relative_path, 1, length(?) + 1) = ? || '/')",
+			folderID, relativePath, relativePath, relativePath,
+		).Count(&conflicts).Error; err != nil {
+			return fmt.Errorf("检查移动目标索引: %w", err)
+		}
+		if conflicts > 0 {
+			return ErrRemotePathConflict
+		}
+		result := tx.Model(&model.FileEntry{}).Where(
+			"folder_id = ? AND deleted_at IS NULL AND relative_path = ? AND remote_entry_id = ?",
+			folderID, previousPath, remoteEntryID,
+		).Updates(map[string]any{
+			"relative_path":   relativePath,
+			"parent_path":     newParentPath,
+			"name":            pathpkg.Base(relativePath),
+			"remote_revision": remoteRevision,
+			"sync_status":     "synced",
+			"last_seen_at":    time.Now().UTC().Format(time.RFC3339Nano),
+		})
+		if result.Error != nil {
+			return fmt.Errorf("更新移动条目索引: %w", result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return os.ErrNotExist
+		}
+		result = tx.Exec(
+			`UPDATE file_entries SET
+				relative_path = ? || substr(relative_path, length(?) + 1),
+				parent_path = CASE
+					WHEN parent_path = ? THEN ?
+					ELSE ? || substr(parent_path, length(?) + 1)
+				END
+			 WHERE folder_id = ? AND deleted_at IS NULL
+			 AND substr(relative_path, 1, length(?) + 1) = ? || '/'`,
+			relativePath, previousPath, previousPath, newParentPath,
+			relativePath, previousPath, folderID, previousPath, previousPath,
+		)
+		if result.Error != nil {
+			return fmt.Errorf("更新移动子项索引: %w", result.Error)
+		}
+		return nil
+	})
+}
+
+func (s *fileEntryStore) SetRemoteEntryRevision(folderID int64, relativePath string, remoteRevision uint64) error {
+	updated, err := s.dao.Update(context.Background(), activeEntryFilter(folderID, relativePath), map[string]any{
+		"remote_revision": remoteRevision, "sync_status": "synced",
+	})
+	if err != nil {
+		return fmt.Errorf("更新远端目录版本: %w", err)
+	}
+	if updated == 0 {
+		return os.ErrNotExist
+	}
+	return nil
+}
+
+// SaveDownloadedEntry ensures every node materialized by a download has an
+// active baseline, including nodes that did not previously exist in the index.
+func (s *fileEntryStore) SaveDownloadedEntry(
+	folderID int64,
+	relativePath, entryType, contentHash string,
+	remoteEntryID string,
+	remoteRevision uint64,
+	size int64,
+	modifiedAt string,
+) error {
+	parentPath := pathpkg.Dir(relativePath)
+	if parentPath == "." {
+		parentPath = ""
+	}
+	indexedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	contentHashValue := any(nil)
+	if contentHash != "" {
+		contentHashValue = contentHash
+	}
+	err := s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		result := tx.Exec(`
+			INSERT INTO file_entries(
+				folder_id, relative_path, parent_path, name, entry_type, size,
+				modified_at, content_hash, sync_status, last_seen_at, remote_entry_id,
+				remote_revision, synced_content_hash, synced_size, synced_modified_at
+			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'synced', ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(folder_id, relative_path) DO UPDATE SET
+				parent_path = excluded.parent_path,
+				name = excluded.name,
+				entry_type = excluded.entry_type,
+				size = excluded.size,
+				modified_at = excluded.modified_at,
+				content_hash = excluded.content_hash,
+				sync_status = 'synced',
+				last_seen_at = excluded.last_seen_at,
+				deleted_at = NULL,
+				remote_entry_id = excluded.remote_entry_id,
+				remote_revision = excluded.remote_revision,
+				synced_content_hash = excluded.synced_content_hash,
+				synced_size = excluded.synced_size,
+				synced_modified_at = excluded.synced_modified_at`,
+			folderID, relativePath, parentPath, pathpkg.Base(relativePath), entryType,
+			size, modifiedAt, contentHashValue, indexedAt, remoteEntryID,
+			remoteRevision, contentHash, size, modifiedAt,
+		)
+		if result.Error != nil {
+			return fmt.Errorf("保存已下载条目 %q: %w", relativePath, result.Error)
+		}
+		return nil
+	})
+	return err
+}
+
+// EnsureIndexedDirectories inserts placeholder index rows for any ancestor
+// directory of relativePath that is missing from the index. Existing rows are
+// left untouched so no sync baseline or conflict state is overwritten.
+func (s *fileEntryStore) EnsureIndexedDirectories(folderID int64, relativePath string) error {
+	missing := make([]string, 0, 4)
+	for parent := pathpkg.Dir(relativePath); parent != "." && parent != "/" && parent != ""; parent = pathpkg.Dir(parent) {
+		missing = append(missing, parent)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	indexedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	return s.dao.Transaction(context.Background(), func(tx *gorm.DB) error {
+		// Insert parents from the shallowest to the deepest so parent_path
+		// values point at rows that also exist.
+		for index := len(missing) - 1; index >= 0; index-- {
+			directory := missing[index]
+			parentPath := pathpkg.Dir(directory)
+			if parentPath == "." {
+				parentPath = ""
+			}
+			if err := tx.Exec(`
+				INSERT INTO file_entries(
+					folder_id, relative_path, parent_path, name, entry_type,
+					size, modified_at, sync_status, last_seen_at
+				) VALUES(?, ?, ?, ?, 'directory', 0, ?, 'pending', ?)
+				ON CONFLICT(folder_id, relative_path) DO NOTHING`,
+				folderID, directory, parentPath, pathpkg.Base(directory), indexedAt, indexedAt,
+			).Error; err != nil {
+				return fmt.Errorf("补全目录索引 %q: %w", directory, err)
+			}
+		}
+		return nil
+	})
 }

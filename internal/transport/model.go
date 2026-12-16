@@ -114,6 +114,29 @@ type DownloadResult struct {
 	Bytes   int64 `json:"bytes"`
 }
 
+// SyncStatus is the Wails representation of the background sync state.
+type SyncStatus struct {
+	State     string `json:"state"`
+	Message   string `json:"message"`
+	Error     string `json:"error"`
+	Changed   int    `json:"changed"`
+	Conflicts int    `json:"conflicts"`
+	Processed int    `json:"processed"`
+	Total     int    `json:"total"`
+}
+
+func syncStatusFromModel(status model.SyncStatus) SyncStatus {
+	return SyncStatus{
+		State:     status.State,
+		Message:   status.Message,
+		Error:     status.Error,
+		Changed:   status.Changed,
+		Conflicts: status.Conflicts,
+		Processed: status.Processed,
+		Total:     status.Total,
+	}
+}
+
 // TransferRecord is the Wails representation of a persisted upload or download outcome.
 type TransferRecord struct {
 	ID            int64  `json:"id"`

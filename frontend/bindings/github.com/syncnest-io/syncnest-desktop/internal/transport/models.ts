@@ -103,6 +103,19 @@ export interface ServerStatus {
 }
 
 /**
+ * SyncStatus is the Wails representation of the background sync state.
+ */
+export interface SyncStatus {
+    "state": string;
+    "message": string;
+    "error": string;
+    "changed": number;
+    "conflicts": number;
+    "processed": number;
+    "total": number;
+}
+
+/**
  * TransferRecord is the Wails representation of a persisted upload or download outcome.
  */
 export interface TransferRecord {

@@ -5,8 +5,15 @@
 These instructions apply to the entire repository. SyncNest is a Wails v3
 desktop application with a Go backend and a React/TypeScript frontend. The
 implemented product scope is local folder management, indexing, filesystem
-watching, and application updates. Remote synchronization is not implemented;
-do not present local-only behavior as completed cloud sync.
+watching, remote synchronization, and application updates.
+
+Remote synchronization is driven entirely by the Go backend. The backend
+consumes the server entry change log by cursor (`created`/`updated`/`moved`/
+`deleted`), applies remote changes to the local index and files, reconciles
+pending local changes one directory at a time, and runs on a background loop
+(`internal/drive/service/autosync.go`). The frontend must never scan the tree
+itself: it only toggles sync, listens for the `syncnest:auto-sync-status`
+event, and renders the reported status and progress.
 
 ## Repository Map
 
