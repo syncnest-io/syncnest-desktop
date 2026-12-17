@@ -1,4 +1,4 @@
-package transport
+package wails
 
 import (
 	"github.com/samber/do/v2"

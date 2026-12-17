@@ -11,7 +11,7 @@ import { System } from '@wailsio/runtime'
 import {
   AuthService,
   type AuthSession,
-} from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+} from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails'
 
 type LoginViewProps = {
   initialError: string

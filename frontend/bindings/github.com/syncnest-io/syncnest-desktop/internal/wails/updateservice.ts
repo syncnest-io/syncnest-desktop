@@ -15,17 +15,17 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 export function CheckForUpdates(): $CancellablePromise<$models.UpdateStatus> {
-    return $Call.ByID(4080318608);
+    return $Call.ByID(1344851067);
 }
 
 export function GetStatus(): $CancellablePromise<$models.UpdateStatus> {
-    return $Call.ByID(4207030201);
+    return $Call.ByID(1244756746);
 }
 
 export function InstallUpdate(): $CancellablePromise<void> {
-    return $Call.ByID(1416280633);
+    return $Call.ByID(4256732438);
 }
 
 export function RestartToUpdate(): $CancellablePromise<void> {
-    return $Call.ByID(1945633308);
+    return $Call.ByID(1702897579);
 }

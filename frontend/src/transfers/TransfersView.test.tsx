@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { TransfersView, type TransferActivityItem } from './TransfersView'
 
-vi.mock('../../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport', () => ({
+vi.mock('../../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails', () => ({
   FolderService: {
     ListTransferRecords: vi.fn().mockResolvedValue([]),
     OpenInFileManager: vi.fn().mockResolvedValue(undefined),

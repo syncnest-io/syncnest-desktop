@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import type {
   Folder as SyncedFolder,
-} from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+} from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails'
 
 export type ShellView = 'browser' | 'transfers' | 'settings'
 export type ShellSettingsSection = 'account' | 'devices' | 'appearance' | 'sync' | 'update'

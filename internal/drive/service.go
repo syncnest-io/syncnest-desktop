@@ -4,7 +4,7 @@ import "github.com/syncnest-io/syncnest-desktop/internal/drive/model"
 
 const VideoPreviewPathPrefix = "/_syncnest/video-preview/"
 
-// Service is the drive application contract used by transport adapters.
+// Service is the drive application contract used by the Wails adapter.
 type Service interface {
 	OpenInFileManager(rootPath, path string) error
 	ListFolders() ([]model.Folder, error)

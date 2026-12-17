@@ -1,8 +1,8 @@
-package transport
+package wails
 
 // SystemService adapts application-level desktop controls for Wails.
 //
-// The callbacks are assembled in main.go so this transport boundary does not
+// The callbacks are assembled in main.go so this Wails boundary does not
 // depend on a concrete system tray implementation.
 type SystemService struct {
 	setMenuBarVisible  func(bool)

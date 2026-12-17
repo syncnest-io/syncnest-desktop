@@ -19,7 +19,7 @@ import {
 import {
   FolderService,
   type TransferRecord,
-} from '../../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+} from '../../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails'
 
 export type TransferDirection = 'upload' | 'download'
 export type TransferActivityItem = {

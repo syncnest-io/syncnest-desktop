@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { DirectoryEntry } from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+import type { DirectoryEntry } from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails'
 import {
   createEntryConflict,
   removeEntryState,

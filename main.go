@@ -13,8 +13,8 @@ import (
 	"github.com/syncnest-io/syncnest-desktop/internal/config"
 	"github.com/syncnest-io/syncnest-desktop/internal/drive"
 	driveservice "github.com/syncnest-io/syncnest-desktop/internal/drive/service"
-	"github.com/syncnest-io/syncnest-desktop/internal/transport"
 	"github.com/syncnest-io/syncnest-desktop/internal/update"
+	"github.com/syncnest-io/syncnest-desktop/internal/wails"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -84,17 +84,17 @@ func main() {
 		log.Fatalf("configure drive service: %v", err)
 	}
 	update.Init(injector)
-	transport.Init(injector)
+	wails.Init(injector)
 
-	authService, err := do.Invoke[*transport.AuthService](injector)
+	authService, err := do.Invoke[*wails.AuthService](injector)
 	if err != nil {
 		log.Fatalf("configure auth service: %v", err)
 	}
-	folderService, err := do.Invoke[*transport.FolderService](injector)
+	folderService, err := do.Invoke[*wails.FolderService](injector)
 	if err != nil {
 		log.Fatalf("configure local database: %v", err)
 	}
-	updateService, err := do.Invoke[*transport.UpdateService](injector)
+	updateService, err := do.Invoke[*wails.UpdateService](injector)
 	if err != nil {
 		log.Fatalf("configure updater: %v", err)
 	}
@@ -181,7 +181,7 @@ func main() {
 	})
 	menuBar.SetMenu(menu)
 
-	systemService := transport.NewSystemService(func(visible bool) {
+	systemService := wails.NewSystemService(func(visible bool) {
 		menuBarVisible.Store(visible)
 		if visible {
 			menuBar.Show()

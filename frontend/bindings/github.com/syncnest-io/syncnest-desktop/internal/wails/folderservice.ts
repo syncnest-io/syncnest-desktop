@@ -15,170 +15,170 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 export function AddFolder(): $CancellablePromise<$models.Folder | null> {
-    return $Call.ByID(2652052411);
+    return $Call.ByID(2128401500);
 }
 
 export function ClearTransferRecords(): $CancellablePromise<number> {
-    return $Call.ByID(951976772);
+    return $Call.ByID(1994016389);
 }
 
 export function ClipboardFiles(): $CancellablePromise<string[] | null> {
-    return $Call.ByID(4262149701);
+    return $Call.ByID(909587288);
 }
 
 export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(2492004783, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
+    return $Call.ByID(2881990648, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
 }
 
 export function DeleteEntry(rootPath: string, path: string): $CancellablePromise<void> {
-    return $Call.ByID(3587916041, rootPath, path);
+    return $Call.ByID(2381591918, rootPath, path);
 }
 
 export function DeleteFolder(remoteFolderID: string, expectedRevision: number): $CancellablePromise<void> {
-    return $Call.ByID(1309456267, remoteFolderID, expectedRevision);
+    return $Call.ByID(217688454, remoteFolderID, expectedRevision);
 }
 
 export function DeleteTransferRecord(id: number): $CancellablePromise<number> {
-    return $Call.ByID(199833873, id);
+    return $Call.ByID(680946452, id);
 }
 
 export function DownloadEntry(rootPath: string, path: string): $CancellablePromise<$models.DownloadResult | null> {
-    return $Call.ByID(85758864, rootPath, path);
+    return $Call.ByID(2996201131, rootPath, path);
 }
 
 export function DownloadEntryWithTask(taskID: string, rootPath: string, path: string): $CancellablePromise<$models.DownloadResult | null> {
-    return $Call.ByID(2829818765, taskID, rootPath, path);
+    return $Call.ByID(1633078162, taskID, rootPath, path);
 }
 
 export function DropEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(1637574439, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
+    return $Call.ByID(3809333336, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
 }
 
 export function GetFileDetails(rootPath: string, path: string): $CancellablePromise<$models.FileDetails | null> {
-    return $Call.ByID(15628348, rootPath, path);
+    return $Call.ByID(1762460573, rootPath, path);
 }
 
 export function GetImageThumbnail(rootPath: string, path: string, maxWidth: number, maxHeight: number): $CancellablePromise<string> {
-    return $Call.ByID(1500031055, rootPath, path, maxWidth, maxHeight);
+    return $Call.ByID(1914656452, rootPath, path, maxWidth, maxHeight);
 }
 
 export function GetPreviewThumbnail(rootPath: string, path: string, maxWidth: number, maxHeight: number): $CancellablePromise<string> {
-    return $Call.ByID(977650592, rootPath, path, maxWidth, maxHeight);
+    return $Call.ByID(2263955783, rootPath, path, maxWidth, maxHeight);
 }
 
 export function GetRemoteThumbnail(rootPath: string, path: string): $CancellablePromise<string> {
-    return $Call.ByID(2247475198, rootPath, path);
+    return $Call.ByID(2052928251, rootPath, path);
 }
 
 /**
  * GetSyncStatus returns the latest synchronization snapshot for the UI.
  */
 export function GetSyncStatus(): $CancellablePromise<$models.SyncStatus> {
-    return $Call.ByID(949110557);
+    return $Call.ByID(1862499630);
 }
 
 export function GetVideoPreviewURL(rootPath: string, path: string): $CancellablePromise<string> {
-    return $Call.ByID(243301182, rootPath, path);
+    return $Call.ByID(1960396043, rootPath, path);
 }
 
 export function ImportEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(1508950703, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
+    return $Call.ByID(1823203336, rootPath, sourcePaths, destinationDirectoryPath, overwrite);
 }
 
 export function ListDirectory(rootPath: string, path: string): $CancellablePromise<$models.DirectoryListing | null> {
-    return $Call.ByID(1589735815, rootPath, path);
+    return $Call.ByID(69273648, rootPath, path);
 }
 
 export function ListFolders(): $CancellablePromise<$models.Folder[] | null> {
-    return $Call.ByID(646187457);
+    return $Call.ByID(1174827362);
 }
 
 export function ListTransferRecords(direction: string, state: string, limit: number, offset: number): $CancellablePromise<$models.TransferRecord[] | null> {
-    return $Call.ByID(3599578911, direction, state, limit, offset);
+    return $Call.ByID(1808551784, direction, state, limit, offset);
 }
 
 export function MountFolder(remoteFolderID: string): $CancellablePromise<$models.Folder | null> {
-    return $Call.ByID(4162694929, remoteFolderID);
+    return $Call.ByID(912402662, remoteFolderID);
 }
 
 export function MoveEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(3822132679, rootPath, sourcePaths, destinationDirectoryPath);
+    return $Call.ByID(2204486784, rootPath, sourcePaths, destinationDirectoryPath);
 }
 
 export function MoveEntry(rootPath: string, sourcePath: string, destinationDirectoryPath: string): $CancellablePromise<$models.MoveEntryResult | null> {
-    return $Call.ByID(773081679, rootPath, sourcePath, destinationDirectoryPath);
+    return $Call.ByID(487834484, rootPath, sourcePath, destinationDirectoryPath);
 }
 
 export function OpenInFileManager(rootPath: string, path: string): $CancellablePromise<void> {
-    return $Call.ByID(570714572, rootPath, path);
+    return $Call.ByID(1353866079, rootPath, path);
 }
 
 export function PauseTransfer(taskID: string): $CancellablePromise<void> {
-    return $Call.ByID(947200629, taskID);
+    return $Call.ByID(707468770, taskID);
 }
 
 export function RefreshFolders(): $CancellablePromise<$models.Folder[] | null> {
-    return $Call.ByID(473335720);
+    return $Call.ByID(2303598661);
 }
 
 export function RemoveFolder(path: string): $CancellablePromise<void> {
-    return $Call.ByID(3372461712, path);
+    return $Call.ByID(1772485169, path);
 }
 
 export function RenameEntry(rootPath: string, path: string, name: string): $CancellablePromise<void> {
-    return $Call.ByID(1399644174, rootPath, path, name);
+    return $Call.ByID(2194826985, rootPath, path, name);
 }
 
 export function RenameFolder(remoteFolderID: string, name: string): $CancellablePromise<$models.Folder | null> {
-    return $Call.ByID(1198749094, remoteFolderID, name);
+    return $Call.ByID(3113755883, remoteFolderID, name);
 }
 
 export function SavePreviewThumbnail(rootPath: string, path: string, dataURL: string, maxWidth: number, maxHeight: number): $CancellablePromise<void> {
-    return $Call.ByID(2174246977, rootPath, path, dataURL, maxWidth, maxHeight);
+    return $Call.ByID(1410743916, rootPath, path, dataURL, maxWidth, maxHeight);
 }
 
 /**
  * SetAutoSyncEnabled starts or stops backend-driven incremental synchronization.
  */
 export function SetAutoSyncEnabled(enabled: boolean): $CancellablePromise<void> {
-    return $Call.ByID(2542554413, enabled);
+    return $Call.ByID(2834456092, enabled);
 }
 
 export function SetClipboardFiles(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
-    return $Call.ByID(3117211197, rootPath, paths);
+    return $Call.ByID(2236708534, rootPath, paths);
 }
 
 export function SetSyncHiddenFiles(enabled: boolean): $CancellablePromise<void> {
-    return $Call.ByID(507201430, enabled);
+    return $Call.ByID(317526643, enabled);
 }
 
 export function SetTransferLimits(uploadBytesPerSecond: number, downloadBytesPerSecond: number): $CancellablePromise<void> {
-    return $Call.ByID(890399323, uploadBytesPerSecond, downloadBytesPerSecond);
+    return $Call.ByID(1670234852, uploadBytesPerSecond, downloadBytesPerSecond);
 }
 
 export function StartFileDrag(rootPath: string, paths: string[] | null): $CancellablePromise<void> {
-    return $Call.ByID(54969832, rootPath, paths);
+    return $Call.ByID(366324651, rootPath, paths);
 }
 
 /**
  * SyncNow triggers one synchronization cycle immediately.
  */
 export function SyncNow(): $CancellablePromise<$models.SyncStatus> {
-    return $Call.ByID(105209361);
+    return $Call.ByID(4192623150);
 }
 
 export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {
-    return $Call.ByID(3083113315, rootPath, path);
+    return $Call.ByID(542700556, rootPath, path);
 }
 
 export function UploadEntryWithTask(taskID: string, rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {
-    return $Call.ByID(3555876698, taskID, rootPath, path);
+    return $Call.ByID(1579457473, taskID, rootPath, path);
 }
 
 export function UploadThumbnail(rootPath: string, path: string, dataURL: string, width: number, height: number): $CancellablePromise<void> {
-    return $Call.ByID(62490295, rootPath, path, dataURL, width, height);
+    return $Call.ByID(1202733860, rootPath, path, dataURL, width, height);
 }
 
 export function UploadThumbnailIfMissing(rootPath: string, path: string, dataURL: string, width: number, height: number): $CancellablePromise<void> {
-    return $Call.ByID(1675367796, rootPath, path, dataURL, width, height);
+    return $Call.ByID(623011009, rootPath, path, dataURL, width, height);
 }

@@ -1,4 +1,4 @@
-import type { DirectoryEntry } from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+import type { DirectoryEntry } from '../../../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails'
 
 export type TransferDirection = 'upload' | 'download'
 export type TransferItemState = 'pending' | 'transferring' | 'paused' | 'success' | 'error'

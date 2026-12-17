@@ -15,33 +15,33 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 export function ChangePassword(currentPassword: string, newPassword: string): $CancellablePromise<$models.AuthSession | null> {
-    return $Call.ByID(4254415127, currentPassword, newPassword);
+    return $Call.ByID(3868717622, currentPassword, newPassword);
 }
 
 export function CheckServerStatus(): $CancellablePromise<$models.ServerStatus> {
-    return $Call.ByID(3946835355);
+    return $Call.ByID(2666722212);
 }
 
 export function ListDeviceSessions(): $CancellablePromise<$models.DeviceSession[] | null> {
-    return $Call.ByID(3277842625);
+    return $Call.ByID(1363948168);
 }
 
 export function Login(serverURL: string, username: string, password: string): $CancellablePromise<$models.AuthSession | null> {
-    return $Call.ByID(2262922299, serverURL, username, password);
+    return $Call.ByID(2506072632, serverURL, username, password);
 }
 
 export function Logout(): $CancellablePromise<void> {
-    return $Call.ByID(3298208360);
+    return $Call.ByID(1356263741);
 }
 
 export function RestoreSession(serverURL: string): $CancellablePromise<$models.AuthSession | null> {
-    return $Call.ByID(2418793592, serverURL);
+    return $Call.ByID(1895097877, serverURL);
 }
 
 export function RevokeDeviceSession(sessionID: string): $CancellablePromise<void> {
-    return $Call.ByID(2570125834, sessionID);
+    return $Call.ByID(3931517817, sessionID);
 }
 
 export function RevokeOtherDeviceSessions(): $CancellablePromise<$models.AuthSession | null> {
-    return $Call.ByID(2754925277);
+    return $Call.ByID(1160045758);
 }

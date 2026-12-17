@@ -18,12 +18,12 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
  * tray item and the in-app control always show the same state.
  */
 export function SetAutoSyncEnabled(enabled: boolean): $CancellablePromise<void> {
-    return $Call.ByID(1930834136, enabled);
+    return $Call.ByID(2953030349, enabled);
 }
 
 /**
  * SetMenuBarVisible shows or hides the SyncNest status item immediately.
  */
 export function SetMenuBarVisible(visible: boolean): $CancellablePromise<void> {
-    return $Call.ByID(901913901, visible);
+    return $Call.ByID(423896894, visible);
 }

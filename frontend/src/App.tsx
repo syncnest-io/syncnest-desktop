@@ -70,7 +70,7 @@ import {
   type ServerStatus,
   UpdateService,
   type UpdateStatus,
-} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
+} from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails'
 import { TransfersView, type TransferActivityItem } from './transfers/TransfersView'
 import { LoginView } from './features/auth/LoginView'
 import {

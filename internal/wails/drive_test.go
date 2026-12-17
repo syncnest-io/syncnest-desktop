@@ -1,4 +1,4 @@
-package transport
+package wails
 
 import (
 	"testing"
@@ -20,7 +20,7 @@ func TestFolderFromModelOmitsPersistenceFields(t *testing.T) {
 	})
 
 	if folder.Name != "Documents" || folder.Path != "/tmp/documents" || !folder.Mounted {
-		t.Fatalf("unexpected folder transport model: %#v", folder)
+		t.Fatalf("unexpected folder Wails model: %#v", folder)
 	}
 }
 
@@ -37,7 +37,7 @@ func TestAuthSessionFromModel(t *testing.T) {
 	})
 
 	if session == nil || session.User.ID != "user-1" || session.ServerURL != "https://sync.example.com" || !session.ManagedByEnvironment {
-		t.Fatalf("unexpected auth session transport model: %#v", session)
+		t.Fatalf("unexpected auth session Wails model: %#v", session)
 	}
 }
 
@@ -57,7 +57,7 @@ func TestDirectoryListingFromModel(t *testing.T) {
 	})
 
 	if listing == nil || len(listing.Entries) != 1 || listing.Entries[0].Name != "report.pdf" || listing.Entries[0].Size != 42 {
-		t.Fatalf("unexpected directory listing transport model: %#v", listing)
+		t.Fatalf("unexpected directory listing Wails model: %#v", listing)
 	}
 }
 
@@ -71,7 +71,7 @@ func TestUpdateStatusFromModel(t *testing.T) {
 	})
 
 	if status.CurrentVersion != "0.1.0" || status.LatestVersion != "0.2.0" || !status.UpdateAvailable {
-		t.Fatalf("unexpected update status transport model: %#v", status)
+		t.Fatalf("unexpected update status Wails model: %#v", status)
 	}
 }
 
@@ -92,6 +92,6 @@ func TestTransferRecordsFromModel(t *testing.T) {
 	}})
 
 	if len(records) != 1 || records[0].ID != 7 || records[0].Direction != "download" || records[0].Size != 128 || records[0].FileCount != 1 || records[0].State != "success" {
-		t.Fatalf("unexpected transfer record transport model: %#v", records)
+		t.Fatalf("unexpected transfer record Wails model: %#v", records)
 	}
 }

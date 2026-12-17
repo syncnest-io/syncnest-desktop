@@ -23,7 +23,7 @@ event, and renders the reported status and progress.
   Only SQLite persistence is placed in a `dao` package; small modules stay flat.
 - `internal/drive/dao.go`, `internal/drive/service.go`: drive contracts. Concrete
   implementations live in the matching `dao/` and `service/` subpackages.
-- `internal/transport/`: Wails-facing adapters and response-model conversions.
+- `internal/wails/`: Wails-facing adapters and response-model conversions.
   The drive service is registered with Wails through this boundary.
 - `pkg/db/`: shared GORM helpers copied from the server, plus the desktop
   pure-Go SQLite connection factory.
@@ -72,13 +72,13 @@ event, and renders the reported status and progress.
   filesystem operations, watcher coordination, and use-case orchestration in
   the owning service package. A DAO must not call Wails or contain UI response
   shaping.
-- Keep Wails adapters thin in `internal/transport/`: validate and translate the
+- Keep Wails adapters thin in `internal/wails/`: validate and translate the
   external request/response shape, then delegate business behavior to module
-  services. Do not move filesystem or persistence rules into the transport
+  services. Do not move filesystem or persistence rules into the Wails
   layer.
 - Keep models with the module that owns their meaning. Share a model across
-  modules only through an explicit module contract; use transport-specific
-  response models when the Wails-facing shape differs.
+  modules only through an explicit module contract; use Wails response models
+  when the external shape differs.
 - Use Go filename suffixes such as `_darwin.go`, `_windows.go`, and `_other.go`
   for platform-specific behavior, with the common contract in a platform-neutral
   file.
@@ -108,7 +108,7 @@ event, and renders the reported status and progress.
   create mutable filesystem and database state in `t.TempDir()` rather than in
   checked-in fixture directories.
 - Mirror structural changes in tests: when behavior crosses service, DAO, and
-  transport boundaries, cover the contract at each boundary that can fail
+  Wails boundaries, cover the contract at each boundary that can fail
   independently.
 
 ## Toolchain
@@ -179,7 +179,7 @@ wails3 task common:generate:bindings
   Do not introduce DAO layers for keyring, RPC clients, updater providers, or
   modules without a database.
 - Keep module models inside their owning module. Put Wails response models and
-  conversions in `internal/transport` when the external shape differs. Register
+  conversions in `internal/wails` when the external shape differs. Register
   the adapted service with Wails instead of its module implementation.
 - Guard shared store and watcher state consistently with the existing mutex
   and shutdown patterns.
