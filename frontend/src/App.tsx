@@ -40,7 +40,6 @@ import {
   ListChecks,
   LoaderCircle,
   LockKeyhole,
-  LogIn,
   LogOut,
   Menu,
   Minus,
@@ -75,6 +74,27 @@ import {
   type UpdateStatus,
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/transport'
 import { TransfersView, type TransferActivityItem } from './transfers/TransfersView'
+import { LoginView } from './features/auth/LoginView'
+import {
+  activeTransferItem,
+  applyTransferProgress,
+  normalizedTransferPath,
+  mergeTransferBatch,
+  pauseTransferItems,
+  removeTransferOperation,
+  resumeTransferItems,
+  TransferLimiter,
+  transferScheduleKey,
+  type TransferDirection,
+  type TransferOperation,
+  type TransferQueueItem,
+  type TransferRun,
+} from './features/transfers/transferQueue'
+import {
+  createEntryConflict,
+  removeEntryState,
+  renameEntryState,
+} from './features/file-browser/entryOperations'
 
 type ViewMode = 'list' | 'grid'
 type AppView = 'browser' | 'transfers' | 'settings'
@@ -87,41 +107,8 @@ type EntryContextMenu = { entry: DirectoryEntry; x: number; y: number }
 type FolderContextMenu = { folder: SyncedFolder; x: number; y: number }
 type BrowserContextMenu = { x: number; y: number }
 type SelectionMarquee = { left: number; top: number; width: number; height: number }
-type TransferDirection = 'upload' | 'download'
 type TransferFilter = 'all' | TransferDirection
 type PreparingTransfers = Record<TransferDirection, number>
-type TransferQueueItem = {
-  id: string
-  operationId: string
-  rootPath: string
-  path: string
-  name: string
-  isDirectory: boolean
-  size: number
-  direction: TransferDirection
-  state: 'pending' | 'transferring' | 'paused' | 'success' | 'error'
-  detail: string
-  transferred: number
-  total: number
-  bytesPerSecond: number
-}
-type TransferOperation = {
-  id: string
-  rootPath: string
-  path: string
-  name: string
-  isDirectory: boolean
-  direction: TransferDirection
-  itemIds: string[]
-  previewEntries: DirectoryEntry[]
-}
-type TransferRun = {
-  operation: TransferOperation
-  status: 'queued' | 'running' | 'paused' | 'cancelled' | 'done'
-  taskID: string
-  resume?: () => void
-  wasPaused?: boolean
-}
 type PersistedTransferRun = {
   operation: TransferOperation
   items: TransferQueueItem[]
@@ -222,43 +209,6 @@ const gridThumbnailWidth = 176
 const gridThumbnailHeight = 128
 let transferBatchSequence = 0
 let transferTaskSequence = 0
-
-class TransferLimiter {
-  private active = 0
-  private limit: number
-  private readonly queue: Array<() => void> = []
-
-  constructor(limit: number) {
-    this.limit = limit
-  }
-
-  setLimit(limit: number) {
-    this.limit = limit
-    this.drain()
-  }
-
-  run<T>(task: () => Promise<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      this.queue.push(() => {
-        this.active += 1
-        void Promise.resolve()
-          .then(task)
-          .then(resolve, reject)
-          .finally(() => {
-            this.active -= 1
-            this.drain()
-          })
-      })
-      this.drain()
-    })
-  }
-
-  private drain() {
-    while (this.active < this.limit && this.queue.length > 0) {
-      this.queue.shift()?.()
-    }
-  }
-}
 
 function currentTransferStatus(run: TransferRun): TransferRun['status'] {
   return run.status
@@ -722,21 +672,8 @@ function formatTransferSpeed(bytesPerSecond: number) {
   return `${formatTransferSize(Math.round(bytesPerSecond))}/s`
 }
 
-function normalizedTransferPath(path: string) {
-  const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '')
-  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLocaleLowerCase() : normalized
-}
-
 const transferStateVersion = 1
 const transferStateSaveDelayMS = 800
-
-function transferScheduleKey(operation: TransferOperation) {
-  return `${operation.direction}\0${normalizedTransferPath(operation.rootPath)}\0${normalizedTransferPath(operation.path)}`
-}
-
-function activeTransferItem(item: TransferQueueItem) {
-  return item.state === 'pending' || item.state === 'transferring' || item.state === 'paused'
-}
 
 function persistedOperation(candidate: unknown): TransferOperation | null {
   if (!candidate || typeof candidate !== 'object') return null
@@ -930,82 +867,6 @@ function fileKind(entry: DirectoryEntry) {
   if (entry.isDirectory) return '文件夹'
   const extension = fileExtension(entry.name)
   return extension ? `${extension.toLocaleUpperCase()} 文件` : '文件'
-}
-
-function LoginView({
-  initialError,
-  onLogin,
-}: {
-  initialError: string
-  onLogin: (session: AuthSession) => void
-}) {
-  const [serverURL, setServerURL] = useState(() => (
-    window.localStorage.getItem(preferences.serverURL) ?? defaultServerURL
-  ))
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [loginError, setLoginError] = useState(initialError)
-
-  const submit = async () => {
-    setSubmitting(true)
-    setLoginError('')
-    try {
-      const session = await AuthService.Login(serverURL, username, password)
-      if (!session) throw new Error('服务器未返回登录会话')
-      window.localStorage.setItem(preferences.serverURL, session.serverUrl)
-      setPassword('')
-      onLogin(session)
-    } catch (reason) {
-      setLoginError(reason instanceof Error ? reason.message : '登录失败')
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  return (
-    <main className={`login-shell${platformClassName}`}>
-      <div className="login-drag-region" aria-hidden="true" />
-      <section className="login-panel" aria-labelledby="login-title">
-        <div className="login-brand">
-          <div className="login-brand-mark"><img src="/brand/syncnest-mark.png" alt="" /></div>
-          <div>
-            <strong>SyncNest</strong>
-            <span>桌面客户端</span>
-          </div>
-        </div>
-        <div className="login-heading">
-          <h1 id="login-title">登录</h1>
-          <p>连接到你的 SyncNest Server</p>
-        </div>
-        <form
-          className="login-form"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void submit()
-          }}
-        >
-          <label className="login-field">
-            <span>服务器地址</span>
-            <div><Server size={15} /><input value={serverURL} onChange={(event) => setServerURL(event.target.value)} disabled={submitting} autoCapitalize="none" spellCheck={false} /></div>
-          </label>
-          <label className="login-field">
-            <span>用户名</span>
-            <div><UserRound size={15} /><input value={username} onChange={(event) => setUsername(event.target.value)} disabled={submitting} autoComplete="username" autoCapitalize="none" autoFocus /></div>
-          </label>
-          <label className="login-field">
-            <span>密码</span>
-            <div><LockKeyhole size={15} /><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={submitting} autoComplete="current-password" /></div>
-          </label>
-          {loginError && <p className="login-error" role="alert"><CircleAlert size={14} />{loginError}</p>}
-          <button className="login-submit" type="submit" disabled={submitting || !serverURL.trim() || !username.trim() || !password}>
-            {submitting ? <RefreshCw className="spin" size={16} /> : <LogIn size={16} />}
-            {submitting ? '正在登录' : '登录'}
-          </button>
-        </form>
-      </section>
-    </main>
-  )
 }
 
 function EntryIcon({ entry, size }: { entry: DirectoryEntry; size: number }) {
@@ -1613,23 +1474,14 @@ function App() {
       typeof progress.transferred !== 'number' || typeof progress.total !== 'number' ||
       typeof progress.bytesPerSecond !== 'number') return
 
-    const rootKey = normalizedTransferPath(progress.rootPath)
-    const pathKey = normalizedTransferPath(progress.path)
-    setTransferQueue((current) => current.map((item) => (
-      (item.state === 'pending' || item.state === 'transferring') &&
-      item.direction === progress.direction &&
-      normalizedTransferPath(item.rootPath) === rootKey &&
-      normalizedTransferPath(item.path) === pathKey
-        ? {
-            ...item,
-            state: 'transferring',
-            detail: progress.direction === 'upload' ? '正在上传' : '正在下载',
-            transferred: Math.max(0, progress.transferred as number),
-            total: Math.max(0, progress.total as number),
-            bytesPerSecond: Math.max(0, progress.bytesPerSecond as number),
-          }
-        : item
-    )))
+    setTransferQueue((current) => applyTransferProgress(current, {
+      direction: progress.direction as TransferDirection,
+      rootPath: progress.rootPath as string,
+      path: progress.path as string,
+      transferred: progress.transferred as number,
+      total: progress.total as number,
+      bytesPerSecond: progress.bytesPerSecond as number,
+    }))
   }), [])
 
   useEffect(() => Events.On(updateAvailableEvent, (event) => {
@@ -2393,11 +2245,7 @@ function App() {
         syncHiddenFiles,
       )
       operations = batch.operations
-      setTransferQueue((current) => (
-        current.some((item) => item.state === 'pending' || item.state === 'transferring' || item.state === 'paused')
-          ? [...current, ...batch.queueItems]
-          : batch.queueItems
-      ))
+      setTransferQueue((current) => mergeTransferBatch(current, batch.queueItems))
       setTransferQueueOpen(true)
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : '无法准备传输队列'
@@ -2441,12 +2289,7 @@ function App() {
     const run = transferRuns.current.get(operationId)
     if (!run || run.status === 'paused' || run.status === 'cancelled' || run.status === 'done') return
     run.status = 'paused'
-    const itemIds = new Set(run.operation.itemIds)
-    setTransferQueue((current) => current.map((item) => (
-      itemIds.has(item.id)
-        ? { ...item, state: 'paused', detail: '已暂停', bytesPerSecond: 0 }
-        : item
-    )))
+    setTransferQueue((current) => pauseTransferItems(current, operationId))
     if (run.taskID) {
       void FolderService.PauseTransfer(run.taskID).catch(() => undefined)
     }
@@ -2457,12 +2300,7 @@ function App() {
     if (!run || run.status !== 'paused') return
     run.status = 'queued'
     run.wasPaused = true
-    const itemIds = new Set(run.operation.itemIds)
-    setTransferQueue((current) => current.map((item) => (
-      itemIds.has(item.id)
-        ? { ...item, state: 'pending', detail: '等待继续传输', transferred: item.transferred, bytesPerSecond: 0 }
-        : item
-    )))
+    setTransferQueue((current) => resumeTransferItems(current, operationId))
     const resume = run.resume
     run.resume = undefined
     resume?.()
@@ -2479,8 +2317,7 @@ function App() {
     run.resume = undefined
     resume?.()
     transferRuns.current.delete(operationId)
-    const itemIds = new Set(run.operation.itemIds)
-    setTransferQueue((current) => current.filter((item) => !itemIds.has(item.id)))
+    setTransferQueue((current) => removeTransferOperation(current, operationId))
     scheduledTransfers.current.delete(transferScheduleKey(run.operation))
     setTransferHistoryRevision((revision) => revision + 1)
   }
@@ -2672,25 +2509,23 @@ function App() {
     try {
       await FolderService.RenameEntry(selectedRoot, entryPendingRename.path, name)
       const oldPath = entryPendingRename.path
-      const separator = oldPath.includes('\\') ? '\\' : '/'
-      const parentEnd = Math.max(oldPath.lastIndexOf('/'), oldPath.lastIndexOf('\\'))
-      const newPath = `${oldPath.slice(0, parentEnd)}${separator}${name}`
-      const replacePath = (path: string) => (
-        path === oldPath || path.startsWith(`${oldPath}${separator}`)
-          ? `${newPath}${path.slice(oldPath.length)}`
-          : path
-      )
-      setEntries((current) => current.map((entry) => (
-        entry.path === oldPath ? { ...entry, name, path: newPath } : entry
-      )))
-      setSelectedEntryPaths((current) => current.map(replacePath))
+      setEntries((current) => renameEntryState(
+        current,
+        selectedEntryPaths,
+        entryClipboard?.entries ?? null,
+        oldPath,
+        name,
+      ).entries)
+      setSelectedEntryPaths((current) => renameEntryState(
+        entries,
+        current,
+        entryClipboard?.entries ?? null,
+        oldPath,
+        name,
+      ).selectedPaths)
       setEntryClipboard((current) => current ? {
         ...current,
-        entries: current.entries.map((entry) => ({
-          ...entry,
-          path: replacePath(entry.path),
-          name: entry.path === oldPath ? name : entry.name,
-        })),
+        entries: renameEntryState(entries, selectedEntryPaths, current.entries, oldPath, name).clipboardEntries,
       } : null)
       setEntryPendingRename(null)
       setReloadKey((key) => key + 1)
@@ -2719,8 +2554,8 @@ function App() {
       }
     }
     if (deletedPaths.size > 0) {
-      setEntries((current) => current.filter((entry) => !deletedPaths.has(entry.path)))
-      setSelectedEntryPaths((current) => current.filter((path) => !deletedPaths.has(path)))
+      setEntries((current) => removeEntryState(current, selectedEntryPaths, deletedPaths).entries)
+      setSelectedEntryPaths((current) => removeEntryState(entries, current, deletedPaths).selectedPaths)
       if (deletedPaths.has(selectionAnchorPath.current)) selectionAnchorPath.current = ''
       setReloadKey((key) => key + 1)
     }
@@ -2796,23 +2631,16 @@ function App() {
         : await FolderService.MoveEntries(selectedRoot, sourcePaths, destinationPath)
       if (result?.conflict) {
         setMoveConflictError('')
-        setMoveConflict({
-          operation: entryClipboard.mode === 'copy' ? '复制' : '移动',
-          sourceNames: entryClipboard.entries.map((entry) => entry.name),
+        setMoveConflict(createEntryConflict(
+          entryClipboard.mode === 'copy' ? '复制' : '移动',
+          entryClipboard.entries.map((entry) => entry.name),
           destinationName,
-          existingNames: result.existingNames?.length
-            ? result.existingNames
-            : [result.existingName || entryClipboard.entries[0].name],
-          overwriteRequest: entryClipboard.mode === 'copy' && result.overwritable
-            ? {
-                kind: 'copy',
-                rootPath: selectedRoot,
-                sourcePaths,
-                destinationPath,
-                errorPlacement,
-              }
+          result.existingNames,
+          result.existingName || entryClipboard.entries[0].name,
+          entryClipboard.mode === 'copy' && result.overwritable
+            ? { kind: 'copy', rootPath: selectedRoot, sourcePaths, destinationPath, errorPlacement }
             : undefined,
-        })
+        ))
         return
       }
       if (!result?.moved) throw new Error(`${entryClipboard.mode === 'copy' ? '复制' : '移动'}文件失败`)
@@ -2847,23 +2675,16 @@ function App() {
       const result = await FolderService.DropEntries(rootPath, sourcePaths, destinationPath, false)
       if (result?.conflict) {
         setMoveConflictError('')
-        setMoveConflict({
-          operation: '导入',
-          sourceNames: sourcePaths.map(fileNameFromPath),
+        setMoveConflict(createEntryConflict(
+          '导入',
+          sourcePaths.map(fileNameFromPath),
           destinationName,
-          existingNames: result.existingNames?.length
-            ? result.existingNames
-            : [result.existingName || fileNameFromPath(sourcePaths[0])],
-          overwriteRequest: result.overwritable
-            ? {
-                kind: 'import',
-                rootPath,
-                sourcePaths,
-                destinationPath,
-                errorPlacement,
-              }
+          result.existingNames,
+          result.existingName || fileNameFromPath(sourcePaths[0]),
+          result.overwritable
+            ? { kind: 'import', rootPath, sourcePaths, destinationPath, errorPlacement }
             : undefined,
-        })
+        ))
         return
       }
       if (!result?.moved) throw new Error('导入文件失败')
@@ -3085,14 +2906,13 @@ function App() {
       )
       if (result?.conflict) {
         setMoveConflictError('')
-        setMoveConflict({
-          operation: '移动',
-          sourceNames: sources.map((source) => source.name),
-          destinationName: destination.name,
-          existingNames: result.existingNames?.length
-            ? result.existingNames
-            : [result.existingName || sources[0].name],
-        })
+        setMoveConflict(createEntryConflict(
+          '移动',
+          sources.map((source) => source.name),
+          destination.name,
+          result.existingNames,
+          result.existingName || sources[0].name,
+        ))
         return
       }
       if (!result?.moved) throw new Error('移动文件失败')
@@ -3316,7 +3136,14 @@ function App() {
   }
 
   if (!authSession) {
-    return <LoginView initialError={authError} onLogin={completeLogin} />
+    return (
+      <LoginView
+        initialError={authError}
+        defaultServerURL={defaultServerURL}
+        serverURLStorageKey={preferences.serverURL}
+        onLogin={completeLogin}
+      />
+    )
   }
 
   const serverConnectionLabel = serverConnection === 'online'
