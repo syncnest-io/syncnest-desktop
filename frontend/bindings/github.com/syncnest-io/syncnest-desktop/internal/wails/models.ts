@@ -73,6 +73,8 @@ export interface FileDetails {
  * Folder is the Wails representation of a drive folder.
  */
 export interface Folder {
+    "encrypted": boolean;
+    "locked": boolean;
     "name": string;
     "path": string;
     "addedAt": string;

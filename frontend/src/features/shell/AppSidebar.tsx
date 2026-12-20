@@ -20,6 +20,7 @@ import {
   Settings,
   X,
   type LucideIcon,
+  LockKeyhole,
 } from 'lucide-react'
 import type {
   Folder as SyncedFolder,
@@ -192,7 +193,7 @@ export function BrowserSidebar({
           return (
             <div className={`source-row${draggedFolderKey === key ? ' dragging' : ''}${folderDropTarget?.key === key ? folderDropTarget.after ? ' drop-after' : ' drop-before' : ''}`} key={key} data-folder-key={key} onPointerDown={(event) => onPrepareFolderReorder(event, folder)} onClickCapture={onFolderClickCapture}>
               <button className={`source-item${folder.mounted && folder.available ? '' : ' unmounted'}${folder.mounted && folder.available && folder.path === selectedRoot ? ' active' : ''}`} type="button" onClick={() => onOpenRoot(folder)} onContextMenu={(event) => onShowFolderMenu(event, folder)} title={folder.mounted && folder.available ? folder.path : folder.mounted ? '本地目录不可用，点击重新关联' : '未关联本地目录，点击选择目录'}>
-                {folder.mounted && folder.available ? <Folder size={17} fill="currentColor" strokeWidth={1.7} /> : mountingFolderID === folder.remoteFolderId ? <RefreshCw className="spin" size={16} /> : <CloudDownload size={17} strokeWidth={1.8} />}
+                {folder.encrypted ? <LockKeyhole size={16} aria-label={folder.locked ? '已锁定' : '端到端加密'} /> : folder.mounted && folder.available ? <Folder size={17} fill="currentColor" strokeWidth={1.7} /> : mountingFolderID === folder.remoteFolderId ? <RefreshCw className="spin" size={16} /> : <CloudDownload size={17} strokeWidth={1.8} />}
                 <span>{folder.name}{folder.mounted && !folder.available ? '（本地目录不可用）' : ''}</span>
               </button>
             </div>

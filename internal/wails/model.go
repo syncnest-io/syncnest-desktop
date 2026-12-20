@@ -54,6 +54,8 @@ type UpdateStatus struct {
 
 // Folder is the Wails representation of a drive folder.
 type Folder struct {
+	Encrypted        bool   `json:"encrypted"`
+	Locked           bool   `json:"locked"`
 	Name             string `json:"name"`
 	Path             string `json:"path"`
 	AddedAt          string `json:"addedAt"`
@@ -207,10 +209,11 @@ func foldersFromModel(folders []model.Folder) []Folder {
 
 func folderFromModel(folder model.Folder) Folder {
 	return Folder{
-		Name:             folder.Name,
-		Path:             folder.Path,
-		AddedAt:          folder.AddedAt,
-		RemoteFolderID:   folder.RemoteFolderID,
+		Name:           folder.Name,
+		Path:           folder.Path,
+		AddedAt:        folder.AddedAt,
+		RemoteFolderID: folder.RemoteFolderID,
+		Encrypted:      len(folder.KeyEnvelope) > 0, Locked: folder.Locked,
 		RemoteRevision:   folder.RemoteRevision,
 		RemoteModifiedAt: folder.RemoteModifiedAt,
 		Mounted:          folder.IsMounted(),

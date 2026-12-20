@@ -56,7 +56,8 @@ func (s *FolderService) UploadThumbnail(rootPath, path, dataURL string, width, h
 		return errors.New("未配置 SyncNest Server")
 	}
 	return remote.PutBlobVariant(context.Background(), baseline.RemoteEntryID, baseline.RemoteRevision, blobVariant{
-		Name: gridBlobVariantName, Content: contents, MediaType: mediaType,
+		FolderID: registeredFolder.RemoteFolderID,
+		Name:     gridBlobVariantName, Content: contents, MediaType: mediaType,
 		Width: uint32(width), Height: uint32(height),
 	})
 }

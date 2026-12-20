@@ -72,6 +72,7 @@ import {
   type UpdateStatus,
 } from '../bindings/github.com/syncnest-io/syncnest-desktop/internal/wails'
 import { TransfersView, type TransferActivityItem } from './transfers/TransfersView'
+import { EncryptionDialog } from './features/shell/EncryptionDialog'
 import { LoginView } from './features/auth/LoginView'
 import {
   AppRail,
@@ -1143,6 +1144,7 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [browserLoading, setBrowserLoading] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [folderDialog, setFolderDialog] = useState<'add' | SyncedFolder | null>(null)
   const [folderPendingRemoval, setFolderPendingRemoval] = useState<SyncedFolder | null>(null)
   const [folderPendingDeletion, setFolderPendingDeletion] = useState<SyncedFolder | null>(null)
   const [folderContextMenu, setFolderContextMenu] = useState<FolderContextMenu | null>(null)
@@ -1848,6 +1850,10 @@ function App() {
   }
 
   const openRoot = async (folder: SyncedFolder) => {
+    if (folder.locked) {
+      setFolderDialog(folder)
+      return
+    }
     if (!folder.mounted || !folder.available) {
       setMountingFolderID(folder.remoteFolderId)
       setError('')
@@ -1871,17 +1877,25 @@ function App() {
     setQuery('')
   }
 
-  const addFolder = async () => {
+  const confirmFolder = async (code?: string) => {
     setAdding(true)
     setError('')
     try {
-      const folder = await FolderService.AddFolder()
+      if (folderDialog && folderDialog !== 'add') {
+        await FolderService.UnlockFolder(folderDialog.remoteFolderId, code ?? '')
+        const refreshed = await FolderService.RefreshFolders() ?? []
+        setFolders(refreshed)
+        setFolderDialog(null)
+        const unlocked = refreshed.find((item) => item.remoteFolderId === folderDialog.remoteFolderId)
+        if (unlocked && !unlocked.locked) void openRoot(unlocked)
+        return
+      }
+      const folder = code === undefined ? await FolderService.AddFolder() : await FolderService.AddEncryptedFolder(code)
+      setFolderDialog(null)
       if (folder) {
         setFolders((current) => [folder, ...current.filter((item) => item.remoteFolderId !== folder.remoteFolderId)])
         void openRoot(folder)
       }
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '添加同步文件夹失败')
     } finally {
       setAdding(false)
     }
@@ -3204,7 +3218,7 @@ function App() {
         autoSyncing={autoSyncing}
         autoSyncEnabled={autoSyncEnabled}
         folderPreferenceKey={folderPreferenceKey}
-        onAddFolder={() => void addFolder()}
+        onAddFolder={() => setFolderDialog('add')}
         onOpenRoot={(folder) => void openRoot(folder)}
         onShowFolderMenu={showFolderMenu}
         onPrepareFolderReorder={prepareFolderReorder}
@@ -3899,7 +3913,7 @@ function App() {
             <div className="empty-folder"><Folder size={52} strokeWidth={1.35} /></div>
             <h1>添加第一个同步文件夹</h1>
             <p>添加后，同步文件夹会固定在左侧，目录内容显示在这里。</p>
-            <button className="primary-button" type="button" onClick={() => void addFolder()} disabled={adding}>
+            <button className="primary-button" type="button" onClick={() => setFolderDialog('add')} disabled={adding}>
               {adding ? <RefreshCw className="spin" size={16} /> : <Plus size={16} />}
               添加同步文件夹
             </button>
@@ -4794,6 +4808,8 @@ function App() {
         </div>
       )}
 
+      {folderDialog && <EncryptionDialog unlock={folderDialog !== 'add'} onConfirm={confirmFolder}
+        onCancel={() => setFolderDialog(null)} />}
       {folderPendingRename && (
         <div
           className="dialog-backdrop"

@@ -8,6 +8,8 @@ import (
 )
 
 type Folder struct {
+	KeyEnvelope        []byte         `gorm:"column:key_envelope"`
+	Locked             bool           `gorm:"-"`
 	ID                 int64          `gorm:"column:id;primaryKey;autoIncrement"`
 	Name               string         `gorm:"column:name"`
 	Path               string         `gorm:"column:path"`
@@ -35,8 +37,9 @@ type FolderFilter struct {
 }
 
 type RemoteFolder struct {
-	ID         string
-	Name       string
-	Revision   uint64
-	ModifiedAt time.Time
+	KeyEnvelope []byte
+	ID          string
+	Name        string
+	Revision    uint64
+	ModifiedAt  time.Time
 }

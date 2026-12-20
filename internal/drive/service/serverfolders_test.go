@@ -109,6 +109,7 @@ type uploadedFolder struct {
 }
 
 type uploadedFile struct {
+	metadata            []byte
 	folderID            string
 	parentID            string
 	name                string
@@ -191,6 +192,7 @@ func (s *uploadTestDesktopService) PrepareUpload(ctx context.Context, metadata *
 		return nil, connect.NewError(connect.CodeAlreadyExists, "file already exists")
 	}
 	file := uploadedFile{
+		metadata:            metadata.GetEncryptedMetadata(),
 		folderID:            metadata.GetFolderId(),
 		parentID:            metadata.GetParentId(),
 		name:                metadata.GetName(),
@@ -233,7 +235,7 @@ func (s *uploadTestDesktopService) CompleteUpload(ctx context.Context, request *
 		revision = file.expectedRevision + 1
 	}
 	return &desktopv1.CompleteUploadResponse{Entry: &desktopv1.DriveEntry{
-		Id: entryID, ParentId: file.parentID, Name: file.name, Size: file.size,
+		EncryptedMetadata: file.metadata, Id: entryID, ParentId: file.parentID, Name: file.name, Size: file.size,
 		Revision: revision, ContentHash: file.ContentHash, Kind: "file",
 	}}, nil
 }

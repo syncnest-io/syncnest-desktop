@@ -133,6 +133,7 @@ func (s *localStore) initialize() error {
 		field       string
 		description string
 	}{
+		{field: "KeyEnvelope", description: "加密密钥封装"},
 		{field: "RemoteModifiedAt", description: "远程修改时间"},
 		{field: "RemoteChangeCursor", description: "远程变更游标"},
 	}

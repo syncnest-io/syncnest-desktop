@@ -241,6 +241,17 @@ func (s *FolderService) StartFileDrag(rootPath string, paths []string) error {
 	return s.service.StartFileDrag(rootPath, paths)
 }
 
+func (s *FolderService) PrepareEncryption() (string, error) { return s.service.PrepareEncryption() }
+func (s *FolderService) UnlockFolder(id, code string) error { return s.service.UnlockFolder(id, code) }
+func (s *FolderService) AddEncryptedFolder(code string) (*Folder, error) {
+	folder, err := s.service.AddEncryptedFolder(code)
+	if err != nil || folder == nil {
+		return nil, err
+	}
+	result := folderFromModel(*folder)
+	return &result, nil
+}
+
 func (s *FolderService) AddFolder() (*Folder, error) {
 	folder, err := s.service.AddFolder()
 	if err != nil || folder == nil {

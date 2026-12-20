@@ -146,8 +146,10 @@ type PrepareUploadRequest struct {
 	ExpectedEntryId string `protobuf:"bytes,9,opt,name=expected_entry_id,json=expectedEntryId,proto3" json:"expected_entry_id,omitempty"`
 	// SHA-256 recorded at the same synchronization baseline.
 	ExpectedContentHash string `protobuf:"bytes,10,opt,name=expected_content_hash,json=expectedContentHash,proto3" json:"expected_content_hash,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptedMetadata []byte `protobuf:"bytes,11,opt,name=encrypted_metadata,json=encryptedMetadata,proto3" json:"encrypted_metadata,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PrepareUploadRequest) Reset() {
@@ -248,6 +250,13 @@ func (x *PrepareUploadRequest) GetExpectedContentHash() string {
 		return x.ExpectedContentHash
 	}
 	return ""
+}
+
+func (x *PrepareUploadRequest) GetEncryptedMetadata() []byte {
+	if x != nil {
+		return x.EncryptedMetadata
+	}
+	return nil
 }
 
 type PrepareUploadResponse struct {
@@ -627,8 +636,10 @@ type PutBlobVariantRequest struct {
 	MediaType     string                 `protobuf:"bytes,6,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
 	Width         uint32                 `protobuf:"varint,7,opt,name=width,proto3" json:"width,omitempty"`
 	Height        uint32                 `protobuf:"varint,8,opt,name=height,proto3" json:"height,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,9,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PutBlobVariantRequest) Reset() {
@@ -713,6 +724,13 @@ func (x *PutBlobVariantRequest) GetWidth() uint32 {
 func (x *PutBlobVariantRequest) GetHeight() uint32 {
 	if x != nil {
 		return x.Height
+	}
+	return 0
+}
+
+func (x *PutBlobVariantRequest) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
 	}
 	return 0
 }
@@ -934,9 +952,11 @@ type DriveEntry struct {
 	// Lowercase hexadecimal SHA-256 digest. Empty for directories.
 	ContentHash string `protobuf:"bytes,9,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
 	// "file" or "directory".
-	Kind          string `protobuf:"bytes,10,opt,name=kind,proto3" json:"kind,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Kind string `protobuf:"bytes,10,opt,name=kind,proto3" json:"kind,omitempty"`
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptedMetadata []byte `protobuf:"bytes,11,opt,name=encrypted_metadata,json=encryptedMetadata,proto3" json:"encrypted_metadata,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *DriveEntry) Reset() {
@@ -1039,10 +1059,19 @@ func (x *DriveEntry) GetKind() string {
 	return ""
 }
 
+func (x *DriveEntry) GetEncryptedMetadata() []byte {
+	if x != nil {
+		return x.EncryptedMetadata
+	}
+	return nil
+}
+
 type AddFolderRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	ModifiedAt    *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Name       string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	ModifiedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	KeyEnvelope   []byte `protobuf:"bytes,4,opt,name=key_envelope,json=keyEnvelope,proto3" json:"key_envelope,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1087,6 +1116,13 @@ func (x *AddFolderRequest) GetName() string {
 func (x *AddFolderRequest) GetModifiedAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.ModifiedAt
+	}
+	return nil
+}
+
+func (x *AddFolderRequest) GetKeyEnvelope() []byte {
+	if x != nil {
+		return x.KeyEnvelope
 	}
 	return nil
 }
@@ -1139,11 +1175,13 @@ type AddDirectoryRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	FolderId string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
 	// An empty parent_id adds the directory directly below the folder root.
-	ParentId      string                 `protobuf:"bytes,2,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
-	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	ModifiedAt    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ParentId   string                 `protobuf:"bytes,2,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
+	Name       string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	ModifiedAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,5,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AddDirectoryRequest) Reset() {
@@ -1202,6 +1240,13 @@ func (x *AddDirectoryRequest) GetModifiedAt() *timestamppb.Timestamp {
 		return x.ModifiedAt
 	}
 	return nil
+}
+
+func (x *AddDirectoryRequest) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
+	}
+	return 0
 }
 
 type AddDirectoryResponse struct {
@@ -1673,10 +1718,12 @@ type MoveEntryRequest struct {
 	EntryId          string                 `protobuf:"bytes,2,opt,name=entry_id,json=entryId,proto3" json:"entry_id,omitempty"`
 	ExpectedRevision uint64                 `protobuf:"varint,3,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
 	// Zero keeps the entry directly below the folder root.
-	ParentId      string `protobuf:"bytes,4,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
-	Name          string `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ParentId string `protobuf:"bytes,4,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
+	Name     string `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,6,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *MoveEntryRequest) Reset() {
@@ -1744,6 +1791,13 @@ func (x *MoveEntryRequest) GetName() string {
 	return ""
 }
 
+func (x *MoveEntryRequest) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
+	}
+	return 0
+}
+
 type MoveEntryResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Entry         *DriveEntry            `protobuf:"bytes,1,opt,name=entry,proto3" json:"entry,omitempty"`
@@ -1793,8 +1847,10 @@ type DeleteEntryRequest struct {
 	FolderId         string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
 	EntryId          string                 `protobuf:"bytes,2,opt,name=entry_id,json=entryId,proto3" json:"entry_id,omitempty"`
 	ExpectedRevision uint64                 `protobuf:"varint,3,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,4,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *DeleteEntryRequest) Reset() {
@@ -1848,6 +1904,13 @@ func (x *DeleteEntryRequest) GetExpectedRevision() uint64 {
 	return 0
 }
 
+func (x *DeleteEntryRequest) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
+	}
+	return 0
+}
+
 type DeleteEntryResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1888,8 +1951,10 @@ type DeleteFolderRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	FolderId         string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
 	ExpectedRevision uint64                 `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,3,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *DeleteFolderRequest) Reset() {
@@ -1932,6 +1997,13 @@ func (x *DeleteFolderRequest) GetFolderId() string {
 func (x *DeleteFolderRequest) GetExpectedRevision() uint64 {
 	if x != nil {
 		return x.ExpectedRevision
+	}
+	return 0
+}
+
+func (x *DeleteFolderRequest) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
 	}
 	return 0
 }
@@ -1983,7 +2055,7 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\fservice_name\x18\x01 \x01(\tR\vserviceName\x12%\n" +
 	"\x0eserver_version\x18\x02 \x01(\tR\rserverVersion\x12;\n" +
 	"\vserver_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"serverTime\"\x84\x03\n" +
+	"serverTime\"\xb3\x03\n" +
 	"\x14PrepareUploadRequest\x12\x1b\n" +
 	"\tparent_id\x18\x01 \x01(\tR\bparentId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
@@ -1997,7 +2069,8 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x11expected_revision\x18\b \x01(\x04R\x10expectedRevision\x12*\n" +
 	"\x11expected_entry_id\x18\t \x01(\tR\x0fexpectedEntryId\x122\n" +
 	"\x15expected_content_hash\x18\n" +
-	" \x01(\tR\x13expectedContentHash\"\xda\x01\n" +
+	" \x01(\tR\x13expectedContentHash\x12-\n" +
+	"\x12encrypted_metadata\x18\v \x01(\fR\x11encryptedMetadata\"\xda\x01\n" +
 	"\x15PrepareUploadResponse\x12\x1b\n" +
 	"\tupload_id\x18\x01 \x01(\tR\buploadId\x12\x1d\n" +
 	"\n" +
@@ -2020,7 +2093,7 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x05entry\x18\x01 \x01(\v2\x1f.syncnest.desktop.v1.DriveEntryR\x05entry\x12!\n" +
 	"\fdownload_url\x18\x02 \x01(\tR\vdownloadUrl\x129\n" +
 	"\n" +
-	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xfd\x01\n" +
+	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\xac\x02\n" +
 	"\x15PutBlobVariantRequest\x12\x19\n" +
 	"\bentry_id\x18\x01 \x01(\tR\aentryId\x12%\n" +
 	"\x0eentry_revision\x18\x02 \x01(\x04R\rentryRevision\x12\x18\n" +
@@ -2030,7 +2103,8 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\n" +
 	"media_type\x18\x06 \x01(\tR\tmediaType\x12\x14\n" +
 	"\x05width\x18\a \x01(\rR\x05width\x12\x16\n" +
-	"\x06height\x18\b \x01(\rR\x06height\"\x7f\n" +
+	"\x06height\x18\b \x01(\rR\x06height\x12-\n" +
+	"\x12encryption_version\x18\t \x01(\rR\x11encryptionVersion\"\x7f\n" +
 	"\x16PutBlobVariantResponse\x12\x18\n" +
 	"\avariant\x18\x01 \x01(\tR\avariant\x12\x1d\n" +
 	"\n" +
@@ -2047,7 +2121,7 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\n" +
 	"media_type\x18\x03 \x01(\tR\tmediaType\x12\x14\n" +
 	"\x05width\x18\x04 \x01(\rR\x05width\x12\x16\n" +
-	"\x06height\x18\x05 \x01(\rR\x06height\"\xad\x02\n" +
+	"\x06height\x18\x05 \x01(\rR\x06height\"\xdc\x02\n" +
 	"\n" +
 	"DriveEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
@@ -2062,19 +2136,22 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\tfolder_id\x18\b \x01(\tR\bfolderId\x12!\n" +
 	"\fcontent_hash\x18\t \x01(\tR\vcontentHash\x12\x12\n" +
 	"\x04kind\x18\n" +
-	" \x01(\tR\x04kind\"i\n" +
+	" \x01(\tR\x04kind\x12-\n" +
+	"\x12encrypted_metadata\x18\v \x01(\fR\x11encryptedMetadata\"\x8c\x01\n" +
 	"\x10AddFolderRequest\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12;\n" +
 	"\vmodified_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"modifiedAtJ\x04\b\x01\x10\x02\"N\n" +
+	"modifiedAt\x12!\n" +
+	"\fkey_envelope\x18\x04 \x01(\fR\vkeyEnvelopeJ\x04\b\x01\x10\x02\"N\n" +
 	"\x11AddFolderResponse\x123\n" +
-	"\x06folder\x18\x02 \x01(\v2\x1b.syncnest.desktop.v1.FolderR\x06folderJ\x04\b\x01\x10\x02\"\xa0\x01\n" +
+	"\x06folder\x18\x02 \x01(\v2\x1b.syncnest.desktop.v1.FolderR\x06folderJ\x04\b\x01\x10\x02\"\xcf\x01\n" +
 	"\x13AddDirectoryRequest\x12\x1b\n" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12\x1b\n" +
 	"\tparent_id\x18\x02 \x01(\tR\bparentId\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12;\n" +
 	"\vmodified_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"modifiedAt\"M\n" +
+	"modifiedAt\x12-\n" +
+	"\x12encryption_version\x18\x05 \x01(\rR\x11encryptionVersion\"M\n" +
 	"\x14AddDirectoryResponse\x125\n" +
 	"\x05entry\x18\x01 \x01(\v2\x1f.syncnest.desktop.v1.DriveEntryR\x05entry\"X\n" +
 	"\x14ListDirectoryRequest\x12\x1b\n" +
@@ -2104,23 +2181,26 @@ const file_desktop_v1_service_proto_rawDesc = "" +
 	"\x18ListEntryChangesResponse\x12:\n" +
 	"\achanges\x18\x01 \x03(\v2 .syncnest.desktop.v1.EntryChangeR\achanges\x12#\n" +
 	"\rnext_sequence\x18\x02 \x01(\x04R\fnextSequence\x12\x19\n" +
-	"\bhas_more\x18\x03 \x01(\bR\ahasMore\"\xa8\x01\n" +
+	"\bhas_more\x18\x03 \x01(\bR\ahasMore\"\xd7\x01\n" +
 	"\x10MoveEntryRequest\x12\x1b\n" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12\x19\n" +
 	"\bentry_id\x18\x02 \x01(\tR\aentryId\x12+\n" +
 	"\x11expected_revision\x18\x03 \x01(\x04R\x10expectedRevision\x12\x1b\n" +
 	"\tparent_id\x18\x04 \x01(\tR\bparentId\x12\x12\n" +
-	"\x04name\x18\x05 \x01(\tR\x04name\"J\n" +
+	"\x04name\x18\x05 \x01(\tR\x04name\x12-\n" +
+	"\x12encryption_version\x18\x06 \x01(\rR\x11encryptionVersion\"J\n" +
 	"\x11MoveEntryResponse\x125\n" +
-	"\x05entry\x18\x01 \x01(\v2\x1f.syncnest.desktop.v1.DriveEntryR\x05entry\"y\n" +
+	"\x05entry\x18\x01 \x01(\v2\x1f.syncnest.desktop.v1.DriveEntryR\x05entry\"\xa8\x01\n" +
 	"\x12DeleteEntryRequest\x12\x1b\n" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12\x19\n" +
 	"\bentry_id\x18\x02 \x01(\tR\aentryId\x12+\n" +
-	"\x11expected_revision\x18\x03 \x01(\x04R\x10expectedRevision\"\x15\n" +
-	"\x13DeleteEntryResponse\"_\n" +
+	"\x11expected_revision\x18\x03 \x01(\x04R\x10expectedRevision\x12-\n" +
+	"\x12encryption_version\x18\x04 \x01(\rR\x11encryptionVersion\"\x15\n" +
+	"\x13DeleteEntryResponse\"\x8e\x01\n" +
 	"\x13DeleteFolderRequest\x12\x1b\n" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12+\n" +
-	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\"\x16\n" +
+	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\x12-\n" +
+	"\x12encryption_version\x18\x03 \x01(\rR\x11encryptionVersion\"\x16\n" +
 	"\x14DeleteFolderResponse2\x90\f\n" +
 	"\x0eDesktopService\x12K\n" +
 	"\x04Ping\x12 .syncnest.desktop.v1.PingRequest\x1a!.syncnest.desktop.v1.PingResponse\x12Z\n" +

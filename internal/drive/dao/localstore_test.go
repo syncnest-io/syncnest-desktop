@@ -19,7 +19,7 @@ func TestOpenLocalStoreInitializesCurrentSchema(t *testing.T) {
 	assertTableColumns(t, store.DB(), "app_metadata", []string{"key", "value"})
 	assertTableColumns(t, store.DB(), "folders", []string{
 		"id", "name", "path", "added_at", "indexed_at", "remote_folder_id",
-		"remote_revision", "remote_modified_at", "remote_change_cursor",
+		"remote_revision", "remote_modified_at", "remote_change_cursor", "key_envelope",
 	})
 	assertTableColumns(t, store.DB(), "file_entries", []string{
 		"id", "folder_id", "relative_path", "parent_path", "name", "entry_type",

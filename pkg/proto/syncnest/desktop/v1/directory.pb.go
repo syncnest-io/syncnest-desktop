@@ -29,9 +29,11 @@ type ListFoldersRequest struct {
 	// and maximum values when this field is zero or too large.
 	PageSize int32 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// The token returned by a previous ListFolders call.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,4,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ListFoldersRequest) Reset() {
@@ -85,6 +87,13 @@ func (x *ListFoldersRequest) GetPageToken() string {
 	return ""
 }
 
+func (x *ListFoldersRequest) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
+	}
+	return 0
+}
+
 type ListFoldersResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Folders in the current page.
@@ -93,8 +102,10 @@ type ListFoldersResponse struct {
 	TotalCount int64 `protobuf:"varint,2,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
 	// Token for the next page. Empty when there are no more folders.
 	NextPageToken string `protobuf:"bytes,3,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,4,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ListFoldersResponse) Reset() {
@@ -148,13 +159,22 @@ func (x *ListFoldersResponse) GetNextPageToken() string {
 	return ""
 }
 
+func (x *ListFoldersResponse) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
+	}
+	return 0
+}
+
 type RenameFolderRequest struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	FolderId         string                 `protobuf:"bytes,1,opt,name=folder_id,json=folderId,proto3" json:"folder_id,omitempty"`
 	Name             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	ExpectedRevision uint64                 `protobuf:"varint,3,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	EncryptionVersion uint32 `protobuf:"varint,4,opt,name=encryption_version,json=encryptionVersion,proto3" json:"encryption_version,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *RenameFolderRequest) Reset() {
@@ -208,6 +228,13 @@ func (x *RenameFolderRequest) GetExpectedRevision() uint64 {
 	return 0
 }
 
+func (x *RenameFolderRequest) GetEncryptionVersion() uint32 {
+	if x != nil {
+		return x.EncryptionVersion
+	}
+	return 0
+}
+
 type RenameFolderResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Folder        *Folder                `protobuf:"bytes,1,opt,name=folder,proto3" json:"folder,omitempty"`
@@ -256,21 +283,24 @@ var File_desktop_v1_directory_proto protoreflect.FileDescriptor
 
 const file_desktop_v1_directory_proto_rawDesc = "" +
 	"\n" +
-	"\x1adesktop/v1/directory.proto\x12\x13syncnest.desktop.v1\x1a\x16desktop/v1/model.proto\"m\n" +
+	"\x1adesktop/v1/directory.proto\x12\x13syncnest.desktop.v1\x1a\x16desktop/v1/model.proto\"\x9c\x01\n" +
 	"\x12ListFoldersRequest\x12\x1b\n" +
 	"\tparent_id\x18\x01 \x01(\tR\bparentId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"\x95\x01\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12-\n" +
+	"\x12encryption_version\x18\x04 \x01(\rR\x11encryptionVersion\"\xc4\x01\n" +
 	"\x13ListFoldersResponse\x125\n" +
 	"\afolders\x18\x01 \x03(\v2\x1b.syncnest.desktop.v1.FolderR\afolders\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x03R\n" +
 	"totalCount\x12&\n" +
-	"\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken\"s\n" +
+	"\x0fnext_page_token\x18\x03 \x01(\tR\rnextPageToken\x12-\n" +
+	"\x12encryption_version\x18\x04 \x01(\rR\x11encryptionVersion\"\xa2\x01\n" +
 	"\x13RenameFolderRequest\x12\x1b\n" +
 	"\tfolder_id\x18\x01 \x01(\tR\bfolderId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12+\n" +
-	"\x11expected_revision\x18\x03 \x01(\x04R\x10expectedRevision\"K\n" +
+	"\x11expected_revision\x18\x03 \x01(\x04R\x10expectedRevision\x12-\n" +
+	"\x12encryption_version\x18\x04 \x01(\rR\x11encryptionVersion\"K\n" +
 	"\x14RenameFolderResponse\x123\n" +
 	"\x06folder\x18\x01 \x01(\v2\x1b.syncnest.desktop.v1.FolderR\x06folder2\xd9\x01\n" +
 	"\x10DirectoryService\x12`\n" +

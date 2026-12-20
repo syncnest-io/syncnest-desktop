@@ -143,7 +143,20 @@ func New(i do.Injector) (*FolderService, error) {
 		service.close()
 		return nil, err
 	}
-	service.remote = newAuthenticatedServerFolderRegistrar(credentials)
+	registrar := newAuthenticatedServerFolderRegistrar(credentials)
+	registrar.cacheDir = filepath.Join(filepath.Dir(storeConfig.LegacyConfigPath), "encrypted-uploads")
+	roots, err := service.folders.ListFolders()
+	if err != nil {
+		service.close()
+		return nil, err
+	}
+	for _, root := range roots {
+		if err = registrar.vault.pin(root.RemoteFolderID, root.KeyEnvelope); err != nil {
+			service.close()
+			return nil, err
+		}
+	}
+	service.remote = registrar
 	service.startAutoSync()
 	return service, nil
 }
@@ -417,7 +430,7 @@ func (s *FolderService) ListFolders() ([]Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.folders.ListFoldersWithAvailability()
+	return s.listedFolders()
 }
 
 // RefreshFolders reconciles the local folder list with the server's authoritative roots.
@@ -425,7 +438,7 @@ func (s *FolderService) RefreshFolders() ([]Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.remote == nil {
-		return s.folders.ListFoldersWithAvailability()
+		return s.listedFolders()
 	}
 	remoteFolders, err := s.remote.ListFolders(context.Background())
 	if err != nil {
@@ -440,7 +453,7 @@ func (s *FolderService) RefreshFolders() ([]Folder, error) {
 			s.watcher.removeRoot(folder.id)
 		}
 	}
-	return s.folders.ListFoldersWithAvailability()
+	return s.listedFolders()
 }
 
 // RenameFolder updates the shared server name without renaming the directory on disk.
@@ -2823,6 +2836,12 @@ func hashFile(path string) (string, error) {
 // AddFolder opens the native folder picker and persists a new selection.
 // A nil result means the user cancelled the picker.
 func (s *FolderService) AddFolder() (*Folder, error) {
+	return s.pickFolder(nil)
+}
+func (s *FolderService) AddEncryptedFolder(code string) (*Folder, error) {
+	return s.pickFolder(&code)
+}
+func (s *FolderService) pickFolder(code *string) (*Folder, error) {
 	path, err := s.app.Dialog.OpenFile().
 		SetTitle("添加同步文件夹").
 		SetMessage("选择一个要添加到 SyncNest 的本地文件夹").
@@ -2838,7 +2857,7 @@ func (s *FolderService) AddFolder() (*Folder, error) {
 		return nil, nil
 	}
 
-	return s.addFolder(path)
+	return s.registerFolder(path, code)
 }
 
 // MountFolder associates an existing server folder with a local directory on this device.
@@ -2885,6 +2904,21 @@ func (s *FolderService) mountFolder(remoteFolderID, path string) (*Folder, error
 		return nil, err
 	}
 
+	if r, ok := s.remote.(*serverFolderRegistrar); ok {
+		if _, err := r.vault.cipher(remoteFolderID); err != nil {
+			return nil, err
+		}
+	}
+	target, _, err := s.folders.FindFolderByRemoteID(remoteFolderID)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("同步文件夹不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = s.checkRootOverlap(resolvedPath, remoteFolderID, len(target.KeyEnvelope) > 0); err != nil {
+		return nil, err
+	}
 	folder, folderID, err := s.folders.MountFolder(remoteFolderID, absPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("同步文件夹不存在")
@@ -2904,6 +2938,9 @@ func (s *FolderService) mountFolder(remoteFolderID, path string) (*Folder, error
 }
 
 func (s *FolderService) addFolder(path string) (*Folder, error) {
+	return s.registerFolder(path, nil)
+}
+func (s *FolderService) registerFolder(path string, code *string) (*Folder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -2924,6 +2961,9 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 	}
 
 	if folder, folderID, err := s.folders.FindFolder(absPath); err == nil {
+		if code != nil {
+			return nil, errors.New("此目录已添加，请选择新的加密目录")
+		}
 		if err := s.replaceFolderIndex(folderID, resolvedPath); err != nil {
 			return nil, err
 		}
@@ -2936,19 +2976,35 @@ func (s *FolderService) addFolder(path string) (*Folder, error) {
 		return nil, err
 	}
 
+	if err = s.checkRootOverlap(resolvedPath, "", code != nil); err != nil {
+		return nil, err
+	}
+	if code != nil && s.remote == nil {
+		return nil, errors.New("未配置 SyncNest Server")
+	}
 	folder := Folder{
 		Name:    filepath.Base(absPath),
 		Path:    absPath,
 		AddedAt: time.Now().Format(time.RFC3339),
 	}
 	if s.remote != nil {
-		remoteFolder, err := s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
+		var root remoteFolder
+		if code != nil {
+			r, ok := s.remote.(*serverFolderRegistrar)
+			if !ok {
+				return nil, errors.New("服务器不支持端到端加密")
+			}
+			root, err = r.addEncryptedRoot(folder.Name, *code)
+		} else {
+			root, err = s.remote.AddFolder(context.Background(), folder.Name, info.ModTime())
+		}
 		if err != nil {
 			return nil, err
 		}
-		folder.RemoteFolderID = remoteFolder.ID
-		folder.RemoteRevision = remoteFolder.Revision
-		folder.RemoteModifiedAt = remoteFolder.ModifiedAt.Format(time.RFC3339Nano)
+		folder.KeyEnvelope = root.KeyEnvelope
+		folder.RemoteFolderID = root.ID
+		folder.RemoteRevision = root.Revision
+		folder.RemoteModifiedAt = root.ModifiedAt.Format(time.RFC3339Nano)
 	}
 	folderID, err := s.folders.UpsertFolder(folder)
 	if err != nil {

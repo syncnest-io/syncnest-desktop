@@ -33,9 +33,11 @@ type Folder struct {
 	// parent folder.
 	//
 	// Deprecated: Marked as deprecated in desktop/v1/model.proto.
-	ParentId      string                 `protobuf:"bytes,3,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
-	Revision      uint64                 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
-	ModifiedAt    *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	ParentId   string                 `protobuf:"bytes,3,opt,name=parent_id,json=parentId,proto3" json:"parent_id,omitempty"`
+	Revision   uint64                 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
+	ModifiedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=modified_at,json=modifiedAt,proto3" json:"modified_at,omitempty"`
+	// E2EE v1. Empty or zero for legacy plaintext synchronization.
+	KeyEnvelope   []byte `protobuf:"bytes,6,opt,name=key_envelope,json=keyEnvelope,proto3" json:"key_envelope,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -106,18 +108,26 @@ func (x *Folder) GetModifiedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *Folder) GetKeyEnvelope() []byte {
+	if x != nil {
+		return x.KeyEnvelope
+	}
+	return nil
+}
+
 var File_desktop_v1_model_proto protoreflect.FileDescriptor
 
 const file_desktop_v1_model_proto_rawDesc = "" +
 	"\n" +
-	"\x16desktop/v1/model.proto\x12\x13syncnest.desktop.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa6\x01\n" +
+	"\x16desktop/v1/model.proto\x12\x13syncnest.desktop.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc9\x01\n" +
 	"\x06Folder\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1f\n" +
 	"\tparent_id\x18\x03 \x01(\tB\x02\x18\x01R\bparentId\x12\x1a\n" +
 	"\brevision\x18\x04 \x01(\x04R\brevision\x12;\n" +
 	"\vmodified_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"modifiedAtB\xe4\x01\n" +
+	"modifiedAt\x12!\n" +
+	"\fkey_envelope\x18\x06 \x01(\fR\vkeyEnvelopeB\xe4\x01\n" +
 	"\x17com.syncnest.desktop.v1B\n" +
 	"ModelProtoP\x01ZOgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1;desktopv1\xa2\x02\x03SDX\xaa\x02\x13Syncnest.Desktop.V1\xca\x02\x13Syncnest\\Desktop\\V1\xe2\x02\x1fSyncnest\\Desktop\\V1\\GPBMetadata\xea\x02\x15Syncnest::Desktop::V1b\x06proto3"
 

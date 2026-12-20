@@ -3004,6 +3004,26 @@ button {
   margin-top: 0;
 }
 
+.encryption-option {
+  display: grid;
+  gap: 6px;
+  margin: 16px 0;
+  font-size: 12px;
+  color: #30353b;
+  cursor: pointer;
+}
+
+.encryption-option input {
+  vertical-align: middle;
+  margin: 0 5px 0 0;
+}
+
+.encryption-option span + span {
+  padding-left: 22px;
+  font-size: 11px;
+  color: #626973;
+}
+
 .rename-field {
   display: block;
   margin-top: 17px;

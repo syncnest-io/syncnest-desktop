@@ -37,6 +37,7 @@ type FileDetails struct {
 }
 
 type RemoteDirectoryEntry struct {
+	WireHash    string
 	ID          string
 	Name        string
 	Size        int64
@@ -47,6 +48,7 @@ type RemoteDirectoryEntry struct {
 }
 
 type BlobVariant struct {
+	FolderID  string
 	Name      string
 	Content   []byte
 	MediaType string

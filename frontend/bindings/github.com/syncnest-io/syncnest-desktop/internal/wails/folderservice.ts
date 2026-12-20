@@ -14,6 +14,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AddEncryptedFolder(code: string): $CancellablePromise<$models.Folder | null> {
+    return $Call.ByID(55117052, code);
+}
+
 export function AddFolder(): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(2128401500);
 }
@@ -117,6 +121,10 @@ export function PauseTransfer(taskID: string): $CancellablePromise<void> {
     return $Call.ByID(707468770, taskID);
 }
 
+export function PrepareEncryption(): $CancellablePromise<string> {
+    return $Call.ByID(4162069193);
+}
+
 export function RefreshFolders(): $CancellablePromise<$models.Folder[] | null> {
     return $Call.ByID(2303598661);
 }
@@ -165,6 +173,10 @@ export function StartFileDrag(rootPath: string, paths: string[] | null): $Cancel
  */
 export function SyncNow(): $CancellablePromise<$models.SyncStatus> {
     return $Call.ByID(4192623150);
+}
+
+export function UnlockFolder(id: string, code: string): $CancellablePromise<void> {
+    return $Call.ByID(68991265, id, code);
 }
 
 export function UploadEntry(rootPath: string, path: string): $CancellablePromise<$models.UploadResult | null> {

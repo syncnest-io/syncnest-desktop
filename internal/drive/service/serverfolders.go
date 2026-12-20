@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +51,8 @@ type desktopServiceClientFactory func(baseURL string) desktopv1.DesktopServiceCl
 type directoryServiceClientFactory func(baseURL string) desktopv1.DirectoryServiceClient
 
 type serverFolderRegistrar struct {
+	vault              keyVault
+	cacheDir           string
 	credentials        serverCredentials
 	newClient          desktopServiceClientFactory
 	newDirectoryClient directoryServiceClientFactory
@@ -125,6 +129,9 @@ func (c *staticServerCredentials) ForceRefresh(ctx context.Context) (string, err
 }
 
 func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modifiedAt time.Time) (remoteFolder, error) {
+	return r.createRoot(ctx, name, modifiedAt, nil)
+}
+func (r *serverFolderRegistrar) createRoot(ctx context.Context, name string, modifiedAt time.Time, envelope []byte) (remoteFolder, error) {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {
 		return remoteFolder{}, err
@@ -133,6 +140,10 @@ func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modi
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
 	request := &desktopv1.AddFolderRequest{Name: name, ModifiedAt: timestamppb.New(modifiedAt)}
+	if len(envelope) > 0 {
+		request.KeyEnvelope = envelope
+		request.ModifiedAt = nil
+	}
 	response, err := callAddFolder(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
@@ -147,10 +158,16 @@ func (r *serverFolderRegistrar) AddFolder(ctx context.Context, name string, modi
 	if response.GetFolder() == nil {
 		return remoteFolder{}, errors.New("SyncNest Server 未返回同步文件夹")
 	}
-	return remoteFolderFromProto(response.GetFolder()), nil
+	if !bytes.Equal(response.GetFolder().GetKeyEnvelope(), envelope) {
+		return remoteFolder{}, errIntegrity
+	}
+	return r.readRoot(response.GetFolder())
 }
 
 func (r *serverFolderRegistrar) ListFolders(ctx context.Context) ([]remoteFolder, error) {
+	return r.listRoots(ctx, false)
+}
+func (r *serverFolderRegistrar) listRoots(ctx context.Context, requireEncryption bool) ([]remoteFolder, error) {
 	client, token, err := r.authenticatedDirectoryClient(ctx)
 	if err != nil {
 		return nil, err
@@ -160,7 +177,7 @@ func (r *serverFolderRegistrar) ListFolders(ctx context.Context) ([]remoteFolder
 	pageToken := ""
 	for {
 		requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
-		request := &desktopv1.ListFoldersRequest{PageSize: 200, PageToken: pageToken}
+		request := &desktopv1.ListFoldersRequest{EncryptionVersion: 1, PageSize: 200, PageToken: pageToken}
 		response, callErr := callListFolders(requestContext, client, token, request)
 		if connect.CodeOf(callErr) == connect.CodeUnauthenticated {
 			token, err = r.credentials.ForceRefresh(requestContext)
@@ -175,8 +192,15 @@ func (r *serverFolderRegistrar) ListFolders(ctx context.Context) ([]remoteFolder
 		if callErr != nil {
 			return nil, mapFolderMutationError(callErr, "读取同步文件夹失败")
 		}
+		if requireEncryption && response.GetEncryptionVersion() != 1 {
+			return nil, errors.New("请先升级服务器以支持端到端加密")
+		}
 		for _, folder := range response.GetFolders() {
-			folders = append(folders, remoteFolderFromProto(folder))
+			root, err := r.readRoot(folder)
+			if err != nil {
+				return nil, err
+			}
+			folders = append(folders, root)
 		}
 		pageToken = response.GetNextPageToken()
 		if pageToken == "" {
@@ -196,8 +220,16 @@ func (r *serverFolderRegistrar) RenameFolder(
 	}
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.RenameFolderRequest{
-		FolderId: folderID, Name: name, ExpectedRevision: expectedRevision,
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return remoteFolder{}, err
+	}
+	wireName, err := c.path(name, false)
+	if err != nil {
+		return remoteFolder{}, err
+	}
+	request := &desktopv1.RenameFolderRequest{EncryptionVersion: c.version(),
+		FolderId: folderID, Name: wireName, ExpectedRevision: expectedRevision,
 	}
 	response, err := callRenameFolder(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
@@ -213,7 +245,7 @@ func (r *serverFolderRegistrar) RenameFolder(
 	if response.GetFolder() == nil {
 		return remoteFolder{}, errors.New("SyncNest Server 未返回同步文件夹")
 	}
-	return remoteFolderFromProto(response.GetFolder()), nil
+	return r.readRoot(response.GetFolder())
 }
 
 func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error {
@@ -224,7 +256,12 @@ func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID strin
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.DeleteFolderRequest{FolderId: folderID, ExpectedRevision: expectedRevision}
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return err
+	}
+
+	request := &desktopv1.DeleteFolderRequest{EncryptionVersion: c.version(), FolderId: folderID, ExpectedRevision: expectedRevision}
 	_, err = callDeleteFolder(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
@@ -256,7 +293,12 @@ func (r *serverFolderRegistrar) DeleteEntry(ctx context.Context, folderID, entry
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.DeleteEntryRequest{
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return err
+	}
+
+	request := &desktopv1.DeleteEntryRequest{EncryptionVersion: c.version(),
 		FolderId: folderID, EntryId: entryID, ExpectedRevision: expectedRevision,
 	}
 	_, err = callDeleteEntry(requestContext, client, token, request)
@@ -316,9 +358,17 @@ func (r *serverFolderRegistrar) MoveEntry(
 	}
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.MoveEntryRequest{
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	wireName, err := c.path(name, false)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	request := &desktopv1.MoveEntryRequest{EncryptionVersion: c.version(),
 		FolderId: folderID, EntryId: entryID, ExpectedRevision: expectedRevision,
-		ParentId: parentID, Name: name,
+		ParentId: parentID, Name: wireName,
 	}
 	response, err := callMoveEntry(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
@@ -349,7 +399,7 @@ func (r *serverFolderRegistrar) MoveEntry(
 	if response.GetEntry() == nil {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回移动后的项目")
 	}
-	return remoteEntryFromProto(response.GetEntry()), nil
+	return c.entry(response.GetEntry())
 }
 
 func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, relativePath string) ([]remoteDirectoryEntry, error) {
@@ -360,7 +410,15 @@ func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, rel
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.ListDirectoryRequest{FolderId: folderID, RelativePath: relativePath}
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return nil, err
+	}
+	wireName, err := c.path(relativePath, false)
+	if err != nil {
+		return nil, err
+	}
+	request := &desktopv1.ListDirectoryRequest{FolderId: folderID, RelativePath: wireName}
 	response, err := callListDirectory(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(requestContext)
@@ -380,19 +438,11 @@ func (r *serverFolderRegistrar) ListDirectory(ctx context.Context, folderID, rel
 
 	entries := make([]remoteDirectoryEntry, 0, len(response.GetEntries()))
 	for _, entry := range response.GetEntries() {
-		modifiedAt := time.Time{}
-		if entry.GetModifiedAt() != nil && entry.GetModifiedAt().CheckValid() == nil {
-			modifiedAt = entry.GetModifiedAt().AsTime()
+		decoded, err := c.entry(entry)
+		if err != nil {
+			return nil, err
 		}
-		entries = append(entries, remoteDirectoryEntry{
-			ID:          entry.GetId(),
-			Name:        entry.GetName(),
-			Size:        int64(entry.GetSize()),
-			Revision:    entry.GetRevision(),
-			ContentHash: entry.GetContentHash(),
-			IsDirectory: entry.GetKind() == "directory",
-			ModifiedAt:  modifiedAt,
-		})
+		entries = append(entries, decoded)
 	}
 	return entries, nil
 }
@@ -430,6 +480,10 @@ func (r *serverFolderRegistrar) ListEntryChanges(ctx context.Context, folderID s
 		Changes:      make([]remoteEntryChange, 0, len(response.GetChanges())),
 		NextSequence: response.GetNextSequence(), HasMore: response.GetHasMore(),
 	}
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return remoteEntryChangesPage{}, err
+	}
 	previousSequence := afterSequence
 	for _, change := range response.GetChanges() {
 		if change.GetSequence() <= previousSequence || change.GetSequence() > page.NextSequence ||
@@ -443,9 +497,17 @@ func (r *serverFolderRegistrar) ListEntryChanges(ctx context.Context, folderID s
 			}
 			changedAt = change.GetChangedAt().AsTime()
 		}
+		current, err := c.path(change.GetRelativePath(), true)
+		if err != nil {
+			return remoteEntryChangesPage{}, err
+		}
+		previous, err := c.path(change.GetPreviousRelativePath(), true)
+		if err != nil {
+			return remoteEntryChangesPage{}, err
+		}
 		page.Changes = append(page.Changes, remoteEntryChange{
 			Sequence: change.GetSequence(), EntryID: change.GetEntryId(),
-			RelativePath: change.GetRelativePath(), PreviousRelativePath: change.GetPreviousRelativePath(),
+			RelativePath: current, PreviousRelativePath: previous,
 			Kind: change.GetKind(), EntryKind: change.GetEntryKind(),
 			Revision: change.GetRevision(), ChangedAt: changedAt,
 		})
@@ -465,7 +527,15 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 
 	prepareContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.PrepareDownloadRequest{FolderId: folderID, RelativePath: relativePath}
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	wireName, err := c.path(relativePath, false)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	request := &desktopv1.PrepareDownloadRequest{FolderId: folderID, RelativePath: wireName}
 	response, err := callPrepareDownload(prepareContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, refreshErr := r.credentials.ForceRefresh(prepareContext)
@@ -481,22 +551,14 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 	if metadata == nil || metadata.GetId() == "" || metadata.GetRevision() == 0 || metadata.GetKind() != "file" || metadata.GetContentHash() == "" {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 返回的下载文件信息无效")
 	}
-	modifiedAt := time.Time{}
-	if metadata.GetModifiedAt() != nil && metadata.GetModifiedAt().CheckValid() == nil {
-		modifiedAt = metadata.GetModifiedAt().AsTime()
-	}
-	entry := remoteDirectoryEntry{
-		ID:          metadata.GetId(),
-		Name:        metadata.GetName(),
-		Size:        int64(metadata.GetSize()),
-		Revision:    metadata.GetRevision(),
-		ContentHash: metadata.GetContentHash(),
-		ModifiedAt:  modifiedAt,
+	entry, err := c.entry(metadata)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
 	}
 	if offset < 0 || offset > entry.Size {
 		return remoteDirectoryEntry{}, errDownloadRestart
 	}
-	if offset == entry.Size {
+	if offset == entry.Size && (c == nil || entry.Size > 0) {
 		// Everything is already present in the staging file; the caller still
 		// validates the full checksum before publishing it.
 		return entry, nil
@@ -504,18 +566,34 @@ func (r *serverFolderRegistrar) DownloadFile(ctx context.Context, folderID, rela
 	if response.GetDownloadUrl() == "" {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 未返回下载地址")
 	}
-	written, status, err := r.downloadHTTP(ctx, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
+	total := entry.Size
+	var writer *chunkWriter
+	if c != nil {
+		m, err := c.fileInfo(metadata.GetEncryptedMetadata())
+		if err != nil {
+			return remoteDirectoryEntry{}, err
+		}
+		writer, err = newChunkWriter(destination, m, offset)
+		if err != nil {
+			return remoteDirectoryEntry{}, err
+		}
+		destination = writer
+		total = wireSize(entry.Size)
+		offset += offset / chunkSize * tagSize
+		progress = plainProgress(progress, entry.Size)
+	}
+	written, status, err := r.downloadHTTP(ctx, response.GetDownloadUrl(), token, destination, offset, relativePath, total, progress, limiter)
 	if status == http.StatusUnauthorized {
 		token, refreshErr := r.credentials.ForceRefresh(ctx)
 		if refreshErr != nil {
 			return remoteDirectoryEntry{}, refreshErr
 		}
-		written, status, err = r.downloadHTTP(ctx, response.GetDownloadUrl(), token, destination, offset, relativePath, entry.Size, progress, limiter)
+		written, status, err = r.downloadHTTP(ctx, response.GetDownloadUrl(), token, destination, offset, relativePath, total, progress, limiter)
 	}
 	if err != nil {
 		return remoteDirectoryEntry{}, mapFileHTTPError("下载文件", status, err)
 	}
-	if offset+written != entry.Size {
+	if offset+written != total || (writer != nil && !writer.done) {
 		return remoteDirectoryEntry{}, errors.New("下载文件大小不匹配")
 	}
 	return entry, nil
@@ -529,8 +607,23 @@ func (r *serverFolderRegistrar) PutBlobVariant(ctx context.Context, entryID stri
 	if err != nil {
 		return err
 	}
+	c, err := r.vault.cipher(variant.FolderID)
+	if err != nil {
+		return err
+	}
+	if c != nil {
+		raw, err := json.Marshal(variant)
+		if err != nil {
+			return err
+		}
+		data, err := seal(c.key, "variant/"+variant.Name, raw)
+		if err != nil {
+			return err
+		}
+		variant = blobVariant{Name: variant.Name, MediaType: encryptedMedia, Content: data}
+	}
 	digest := sha256.Sum256(variant.Content)
-	request := &desktopv1.PutBlobVariantRequest{
+	request := &desktopv1.PutBlobVariantRequest{EncryptionVersion: c.version(),
 		EntryId: entryID, EntryRevision: entryRevision, Variant: variant.Name,
 		Content: variant.Content, ContentHash: hex.EncodeToString(digest[:]), MediaType: variant.MediaType,
 		Width: variant.Width, Height: variant.Height,
@@ -559,8 +652,16 @@ func (r *serverFolderRegistrar) GetBlobVariant(ctx context.Context, folderID, re
 	if err != nil {
 		return blobVariant{}, err
 	}
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return blobVariant{}, err
+	}
+	wireName, err := c.path(relativePath, false)
+	if err != nil {
+		return blobVariant{}, err
+	}
 	request := &desktopv1.GetBlobVariantRequest{
-		FolderId: folderID, RelativePath: relativePath, Variant: variantName,
+		FolderId: folderID, RelativePath: wireName, Variant: variantName,
 	}
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
@@ -573,6 +674,17 @@ func (r *serverFolderRegistrar) GetBlobVariant(ctx context.Context, folderID, re
 	}
 	if err != nil {
 		return blobVariant{}, mapBlobVariantError(err, "读取缩略图失败")
+	}
+	if c != nil {
+		raw, err := unseal(c.key, "variant/"+variantName, response.GetContent())
+		if err != nil {
+			return blobVariant{}, err
+		}
+		var variant blobVariant
+		if json.Unmarshal(raw, &variant) != nil || variant.Name != variantName || variant.FolderID != folderID || len(variant.Content) == 0 || variant.Width == 0 || variant.Height == 0 || (variant.MediaType != "image/jpeg" && variant.MediaType != "image/png") {
+			return blobVariant{}, errIntegrity
+		}
+		return variant, nil
 	}
 	if response.GetVariant() != variantName || len(response.GetContent()) == 0 || response.GetMediaType() == "" ||
 		response.GetWidth() == 0 || response.GetHeight() == 0 {
@@ -656,11 +768,22 @@ func (r *serverFolderRegistrar) addDirectory(ctx context.Context, folderID, pare
 
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
-	request := &desktopv1.AddDirectoryRequest{
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return "", err
+	}
+	wireName, err := c.path(name, false)
+	if err != nil {
+		return "", err
+	}
+	request := &desktopv1.AddDirectoryRequest{EncryptionVersion: c.version(),
 		FolderId:   folderID,
 		ParentId:   parentID,
-		Name:       name,
+		Name:       wireName,
 		ModifiedAt: timestamppb.New(modifiedAt),
+	}
+	if c != nil {
+		request.ModifiedAt = nil
 	}
 	response, err := callAddDirectory(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
@@ -704,9 +827,17 @@ func (r *serverFolderRegistrar) findExistingDirectory(ctx context.Context, folde
 	}
 	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
 	defer cancel()
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return "", err
+	}
+	wirePath, err := c.path(pathpkg.Join(relativeParentPath, name), false)
+	if err != nil {
+		return "", err
+	}
 	request := &desktopv1.ListDirectoryRequest{
 		FolderId:     folderID,
-		RelativePath: pathpkg.Join(relativeParentPath, name),
+		RelativePath: wirePath,
 	}
 	_, err = callListDirectory(requestContext, client, token, request)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
@@ -887,8 +1018,6 @@ func (r *serverFolderRegistrar) uploadFile(
 		return remoteDirectoryEntry{}, err
 	}
 
-	prepareContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
-	defer cancel()
 	prepareRequest := &desktopv1.PrepareUploadRequest{
 		FolderId:            folderID,
 		ParentId:            parentID,
@@ -901,6 +1030,50 @@ func (r *serverFolderRegistrar) uploadFile(
 		ExpectedRevision:    baseline.RemoteRevision,
 		ExpectedContentHash: baseline.ContentHash,
 	}
+	c, err := r.vault.cipher(folderID)
+	if err != nil {
+		return remoteDirectoryEntry{}, err
+	}
+	wirePath, wireLength := node.Path, node.size
+	var snap snapshot
+	if c != nil {
+		prepareRequest.ExpectedContentHash = ""
+		prepareRequest.Name, err = c.path(node.name, false)
+		if err != nil {
+			return remoteDirectoryEntry{}, err
+		}
+		parent := pathpkg.Dir(relativePath)
+		if parent == "." {
+			parent = ""
+		}
+		if baseline.RemoteEntryID != "" {
+			entries, err := r.ListDirectory(ctx, folderID, parent)
+			if err != nil {
+				return remoteDirectoryEntry{}, err
+			}
+			var expected string
+			for _, e := range entries {
+				if e.ID == baseline.RemoteEntryID && e.Revision == baseline.RemoteRevision && e.ContentHash == baseline.ContentHash {
+					expected = e.WireHash
+					break
+				}
+			}
+			if expected == "" {
+				return remoteDirectoryEntry{}, errors.New("服务器文件已更改，请刷新后处理冲突")
+			}
+			prepareRequest.ExpectedContentHash = expected
+		}
+		snap, err = c.snapshot(ctx, r.cacheDir, node, contentHash, mediaType, baseline)
+		if err != nil {
+			return remoteDirectoryEntry{}, err
+		}
+		wirePath, wireLength, mediaType = snap.path, wireSize(node.size), encryptedMedia
+		prepareRequest.Size, prepareRequest.ContentHash = uint64(wireLength), snap.WireHash
+		prepareRequest.MediaType, prepareRequest.ModifiedAt, prepareRequest.EncryptedMetadata = mediaType, nil, snap.metadata
+		progress = plainProgress(progress, node.size)
+	}
+	prepareContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
 	prepared, err := callPrepareUpload(prepareContext, client, token, prepareRequest)
 	if connect.CodeOf(err) == connect.CodeUnauthenticated {
 		token, err = r.credentials.ForceRefresh(prepareContext)
@@ -918,6 +1091,9 @@ func (r *serverFolderRegistrar) uploadFile(
 			parentPath = ""
 		}
 		if existing, ok, findErr := r.findMatchingRemoteFile(ctx, folderID, parentPath, node.name, contentHash, node.size); findErr == nil && ok {
+			if c != nil {
+				snap.discard()
+			}
 			return existing, nil
 		}
 	}
@@ -929,19 +1105,19 @@ func (r *serverFolderRegistrar) uploadFile(
 	}
 
 	offset := int64(prepared.GetReceivedSize())
-	if offset < 0 || offset > node.size {
+	if offset < 0 || offset > wireLength {
 		// A stored offset that cannot belong to this file means the resumable
 		// buffer is unusable; fall back to sending the complete file again.
 		offset = 0
 	}
 	if !prepared.GetUploadSkipped() {
-		status, err := r.uploadHTTP(ctx, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
+		status, err := r.uploadHTTP(ctx, prepared.GetUploadUrl(), token, wirePath, wireLength, offset, mediaType, relativePath, progress, limiter)
 		if status == http.StatusUnauthorized {
 			token, refreshErr := r.credentials.ForceRefresh(ctx)
 			if refreshErr != nil {
 				return remoteDirectoryEntry{}, refreshErr
 			}
-			status, err = r.uploadHTTP(ctx, prepared.GetUploadUrl(), token, node.Path, node.size, offset, mediaType, relativePath, progress, limiter)
+			status, err = r.uploadHTTP(ctx, prepared.GetUploadUrl(), token, wirePath, wireLength, offset, mediaType, relativePath, progress, limiter)
 		}
 		if err != nil {
 			// Keep the resumable session for pauses, network failures, and server
@@ -972,10 +1148,17 @@ func (r *serverFolderRegistrar) uploadFile(
 		return remoteDirectoryEntry{}, mapUploadError(err)
 	}
 	entry := completed.GetEntry()
-	if entry == nil || entry.GetId() == "" || entry.GetRevision() == 0 || entry.GetKind() != "file" || entry.GetContentHash() != contentHash {
+	if entry == nil || entry.GetId() == "" || entry.GetRevision() == 0 || entry.GetKind() != "file" || entry.GetContentHash() != prepareRequest.ContentHash {
 		return remoteDirectoryEntry{}, errors.New("SyncNest Server 返回的文件版本或校验和无效")
 	}
-	return remoteEntryFromProto(entry), nil
+	result, err := c.entry(entry)
+	if err == nil && c != nil {
+		if result.ContentHash != contentHash {
+			return remoteDirectoryEntry{}, errIntegrity
+		}
+		snap.discard()
+	}
+	return result, err
 }
 
 func (r *serverFolderRegistrar) uploadHTTP(ctx context.Context, rawURL, token, filePath string, size, offset int64, mediaType, relativePath string, progress transferProgress, limiter *bandwidthLimiter) (int, error) {

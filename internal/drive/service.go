@@ -46,5 +46,8 @@ type Service interface {
 	SetClipboardFiles(rootPath string, paths []string) error
 	StartFileDrag(rootPath string, paths []string) error
 	AddFolder() (*model.Folder, error)
+	AddEncryptedFolder(code string) (*model.Folder, error)
+	PrepareEncryption() (string, error)
+	UnlockFolder(id, code string) error
 	MountFolder(remoteFolderID string) (*model.Folder, error)
 }

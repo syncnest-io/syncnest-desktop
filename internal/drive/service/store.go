@@ -282,9 +282,9 @@ func (s *folderStore) ReconcileRemoteFolders(remoteFolders []remoteFolder) ([]fo
 				addedAt = time.Now()
 			}
 			result := tx.Exec(
-				`INSERT INTO folders(name, path, added_at, remote_folder_id, remote_revision, remote_modified_at)
-				 VALUES(?, NULL, ?, ?, ?, ?)`,
-				folder.Name, addedAt.Format(time.RFC3339), folder.ID, folder.Revision, nullableTime(folder.ModifiedAt),
+				`INSERT INTO folders(name, path, added_at, remote_folder_id, remote_revision, remote_modified_at,key_envelope)
+				 VALUES(?, NULL, ?, ?, ?, ?,?)`,
+				folder.Name, addedAt.Format(time.RFC3339), folder.ID, folder.Revision, nullableTime(folder.ModifiedAt), folder.KeyEnvelope,
 			)
 			if result.Error != nil {
 				return fmt.Errorf("添加远程同步文件夹: %w", result.Error)
