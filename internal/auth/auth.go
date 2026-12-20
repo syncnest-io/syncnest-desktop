@@ -15,6 +15,7 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/samber/do/v2"
 	"github.com/syncnest-io/syncnest-desktop/internal/config"
+	devicecrypto "github.com/syncnest-io/syncnest-desktop/internal/crypto"
 	"github.com/syncnest-io/syncnest-desktop/internal/update"
 	desktopv1 "github.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -49,6 +50,7 @@ type AuthService struct {
 	accessTokenExpiresAt  time.Time
 	refreshTokenExpiresAt time.Time
 	user                  *AuthUser
+	deviceKeys            *devicecrypto.KeyPair
 }
 
 func New(i do.Injector) (*AuthService, error) {
@@ -173,13 +175,19 @@ func (s *AuthService) Login(serverURL, username, password string) (*AuthSession,
 
 	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
 	defer cancel()
+	deviceKeys, err := devicecrypto.LoadOrCreate(normalizedURL)
+	if err != nil {
+		return nil, err
+	}
 	deviceName, platform, appVersion := loginDeviceMetadata()
 	response, err := s.newClient(normalizedURL).Login(ctx, &desktopv1.DesktopAuthServiceLoginRequest{
-		Username:   username,
-		Password:   password,
-		DeviceName: deviceName,
-		Platform:   platform,
-		AppVersion: appVersion,
+		Username:                  username,
+		Password:                  password,
+		DeviceName:                deviceName,
+		Platform:                  platform,
+		AppVersion:                appVersion,
+		DeviceEncryptionPublicKey: deviceKeys.EncryptionPublicKey(),
+		DeviceSigningPublicKey:    deviceKeys.SigningPublicKey(),
 	})
 	if err != nil {
 		return nil, desktopAuthError(err, "登录失败")
@@ -199,6 +207,7 @@ func (s *AuthService) Login(serverURL, username, password string) (*AuthSession,
 	s.mu.Lock()
 	s.applyTokenStateLocked(normalizedURL, tokens)
 	s.user = user
+	s.deviceKeys = deviceKeys
 	session := s.sessionLocked(false)
 	s.mu.Unlock()
 	return session, nil
@@ -220,6 +229,10 @@ func (s *AuthService) RestoreSession(serverURL string) (*AuthSession, error) {
 	}
 	if err != nil {
 		return nil, errors.New("无法读取系统安全存储中的登录信息")
+	}
+	deviceKeys, err := devicecrypto.LoadOrCreate(normalizedURL)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), serverRequestTimeout)
@@ -248,6 +261,7 @@ func (s *AuthService) RestoreSession(serverURL string) (*AuthSession, error) {
 	s.mu.Lock()
 	s.applyTokenStateLocked(normalizedURL, tokens)
 	s.user = user
+	s.deviceKeys = deviceKeys
 	session := s.sessionLocked(false)
 	s.mu.Unlock()
 	return session, nil

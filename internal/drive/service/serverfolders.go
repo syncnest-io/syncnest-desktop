@@ -248,6 +248,35 @@ func (r *serverFolderRegistrar) RenameFolder(
 	return r.readRoot(response.GetFolder())
 }
 
+func (r *serverFolderRegistrar) rotateFolderKey(ctx context.Context, folderID string, expectedRevision uint64, envelope []byte) (remoteFolder, error) {
+	client, token, err := r.authenticatedClient(ctx)
+	if err != nil {
+		return remoteFolder{}, err
+	}
+	requestContext, cancel := context.WithTimeout(ctx, serverRequestTimeout)
+	defer cancel()
+	request := &desktopv1.RotateFolderKeyRequest{FolderId: folderID, ExpectedRevision: expectedRevision, KeyEnvelope: envelope}
+	callContext, callInfo := connect.NewClientContext(requestContext)
+	callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+	response, err := client.RotateFolderKey(callContext, request)
+	if connect.CodeOf(err) == connect.CodeUnauthenticated {
+		token, refreshErr := r.credentials.ForceRefresh(requestContext)
+		if refreshErr != nil {
+			return remoteFolder{}, refreshErr
+		}
+		callContext, callInfo = connect.NewClientContext(requestContext)
+		callInfo.RequestHeader().Set("Authorization", "Bearer "+token)
+		response, err = client.RotateFolderKey(callContext, request)
+	}
+	if err != nil {
+		return remoteFolder{}, mapFolderMutationError(err, "轮换文件夹密钥失败")
+	}
+	if response.GetFolder() == nil || !bytes.Equal(response.GetFolder().GetKeyEnvelope(), envelope) {
+		return remoteFolder{}, errIntegrity
+	}
+	return r.readRoot(response.GetFolder())
+}
+
 func (r *serverFolderRegistrar) DeleteFolder(ctx context.Context, folderID string, expectedRevision uint64) error {
 	client, token, err := r.authenticatedClient(ctx)
 	if err != nil {

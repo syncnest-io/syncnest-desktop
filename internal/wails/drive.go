@@ -243,6 +243,22 @@ func (s *FolderService) StartFileDrag(rootPath string, paths []string) error {
 
 func (s *FolderService) PrepareEncryption() (string, error) { return s.service.PrepareEncryption() }
 func (s *FolderService) UnlockFolder(id, code string) error { return s.service.UnlockFolder(id, code) }
+
+func (s *FolderService) BeginDevicePairing() (string, error) {
+	return s.service.BeginDevicePairing()
+}
+
+func (s *FolderService) ApproveDevicePairing(pairingID string) error {
+	return s.service.ApproveDevicePairing(pairingID)
+}
+
+func (s *FolderService) CompleteDevicePairing(pairingID string) error {
+	return s.service.CompleteDevicePairing(pairingID)
+}
+
+func (s *FolderService) RotateDeviceKeys() error {
+	return s.service.RotateDeviceKeys()
+}
 func (s *FolderService) AddEncryptedFolder(code string) (*Folder, error) {
 	folder, err := s.service.AddEncryptedFolder(code)
 	if err != nil || folder == nil {

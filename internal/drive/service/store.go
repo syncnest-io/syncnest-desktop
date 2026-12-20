@@ -161,6 +161,20 @@ func (s *folderStore) RenameFolder(id int64, folder remoteFolder) error {
 	return nil
 }
 
+func (s *folderStore) UpdateRemoteFolderKey(id int64, folder remoteFolder) error {
+	updated, err := s.dao.Update(context.Background(), &model.FolderFilter{ID: dbkit.Eq(id)}, map[string]any{
+		"remote_revision": folder.Revision,
+		"key_envelope":    folder.KeyEnvelope,
+	})
+	if err != nil {
+		return fmt.Errorf("更新文件夹密钥: %w", err)
+	}
+	if updated == 0 {
+		return os.ErrNotExist
+	}
+	return nil
+}
+
 func (s *folderStore) DeleteFolder(id int64) error {
 	if _, err := s.dao.Delete(context.Background(), &model.FolderFilter{ID: dbkit.Eq(id)}); err != nil {
 		return fmt.Errorf("删除文件夹记录: %w", err)

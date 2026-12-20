@@ -22,12 +22,24 @@ export function AddFolder(): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(2128401500);
 }
 
+export function ApproveDevicePairing(pairingID: string): $CancellablePromise<void> {
+    return $Call.ByID(799893148, pairingID);
+}
+
+export function BeginDevicePairing(): $CancellablePromise<string> {
+    return $Call.ByID(1121385016);
+}
+
 export function ClearTransferRecords(): $CancellablePromise<number> {
     return $Call.ByID(1994016389);
 }
 
 export function ClipboardFiles(): $CancellablePromise<string[] | null> {
     return $Call.ByID(909587288);
+}
+
+export function CompleteDevicePairing(pairingID: string): $CancellablePromise<void> {
+    return $Call.ByID(3527431828, pairingID);
 }
 
 export function CopyEntries(rootPath: string, sourcePaths: string[] | null, destinationDirectoryPath: string, overwrite: boolean): $CancellablePromise<$models.MoveEntryResult | null> {
@@ -139,6 +151,10 @@ export function RenameEntry(rootPath: string, path: string, name: string): $Canc
 
 export function RenameFolder(remoteFolderID: string, name: string): $CancellablePromise<$models.Folder | null> {
     return $Call.ByID(3113755883, remoteFolderID, name);
+}
+
+export function RotateDeviceKeys(): $CancellablePromise<void> {
+    return $Call.ByID(35859996);
 }
 
 export function SavePreviewThumbnail(rootPath: string, path: string, dataURL: string, maxWidth: number, maxHeight: number): $CancellablePromise<void> {

@@ -3061,6 +3061,21 @@ button {
   background: #f4f5f6;
 }
 
+.pairing-panel {
+  padding: 14px 16px;
+}
+
+.pairing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pairing-code-field {
+  max-width: 480px;
+  margin-top: 14px;
+}
+
 .rename-path {
   overflow: hidden;
   margin: 8px 0 0;

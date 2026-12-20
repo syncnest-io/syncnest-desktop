@@ -49,5 +49,9 @@ type Service interface {
 	AddEncryptedFolder(code string) (*model.Folder, error)
 	PrepareEncryption() (string, error)
 	UnlockFolder(id, code string) error
+	BeginDevicePairing() (string, error)
+	ApproveDevicePairing(pairingID string) error
+	CompleteDevicePairing(pairingID string) error
+	RotateDeviceKeys() error
 	MountFolder(remoteFolderID string) (*model.Folder, error)
 }

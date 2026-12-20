@@ -63,6 +63,9 @@ const (
 	// DesktopServiceGetBlobVariantProcedure is the procedure name of the DesktopService's
 	// GetBlobVariant RPC.
 	DesktopServiceGetBlobVariantProcedure = "/syncnest.desktop.v1.DesktopService/GetBlobVariant"
+	// DesktopServiceRotateFolderKeyProcedure is the procedure name of the DesktopService's
+	// RotateFolderKey RPC.
+	DesktopServiceRotateFolderKeyProcedure = "/syncnest.desktop.v1.DesktopService/RotateFolderKey"
 )
 
 var (
@@ -171,6 +174,13 @@ var (
 			Procedure:  DesktopServiceGetBlobVariantProcedure,
 		}
 	})
+	desktopServiceRotateFolderKeySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_service_proto.Services().ByName("DesktopService").Methods().ByName("RotateFolderKey"),
+			Procedure:  DesktopServiceRotateFolderKeyProcedure,
+		}
+	})
 )
 
 // DesktopServiceClient is a client for the syncnest.desktop.v1.DesktopService service.
@@ -190,6 +200,7 @@ type DesktopServiceClient interface {
 	PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error)
 	PutBlobVariant(context.Context, *PutBlobVariantRequest) (*PutBlobVariantResponse, error)
 	GetBlobVariant(context.Context, *GetBlobVariantRequest) (*GetBlobVariantResponse, error)
+	RotateFolderKey(context.Context, *RotateFolderKeyRequest) (*RotateFolderKeyResponse, error)
 }
 
 // NewDesktopServiceClient constructs a client for the syncnest.desktop.v1.DesktopService service.
@@ -215,6 +226,7 @@ type DesktopServiceHandler interface {
 	PrepareDownload(context.Context, *PrepareDownloadRequest) (*PrepareDownloadResponse, error)
 	PutBlobVariant(context.Context, *PutBlobVariantRequest) (*PutBlobVariantResponse, error)
 	GetBlobVariant(context.Context, *GetBlobVariantRequest) (*GetBlobVariantResponse, error)
+	RotateFolderKey(context.Context, *RotateFolderKeyRequest) (*RotateFolderKeyResponse, error)
 }
 
 // RegisterDesktopServiceHandler registers svc as the syncnest.desktop.v1.DesktopService
@@ -237,6 +249,7 @@ func RegisterDesktopServiceHandler(server *connect.Server, svc DesktopServiceHan
 		connect.Method{Spec: desktopServicePrepareDownloadSpec(), Handler: adapter.prepareDownload},
 		connect.Method{Spec: desktopServicePutBlobVariantSpec(), Handler: adapter.putBlobVariant},
 		connect.Method{Spec: desktopServiceGetBlobVariantSpec(), Handler: adapter.getBlobVariant},
+		connect.Method{Spec: desktopServiceRotateFolderKeySpec(), Handler: adapter.rotateFolderKey},
 	)
 }
 
@@ -301,6 +314,10 @@ func (UnimplementedDesktopServiceHandler) PutBlobVariant(context.Context, *PutBl
 
 func (UnimplementedDesktopServiceHandler) GetBlobVariant(context.Context, *GetBlobVariantRequest) (*GetBlobVariantResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.GetBlobVariant is not implemented")
+}
+
+func (UnimplementedDesktopServiceHandler) RotateFolderKey(context.Context, *RotateFolderKeyRequest) (*RotateFolderKeyResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopService.RotateFolderKey is not implemented")
 }
 
 type desktopServiceClient struct {
@@ -422,6 +439,14 @@ func (c *desktopServiceClient) PutBlobVariant(ctx context.Context, req *PutBlobV
 func (c *desktopServiceClient) GetBlobVariant(ctx context.Context, req *GetBlobVariantRequest) (*GetBlobVariantResponse, error) {
 	var res GetBlobVariantResponse
 	if err := c.client.CallUnary(ctx, desktopServiceGetBlobVariantSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopServiceClient) RotateFolderKey(ctx context.Context, req *RotateFolderKeyRequest) (*RotateFolderKeyResponse, error) {
+	var res RotateFolderKeyResponse
+	if err := c.client.CallUnary(ctx, desktopServiceRotateFolderKeySpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -603,6 +628,18 @@ func (h desktopServiceHandler) getBlobVariant(ctx context.Context, _ connect.Spe
 		return err
 	}
 	res, err := h.svc.GetBlobVariant(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopServiceHandler) rotateFolderKey(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req RotateFolderKeyRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RotateFolderKey(ctx, &req)
 	if err != nil {
 		return err
 	}

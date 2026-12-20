@@ -59,8 +59,18 @@ func TestEncryptedRootRecovery(t *testing.T) {
 	if name, err := recovered.path(wire, true); err != nil || name != path {
 		t.Fatal(name, err)
 	}
-	if vault.pin("12", nil) == nil || vault.pin("12", other) == nil {
+	if vault.pin("12", nil) == nil || vault.pin("12", []byte{1}) == nil {
 		t.Fatal("accepted key substitution or downgrade")
+	}
+	rotated, err := vault.rotate("12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(rotated, envelope) {
+		t.Fatal("folder key envelope did not rotate")
+	}
+	if _, err := vault.cipher("12"); err != nil {
+		t.Fatal("rotated folder did not unlock: ", err)
 	}
 }
 

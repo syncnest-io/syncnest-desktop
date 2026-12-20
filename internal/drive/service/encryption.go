@@ -115,9 +115,10 @@ func (c *folderCipher) path(path string, decrypt bool) (string, error) {
 }
 
 type keyVault struct {
-	mu       sync.Mutex
-	roots    map[string][]byte
-	unlocked map[string]*folderCipher
+	mu         sync.Mutex
+	roots      map[string][]byte
+	unlocked   map[string]*folderCipher
+	deviceKeys map[string][]byte
 }
 
 func masterID(envelope []byte) string { return fmt.Sprintf("%x", sha256.Sum256(envelope[:73])) }
@@ -128,7 +129,20 @@ func (v *keyVault) pin(id string, envelope []byte) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if old, ok := v.roots[id]; ok && !bytes.Equal(old, envelope) {
-		return errIntegrity
+		if len(old) != 145 || len(envelope) != 145 || old[0] != 1 || envelope[0] != 1 {
+			return errIntegrity
+		}
+		master, err := loadMaster(old)
+		if err != nil {
+			return errLocked
+		}
+		if _, err := unseal(master, "folder", envelope[73:]); err != nil {
+			return errIntegrity
+		}
+		v.roots[id] = bytes.Clone(envelope)
+		delete(v.unlocked, id)
+		delete(v.deviceKeys, id)
+		return nil
 	}
 	if len(envelope) == 0 {
 		return nil
@@ -139,9 +153,40 @@ func (v *keyVault) pin(id string, envelope []byte) error {
 	if v.roots == nil {
 		v.roots = make(map[string][]byte)
 		v.unlocked = make(map[string]*folderCipher)
+		v.deviceKeys = make(map[string][]byte)
 	}
 	v.roots[id] = bytes.Clone(envelope)
 	return nil
+}
+
+func (v *keyVault) rotate(id string) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	envelope := v.roots[id]
+	if len(envelope) != 145 || envelope[0] != 1 {
+		return nil, errIntegrity
+	}
+	master, err := loadMaster(envelope)
+	if err != nil {
+		return nil, errLocked
+	}
+	key := randomKey()
+	wrapped, err := seal(master, "folder", key)
+	if err != nil {
+		return nil, err
+	}
+	updated := append(append([]byte(nil), envelope[:73]...), wrapped...)
+	v.roots[id] = updated
+	if v.unlocked == nil {
+		v.unlocked = make(map[string]*folderCipher)
+	}
+	cipher, err := newCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	v.unlocked[id] = cipher
+	delete(v.deviceKeys, id)
+	return updated, nil
 }
 
 func (v *keyVault) cipher(id string) (*folderCipher, error) {
@@ -153,6 +198,13 @@ func (v *keyVault) cipher(id string) (*folderCipher, error) {
 	}
 	if c := v.unlocked[id]; c != nil {
 		return c, nil
+	}
+	if key := v.deviceKeys[id]; len(key) == 32 {
+		c, err := newCipher(key)
+		if err == nil {
+			v.unlocked[id] = c
+		}
+		return c, err
 	}
 	master, err := loadMaster(envelope)
 	if err != nil {
@@ -167,6 +219,40 @@ func (v *keyVault) cipher(id string) (*folderCipher, error) {
 		v.unlocked[id] = c
 	}
 	return c, err
+}
+
+func (v *keyVault) pinDeviceKey(id string, key []byte) error {
+	if len(key) != 32 || id == "" {
+		return errIntegrity
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.deviceKeys == nil {
+		v.deviceKeys = make(map[string][]byte)
+	}
+	if old := v.deviceKeys[id]; len(old) > 0 && !bytes.Equal(old, key) {
+		return errIntegrity
+	}
+	v.deviceKeys[id] = bytes.Clone(key)
+	delete(v.unlocked, id)
+	return nil
+}
+
+func (v *keyVault) exportDeviceKeys() map[string][]byte {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	result := make(map[string][]byte, len(v.unlocked)+len(v.deviceKeys))
+	for id, cipher := range v.unlocked {
+		if cipher != nil && len(cipher.key) == 32 {
+			result[id] = bytes.Clone(cipher.key)
+		}
+	}
+	for id, key := range v.deviceKeys {
+		if len(key) == 32 {
+			result[id] = bytes.Clone(key)
+		}
+	}
+	return result
 }
 
 func loadMaster(envelope []byte) ([]byte, error) {

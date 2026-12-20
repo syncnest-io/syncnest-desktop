@@ -45,6 +45,18 @@ const (
 	DesktopAuthServiceRevokeOtherSessionsProcedure = "/syncnest.desktop.v1.DesktopAuthService/RevokeOtherSessions"
 	// DesktopAuthServiceLogoutProcedure is the procedure name of the DesktopAuthService's Logout RPC.
 	DesktopAuthServiceLogoutProcedure = "/syncnest.desktop.v1.DesktopAuthService/Logout"
+	// DesktopAuthServiceBeginDevicePairingProcedure is the procedure name of the DesktopAuthService's
+	// BeginDevicePairing RPC.
+	DesktopAuthServiceBeginDevicePairingProcedure = "/syncnest.desktop.v1.DesktopAuthService/BeginDevicePairing"
+	// DesktopAuthServiceGetDevicePairingProcedure is the procedure name of the DesktopAuthService's
+	// GetDevicePairing RPC.
+	DesktopAuthServiceGetDevicePairingProcedure = "/syncnest.desktop.v1.DesktopAuthService/GetDevicePairing"
+	// DesktopAuthServiceApproveDevicePairingProcedure is the procedure name of the DesktopAuthService's
+	// ApproveDevicePairing RPC.
+	DesktopAuthServiceApproveDevicePairingProcedure = "/syncnest.desktop.v1.DesktopAuthService/ApproveDevicePairing"
+	// DesktopAuthServiceCompleteDevicePairingProcedure is the procedure name of the
+	// DesktopAuthService's CompleteDevicePairing RPC.
+	DesktopAuthServiceCompleteDevicePairingProcedure = "/syncnest.desktop.v1.DesktopAuthService/CompleteDevicePairing"
 )
 
 var (
@@ -104,6 +116,34 @@ var (
 			Procedure:  DesktopAuthServiceLogoutProcedure,
 		}
 	})
+	desktopAuthServiceBeginDevicePairingSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("BeginDevicePairing"),
+			Procedure:  DesktopAuthServiceBeginDevicePairingProcedure,
+		}
+	})
+	desktopAuthServiceGetDevicePairingSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("GetDevicePairing"),
+			Procedure:  DesktopAuthServiceGetDevicePairingProcedure,
+		}
+	})
+	desktopAuthServiceApproveDevicePairingSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("ApproveDevicePairing"),
+			Procedure:  DesktopAuthServiceApproveDevicePairingProcedure,
+		}
+	})
+	desktopAuthServiceCompleteDevicePairingSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     File_desktop_v1_auth_proto.Services().ByName("DesktopAuthService").Methods().ByName("CompleteDevicePairing"),
+			Procedure:  DesktopAuthServiceCompleteDevicePairingProcedure,
+		}
+	})
 )
 
 // DesktopAuthServiceClient is a client for the syncnest.desktop.v1.DesktopAuthService service.
@@ -116,6 +156,10 @@ type DesktopAuthServiceClient interface {
 	RevokeSession(context.Context, *DesktopAuthServiceRevokeSessionRequest) (*DesktopAuthServiceRevokeSessionResponse, error)
 	RevokeOtherSessions(context.Context, *DesktopAuthServiceRevokeOtherSessionsRequest) (*DesktopAuthServiceRevokeOtherSessionsResponse, error)
 	Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error)
+	BeginDevicePairing(context.Context, *BeginDevicePairingRequest) (*BeginDevicePairingResponse, error)
+	GetDevicePairing(context.Context, *GetDevicePairingRequest) (*GetDevicePairingResponse, error)
+	ApproveDevicePairing(context.Context, *ApproveDevicePairingRequest) (*ApproveDevicePairingResponse, error)
+	CompleteDevicePairing(context.Context, *CompleteDevicePairingRequest) (*CompleteDevicePairingResponse, error)
 }
 
 // NewDesktopAuthServiceClient constructs a client for the syncnest.desktop.v1.DesktopAuthService
@@ -135,6 +179,10 @@ type DesktopAuthServiceHandler interface {
 	RevokeSession(context.Context, *DesktopAuthServiceRevokeSessionRequest) (*DesktopAuthServiceRevokeSessionResponse, error)
 	RevokeOtherSessions(context.Context, *DesktopAuthServiceRevokeOtherSessionsRequest) (*DesktopAuthServiceRevokeOtherSessionsResponse, error)
 	Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error)
+	BeginDevicePairing(context.Context, *BeginDevicePairingRequest) (*BeginDevicePairingResponse, error)
+	GetDevicePairing(context.Context, *GetDevicePairingRequest) (*GetDevicePairingResponse, error)
+	ApproveDevicePairing(context.Context, *ApproveDevicePairingRequest) (*ApproveDevicePairingResponse, error)
+	CompleteDevicePairing(context.Context, *CompleteDevicePairingRequest) (*CompleteDevicePairingResponse, error)
 }
 
 // RegisterDesktopAuthServiceHandler registers svc as the syncnest.desktop.v1.DesktopAuthService
@@ -150,6 +198,10 @@ func RegisterDesktopAuthServiceHandler(server *connect.Server, svc DesktopAuthSe
 		connect.Method{Spec: desktopAuthServiceRevokeSessionSpec(), Handler: adapter.revokeSession},
 		connect.Method{Spec: desktopAuthServiceRevokeOtherSessionsSpec(), Handler: adapter.revokeOtherSessions},
 		connect.Method{Spec: desktopAuthServiceLogoutSpec(), Handler: adapter.logout},
+		connect.Method{Spec: desktopAuthServiceBeginDevicePairingSpec(), Handler: adapter.beginDevicePairing},
+		connect.Method{Spec: desktopAuthServiceGetDevicePairingSpec(), Handler: adapter.getDevicePairing},
+		connect.Method{Spec: desktopAuthServiceApproveDevicePairingSpec(), Handler: adapter.approveDevicePairing},
+		connect.Method{Spec: desktopAuthServiceCompleteDevicePairingSpec(), Handler: adapter.completeDevicePairing},
 	)
 }
 
@@ -186,6 +238,22 @@ func (UnimplementedDesktopAuthServiceHandler) RevokeOtherSessions(context.Contex
 
 func (UnimplementedDesktopAuthServiceHandler) Logout(context.Context, *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.Logout is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) BeginDevicePairing(context.Context, *BeginDevicePairingRequest) (*BeginDevicePairingResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.BeginDevicePairing is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) GetDevicePairing(context.Context, *GetDevicePairingRequest) (*GetDevicePairingResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.GetDevicePairing is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) ApproveDevicePairing(context.Context, *ApproveDevicePairingRequest) (*ApproveDevicePairingResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.ApproveDevicePairing is not implemented")
+}
+
+func (UnimplementedDesktopAuthServiceHandler) CompleteDevicePairing(context.Context, *CompleteDevicePairingRequest) (*CompleteDevicePairingResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "syncnest.desktop.v1.DesktopAuthService.CompleteDevicePairing is not implemented")
 }
 
 type desktopAuthServiceClient struct {
@@ -251,6 +319,38 @@ func (c *desktopAuthServiceClient) RevokeOtherSessions(ctx context.Context, req 
 func (c *desktopAuthServiceClient) Logout(ctx context.Context, req *DesktopAuthServiceLogoutRequest) (*DesktopAuthServiceLogoutResponse, error) {
 	var res DesktopAuthServiceLogoutResponse
 	if err := c.client.CallUnary(ctx, desktopAuthServiceLogoutSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) BeginDevicePairing(ctx context.Context, req *BeginDevicePairingRequest) (*BeginDevicePairingResponse, error) {
+	var res BeginDevicePairingResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceBeginDevicePairingSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) GetDevicePairing(ctx context.Context, req *GetDevicePairingRequest) (*GetDevicePairingResponse, error) {
+	var res GetDevicePairingResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceGetDevicePairingSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) ApproveDevicePairing(ctx context.Context, req *ApproveDevicePairingRequest) (*ApproveDevicePairingResponse, error) {
+	var res ApproveDevicePairingResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceApproveDevicePairingSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *desktopAuthServiceClient) CompleteDevicePairing(ctx context.Context, req *CompleteDevicePairingRequest) (*CompleteDevicePairingResponse, error) {
+	var res CompleteDevicePairingResponse
+	if err := c.client.CallUnary(ctx, desktopAuthServiceCompleteDevicePairingSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -348,6 +448,54 @@ func (h desktopAuthServiceHandler) logout(ctx context.Context, _ connect.Spec, s
 		return err
 	}
 	res, err := h.svc.Logout(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) beginDevicePairing(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req BeginDevicePairingRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginDevicePairing(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) getDevicePairing(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req GetDevicePairingRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetDevicePairing(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) approveDevicePairing(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req ApproveDevicePairingRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ApproveDevicePairing(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h desktopAuthServiceHandler) completeDevicePairing(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req CompleteDevicePairingRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CompleteDevicePairing(ctx, &req)
 	if err != nil {
 		return err
 	}

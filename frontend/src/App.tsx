@@ -34,6 +34,7 @@ import {
   Grid2X2,
   Github,
   Info,
+  KeyRound,
   Laptop,
   List,
   ListChecks,
@@ -1088,6 +1089,8 @@ function App() {
   const [deviceSessionNotice, setDeviceSessionNotice] = useState('')
   const [revokingSessionID, setRevokingSessionID] = useState('')
   const [revokingOtherSessions, setRevokingOtherSessions] = useState(false)
+  const [pairingCode, setPairingCode] = useState('')
+  const [pairingBusy, setPairingBusy] = useState(false)
   const [serverConnection, setServerConnection] = useState<ServerConnectionState>('checking')
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
   const [serverWakeRequest, setServerWakeRequest] = useState(0)
@@ -1774,7 +1777,12 @@ function App() {
     setDeviceSessionNotice('')
     try {
       await AuthService.RevokeDeviceSession(session.id)
-      setDeviceSessionNotice(`已退出 ${deviceSessionLabel(session)}`)
+      try {
+        await FolderService.RotateDeviceKeys()
+        setDeviceSessionNotice(`已退出 ${deviceSessionLabel(session)}，加密文件夹密钥已轮换`)
+      } catch (reason) {
+        setDeviceSessionError(reason instanceof Error ? `设备已退出，但密钥轮换未完成：${reason.message}` : '设备已退出，但密钥轮换未完成')
+      }
       await loadDeviceSessions()
     } catch (reason) {
       setDeviceSessionError(reason instanceof Error ? reason.message : '退出设备失败')
@@ -1792,12 +1800,66 @@ function App() {
       const session = await AuthService.RevokeOtherDeviceSessions()
       if (!session) throw new Error('服务器未返回新的登录会话')
       setAuthSession(session)
-      setDeviceSessionNotice('其他设备已全部退出')
+      try {
+        await FolderService.RotateDeviceKeys()
+        setDeviceSessionNotice('其他设备已全部退出，加密文件夹密钥已轮换')
+      } catch (reason) {
+        setDeviceSessionError(reason instanceof Error ? `其他设备已退出，但密钥轮换未完成：${reason.message}` : '其他设备已退出，但密钥轮换未完成')
+      }
       await loadDeviceSessions()
     } catch (reason) {
       setDeviceSessionError(reason instanceof Error ? reason.message : '退出其他设备失败')
     } finally {
       setRevokingOtherSessions(false)
+    }
+  }
+
+  const beginDevicePairing = async () => {
+    if (pairingBusy) return
+    setPairingBusy(true)
+    setDeviceSessionError('')
+    setDeviceSessionNotice('')
+    try {
+      const code = await FolderService.BeginDevicePairing()
+      setPairingCode(code ?? '')
+      setDeviceSessionNotice('已生成一次性配对码，请在已授权设备上输入。配对码十分钟后失效。')
+    } catch (reason) {
+      setDeviceSessionError(reason instanceof Error ? reason.message : '生成配对码失败')
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  const approveDevicePairing = async () => {
+    if (pairingBusy || !pairingCode.trim()) return
+    setPairingBusy(true)
+    setDeviceSessionError('')
+    setDeviceSessionNotice('')
+    try {
+      await FolderService.ApproveDevicePairing(pairingCode.trim())
+      setDeviceSessionNotice('密钥已加密发送到目标设备，请在目标设备上完成导入。')
+    } catch (reason) {
+      setDeviceSessionError(reason instanceof Error ? reason.message : '发送设备密钥失败')
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  const completeDevicePairing = async () => {
+    if (pairingBusy || !pairingCode.trim()) return
+    setPairingBusy(true)
+    setDeviceSessionError('')
+    setDeviceSessionNotice('')
+    try {
+      await FolderService.CompleteDevicePairing(pairingCode.trim())
+      setPairingCode('')
+      setDeviceSessionNotice('设备密钥已导入，正在刷新加密文件夹。')
+      const refreshed = await FolderService.RefreshFolders()
+      setFolders(refreshed ?? [])
+    } catch (reason) {
+      setDeviceSessionError(reason instanceof Error ? reason.message : '导入设备密钥失败')
+    } finally {
+      setPairingBusy(false)
     }
   }
 
@@ -3317,6 +3379,31 @@ function App() {
 
                 {settingsSection === 'devices' && (
                   <>
+                    <section className="settings-section" aria-labelledby="device-pairing-title">
+                      <div className="settings-section-heading">
+                        <div>
+                          <h2 id="device-pairing-title"><KeyRound size={16} />端到端加密设备配对</h2>
+                          <p>设备密钥只在本机生成。服务器只中转加密后的文件夹密钥。</p>
+                        </div>
+                      </div>
+                      <div className="settings-group pairing-panel">
+                        <div className="pairing-actions">
+                          <button className="secondary-button" type="button" onClick={() => void beginDevicePairing()} disabled={pairingBusy}>
+                            <KeyRound size={14} />在本机生成配对码
+                          </button>
+                          <button className="secondary-button" type="button" onClick={() => void approveDevicePairing()} disabled={pairingBusy || !pairingCode.trim()}>
+                            发送文件夹密钥
+                          </button>
+                          <button className="secondary-button" type="button" onClick={() => void completeDevicePairing()} disabled={pairingBusy || !pairingCode.trim()}>
+                            导入文件夹密钥
+                          </button>
+                        </div>
+                        <label className="rename-field pairing-code-field">
+                          <span>一次性配对码</span>
+                          <input value={pairingCode} onChange={(event) => setPairingCode(event.target.value)} placeholder="在设备之间复制配对码" disabled={pairingBusy} />
+                        </label>
+                      </div>
+                    </section>
                     <div className="session-toolbar">
                       <span className="session-count">
                         <Laptop size={14} />

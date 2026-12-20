@@ -191,14 +191,16 @@ func (x *DesktopSession) GetCurrent() bool {
 }
 
 type DesktopAuthServiceLoginRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
-	Password      string                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
-	DeviceName    string                 `protobuf:"bytes,3,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
-	Platform      string                 `protobuf:"bytes,4,opt,name=platform,proto3" json:"platform,omitempty"`
-	AppVersion    string                 `protobuf:"bytes,5,opt,name=app_version,json=appVersion,proto3" json:"app_version,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	Username                  string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
+	Password                  string                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	DeviceName                string                 `protobuf:"bytes,3,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
+	Platform                  string                 `protobuf:"bytes,4,opt,name=platform,proto3" json:"platform,omitempty"`
+	AppVersion                string                 `protobuf:"bytes,5,opt,name=app_version,json=appVersion,proto3" json:"app_version,omitempty"`
+	DeviceEncryptionPublicKey []byte                 `protobuf:"bytes,6,opt,name=device_encryption_public_key,json=deviceEncryptionPublicKey,proto3" json:"device_encryption_public_key,omitempty"`
+	DeviceSigningPublicKey    []byte                 `protobuf:"bytes,7,opt,name=device_signing_public_key,json=deviceSigningPublicKey,proto3" json:"device_signing_public_key,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *DesktopAuthServiceLoginRequest) Reset() {
@@ -264,6 +266,20 @@ func (x *DesktopAuthServiceLoginRequest) GetAppVersion() string {
 		return x.AppVersion
 	}
 	return ""
+}
+
+func (x *DesktopAuthServiceLoginRequest) GetDeviceEncryptionPublicKey() []byte {
+	if x != nil {
+		return x.DeviceEncryptionPublicKey
+	}
+	return nil
+}
+
+func (x *DesktopAuthServiceLoginRequest) GetDeviceSigningPublicKey() []byte {
+	if x != nil {
+		return x.DeviceSigningPublicKey
+	}
+	return nil
 }
 
 type DesktopAuthServiceLoginResponse struct {
@@ -1006,6 +1022,454 @@ func (*DesktopAuthServiceLogoutResponse) Descriptor() ([]byte, []int) {
 	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{17}
 }
 
+type BeginDevicePairingRequest struct {
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	DeviceEncryptionPublicKey []byte                 `protobuf:"bytes,1,opt,name=device_encryption_public_key,json=deviceEncryptionPublicKey,proto3" json:"device_encryption_public_key,omitempty"`
+	DeviceSigningPublicKey    []byte                 `protobuf:"bytes,2,opt,name=device_signing_public_key,json=deviceSigningPublicKey,proto3" json:"device_signing_public_key,omitempty"`
+	DeviceName                string                 `protobuf:"bytes,3,opt,name=device_name,json=deviceName,proto3" json:"device_name,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *BeginDevicePairingRequest) Reset() {
+	*x = BeginDevicePairingRequest{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginDevicePairingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginDevicePairingRequest) ProtoMessage() {}
+
+func (x *BeginDevicePairingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginDevicePairingRequest.ProtoReflect.Descriptor instead.
+func (*BeginDevicePairingRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *BeginDevicePairingRequest) GetDeviceEncryptionPublicKey() []byte {
+	if x != nil {
+		return x.DeviceEncryptionPublicKey
+	}
+	return nil
+}
+
+func (x *BeginDevicePairingRequest) GetDeviceSigningPublicKey() []byte {
+	if x != nil {
+		return x.DeviceSigningPublicKey
+	}
+	return nil
+}
+
+func (x *BeginDevicePairingRequest) GetDeviceName() string {
+	if x != nil {
+		return x.DeviceName
+	}
+	return ""
+}
+
+type BeginDevicePairingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PairingId     string                 `protobuf:"bytes,1,opt,name=pairing_id,json=pairingId,proto3" json:"pairing_id,omitempty"`
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BeginDevicePairingResponse) Reset() {
+	*x = BeginDevicePairingResponse{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BeginDevicePairingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BeginDevicePairingResponse) ProtoMessage() {}
+
+func (x *BeginDevicePairingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BeginDevicePairingResponse.ProtoReflect.Descriptor instead.
+func (*BeginDevicePairingResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *BeginDevicePairingResponse) GetPairingId() string {
+	if x != nil {
+		return x.PairingId
+	}
+	return ""
+}
+
+func (x *BeginDevicePairingResponse) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type GetDevicePairingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PairingId     string                 `protobuf:"bytes,1,opt,name=pairing_id,json=pairingId,proto3" json:"pairing_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetDevicePairingRequest) Reset() {
+	*x = GetDevicePairingRequest{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDevicePairingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDevicePairingRequest) ProtoMessage() {}
+
+func (x *GetDevicePairingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDevicePairingRequest.ProtoReflect.Descriptor instead.
+func (*GetDevicePairingRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *GetDevicePairingRequest) GetPairingId() string {
+	if x != nil {
+		return x.PairingId
+	}
+	return ""
+}
+
+type GetDevicePairingResponse struct {
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	TargetEncryptionPublicKey []byte                 `protobuf:"bytes,1,opt,name=target_encryption_public_key,json=targetEncryptionPublicKey,proto3" json:"target_encryption_public_key,omitempty"`
+	TargetDeviceName          string                 `protobuf:"bytes,2,opt,name=target_device_name,json=targetDeviceName,proto3" json:"target_device_name,omitempty"`
+	ExpiresAt                 *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *GetDevicePairingResponse) Reset() {
+	*x = GetDevicePairingResponse{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetDevicePairingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetDevicePairingResponse) ProtoMessage() {}
+
+func (x *GetDevicePairingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetDevicePairingResponse.ProtoReflect.Descriptor instead.
+func (*GetDevicePairingResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *GetDevicePairingResponse) GetTargetEncryptionPublicKey() []byte {
+	if x != nil {
+		return x.TargetEncryptionPublicKey
+	}
+	return nil
+}
+
+func (x *GetDevicePairingResponse) GetTargetDeviceName() string {
+	if x != nil {
+		return x.TargetDeviceName
+	}
+	return ""
+}
+
+func (x *GetDevicePairingResponse) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+type ApproveDevicePairingRequest struct {
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	PairingId                 string                 `protobuf:"bytes,1,opt,name=pairing_id,json=pairingId,proto3" json:"pairing_id,omitempty"`
+	EncryptedBundle           []byte                 `protobuf:"bytes,2,opt,name=encrypted_bundle,json=encryptedBundle,proto3" json:"encrypted_bundle,omitempty"`
+	SourceSignature           []byte                 `protobuf:"bytes,3,opt,name=source_signature,json=sourceSignature,proto3" json:"source_signature,omitempty"`
+	SourceEncryptionPublicKey []byte                 `protobuf:"bytes,4,opt,name=source_encryption_public_key,json=sourceEncryptionPublicKey,proto3" json:"source_encryption_public_key,omitempty"`
+	SourceSigningPublicKey    []byte                 `protobuf:"bytes,5,opt,name=source_signing_public_key,json=sourceSigningPublicKey,proto3" json:"source_signing_public_key,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *ApproveDevicePairingRequest) Reset() {
+	*x = ApproveDevicePairingRequest{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApproveDevicePairingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApproveDevicePairingRequest) ProtoMessage() {}
+
+func (x *ApproveDevicePairingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApproveDevicePairingRequest.ProtoReflect.Descriptor instead.
+func (*ApproveDevicePairingRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *ApproveDevicePairingRequest) GetPairingId() string {
+	if x != nil {
+		return x.PairingId
+	}
+	return ""
+}
+
+func (x *ApproveDevicePairingRequest) GetEncryptedBundle() []byte {
+	if x != nil {
+		return x.EncryptedBundle
+	}
+	return nil
+}
+
+func (x *ApproveDevicePairingRequest) GetSourceSignature() []byte {
+	if x != nil {
+		return x.SourceSignature
+	}
+	return nil
+}
+
+func (x *ApproveDevicePairingRequest) GetSourceEncryptionPublicKey() []byte {
+	if x != nil {
+		return x.SourceEncryptionPublicKey
+	}
+	return nil
+}
+
+func (x *ApproveDevicePairingRequest) GetSourceSigningPublicKey() []byte {
+	if x != nil {
+		return x.SourceSigningPublicKey
+	}
+	return nil
+}
+
+type ApproveDevicePairingResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApproveDevicePairingResponse) Reset() {
+	*x = ApproveDevicePairingResponse{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApproveDevicePairingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApproveDevicePairingResponse) ProtoMessage() {}
+
+func (x *ApproveDevicePairingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApproveDevicePairingResponse.ProtoReflect.Descriptor instead.
+func (*ApproveDevicePairingResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{23}
+}
+
+type CompleteDevicePairingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PairingId     string                 `protobuf:"bytes,1,opt,name=pairing_id,json=pairingId,proto3" json:"pairing_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CompleteDevicePairingRequest) Reset() {
+	*x = CompleteDevicePairingRequest{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteDevicePairingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteDevicePairingRequest) ProtoMessage() {}
+
+func (x *CompleteDevicePairingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteDevicePairingRequest.ProtoReflect.Descriptor instead.
+func (*CompleteDevicePairingRequest) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *CompleteDevicePairingRequest) GetPairingId() string {
+	if x != nil {
+		return x.PairingId
+	}
+	return ""
+}
+
+type CompleteDevicePairingResponse struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	EncryptedBundle        []byte                 `protobuf:"bytes,1,opt,name=encrypted_bundle,json=encryptedBundle,proto3" json:"encrypted_bundle,omitempty"`
+	SourceSigningPublicKey []byte                 `protobuf:"bytes,2,opt,name=source_signing_public_key,json=sourceSigningPublicKey,proto3" json:"source_signing_public_key,omitempty"`
+	SourceSignature        []byte                 `protobuf:"bytes,3,opt,name=source_signature,json=sourceSignature,proto3" json:"source_signature,omitempty"`
+	SourceDeviceName       string                 `protobuf:"bytes,4,opt,name=source_device_name,json=sourceDeviceName,proto3" json:"source_device_name,omitempty"`
+	ExpiresAt              *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *CompleteDevicePairingResponse) Reset() {
+	*x = CompleteDevicePairingResponse{}
+	mi := &file_desktop_v1_auth_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CompleteDevicePairingResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CompleteDevicePairingResponse) ProtoMessage() {}
+
+func (x *CompleteDevicePairingResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_desktop_v1_auth_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CompleteDevicePairingResponse.ProtoReflect.Descriptor instead.
+func (*CompleteDevicePairingResponse) Descriptor() ([]byte, []int) {
+	return file_desktop_v1_auth_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *CompleteDevicePairingResponse) GetEncryptedBundle() []byte {
+	if x != nil {
+		return x.EncryptedBundle
+	}
+	return nil
+}
+
+func (x *CompleteDevicePairingResponse) GetSourceSigningPublicKey() []byte {
+	if x != nil {
+		return x.SourceSigningPublicKey
+	}
+	return nil
+}
+
+func (x *CompleteDevicePairingResponse) GetSourceSignature() []byte {
+	if x != nil {
+		return x.SourceSignature
+	}
+	return nil
+}
+
+func (x *CompleteDevicePairingResponse) GetSourceDeviceName() string {
+	if x != nil {
+		return x.SourceDeviceName
+	}
+	return ""
+}
+
+func (x *CompleteDevicePairingResponse) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
 var File_desktop_v1_auth_proto protoreflect.FileDescriptor
 
 const file_desktop_v1_auth_proto_rawDesc = "" +
@@ -1029,7 +1493,7 @@ const file_desktop_v1_auth_proto_rawDesc = "" +
 	"lastSeenAt\x129\n" +
 	"\n" +
 	"expires_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x18\n" +
-	"\acurrent\x18\b \x01(\bR\acurrent\"\xb6\x01\n" +
+	"\acurrent\x18\b \x01(\bR\acurrent\"\xb2\x02\n" +
 	"\x1eDesktopAuthServiceLoginRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x1a\n" +
 	"\bpassword\x18\x02 \x01(\tR\bpassword\x12\x1f\n" +
@@ -1037,7 +1501,9 @@ const file_desktop_v1_auth_proto_rawDesc = "" +
 	"deviceName\x12\x1a\n" +
 	"\bplatform\x18\x04 \x01(\tR\bplatform\x12\x1f\n" +
 	"\vapp_version\x18\x05 \x01(\tR\n" +
-	"appVersion\"\xc7\x02\n" +
+	"appVersion\x12?\n" +
+	"\x1cdevice_encryption_public_key\x18\x06 \x01(\fR\x19deviceEncryptionPublicKey\x129\n" +
+	"\x19device_signing_public_key\x18\a \x01(\fR\x16deviceSigningPublicKey\"\xc7\x02\n" +
 	"\x1fDesktopAuthServiceLoginResponse\x124\n" +
 	"\x04user\x18\x01 \x01(\v2 .syncnest.desktop.v1.DesktopUserR\x04user\x12!\n" +
 	"\faccess_token\x18\x02 \x01(\tR\vaccessToken\x12#\n" +
@@ -1078,7 +1544,43 @@ const file_desktop_v1_auth_proto_rawDesc = "" +
 	"\x18refresh_token_expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x15refreshTokenExpiresAt\"F\n" +
 	"\x1fDesktopAuthServiceLogoutRequest\x12#\n" +
 	"\rrefresh_token\x18\x01 \x01(\tR\frefreshToken\"\"\n" +
-	" DesktopAuthServiceLogoutResponse2\xdf\b\n" +
+	" DesktopAuthServiceLogoutResponse\"\xb8\x01\n" +
+	"\x19BeginDevicePairingRequest\x12?\n" +
+	"\x1cdevice_encryption_public_key\x18\x01 \x01(\fR\x19deviceEncryptionPublicKey\x129\n" +
+	"\x19device_signing_public_key\x18\x02 \x01(\fR\x16deviceSigningPublicKey\x12\x1f\n" +
+	"\vdevice_name\x18\x03 \x01(\tR\n" +
+	"deviceName\"v\n" +
+	"\x1aBeginDevicePairingResponse\x12\x1d\n" +
+	"\n" +
+	"pairing_id\x18\x01 \x01(\tR\tpairingId\x129\n" +
+	"\n" +
+	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"8\n" +
+	"\x17GetDevicePairingRequest\x12\x1d\n" +
+	"\n" +
+	"pairing_id\x18\x01 \x01(\tR\tpairingId\"\xc4\x01\n" +
+	"\x18GetDevicePairingResponse\x12?\n" +
+	"\x1ctarget_encryption_public_key\x18\x01 \x01(\fR\x19targetEncryptionPublicKey\x12,\n" +
+	"\x12target_device_name\x18\x02 \x01(\tR\x10targetDeviceName\x129\n" +
+	"\n" +
+	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\x8e\x02\n" +
+	"\x1bApproveDevicePairingRequest\x12\x1d\n" +
+	"\n" +
+	"pairing_id\x18\x01 \x01(\tR\tpairingId\x12)\n" +
+	"\x10encrypted_bundle\x18\x02 \x01(\fR\x0fencryptedBundle\x12)\n" +
+	"\x10source_signature\x18\x03 \x01(\fR\x0fsourceSignature\x12?\n" +
+	"\x1csource_encryption_public_key\x18\x04 \x01(\fR\x19sourceEncryptionPublicKey\x129\n" +
+	"\x19source_signing_public_key\x18\x05 \x01(\fR\x16sourceSigningPublicKey\"\x1e\n" +
+	"\x1cApproveDevicePairingResponse\"=\n" +
+	"\x1cCompleteDevicePairingRequest\x12\x1d\n" +
+	"\n" +
+	"pairing_id\x18\x01 \x01(\tR\tpairingId\"\x99\x02\n" +
+	"\x1dCompleteDevicePairingResponse\x12)\n" +
+	"\x10encrypted_bundle\x18\x01 \x01(\fR\x0fencryptedBundle\x129\n" +
+	"\x19source_signing_public_key\x18\x02 \x01(\fR\x16sourceSigningPublicKey\x12)\n" +
+	"\x10source_signature\x18\x03 \x01(\fR\x0fsourceSignature\x12,\n" +
+	"\x12source_device_name\x18\x04 \x01(\tR\x10sourceDeviceName\x129\n" +
+	"\n" +
+	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt2\xc4\f\n" +
 	"\x12DesktopAuthService\x12r\n" +
 	"\x05Login\x123.syncnest.desktop.v1.DesktopAuthServiceLoginRequest\x1a4.syncnest.desktop.v1.DesktopAuthServiceLoginResponse\x12\x87\x01\n" +
 	"\fRefreshToken\x12:.syncnest.desktop.v1.DesktopAuthServiceRefreshTokenRequest\x1a;.syncnest.desktop.v1.DesktopAuthServiceRefreshTokenResponse\x12\x8d\x01\n" +
@@ -1087,7 +1589,11 @@ const file_desktop_v1_auth_proto_rawDesc = "" +
 	"\fListSessions\x12:.syncnest.desktop.v1.DesktopAuthServiceListSessionsRequest\x1a;.syncnest.desktop.v1.DesktopAuthServiceListSessionsResponse\x12\x8a\x01\n" +
 	"\rRevokeSession\x12;.syncnest.desktop.v1.DesktopAuthServiceRevokeSessionRequest\x1a<.syncnest.desktop.v1.DesktopAuthServiceRevokeSessionResponse\x12\x9c\x01\n" +
 	"\x13RevokeOtherSessions\x12A.syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsRequest\x1aB.syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse\x12u\n" +
-	"\x06Logout\x124.syncnest.desktop.v1.DesktopAuthServiceLogoutRequest\x1a5.syncnest.desktop.v1.DesktopAuthServiceLogoutResponseB\xe3\x01\n" +
+	"\x06Logout\x124.syncnest.desktop.v1.DesktopAuthServiceLogoutRequest\x1a5.syncnest.desktop.v1.DesktopAuthServiceLogoutResponse\x12u\n" +
+	"\x12BeginDevicePairing\x12..syncnest.desktop.v1.BeginDevicePairingRequest\x1a/.syncnest.desktop.v1.BeginDevicePairingResponse\x12o\n" +
+	"\x10GetDevicePairing\x12,.syncnest.desktop.v1.GetDevicePairingRequest\x1a-.syncnest.desktop.v1.GetDevicePairingResponse\x12{\n" +
+	"\x14ApproveDevicePairing\x120.syncnest.desktop.v1.ApproveDevicePairingRequest\x1a1.syncnest.desktop.v1.ApproveDevicePairingResponse\x12~\n" +
+	"\x15CompleteDevicePairing\x121.syncnest.desktop.v1.CompleteDevicePairingRequest\x1a2.syncnest.desktop.v1.CompleteDevicePairingResponseB\xe3\x01\n" +
 	"\x17com.syncnest.desktop.v1B\tAuthProtoP\x01ZOgithub.com/syncnest-io/syncnest-desktop/pkg/proto/syncnest/desktop/v1;desktopv1\xa2\x02\x03SDX\xaa\x02\x13Syncnest.Desktop.V1\xca\x02\x13Syncnest\\Desktop\\V1\xe2\x02\x1fSyncnest\\Desktop\\V1\\GPBMetadata\xea\x02\x15Syncnest::Desktop::V1b\x06proto3"
 
 var (
@@ -1102,7 +1608,7 @@ func file_desktop_v1_auth_proto_rawDescGZIP() []byte {
 	return file_desktop_v1_auth_proto_rawDescData
 }
 
-var file_desktop_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_desktop_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_desktop_v1_auth_proto_goTypes = []any{
 	(*DesktopUser)(nil),                                   // 0: syncnest.desktop.v1.DesktopUser
 	(*DesktopSession)(nil),                                // 1: syncnest.desktop.v1.DesktopSession
@@ -1122,45 +1628,64 @@ var file_desktop_v1_auth_proto_goTypes = []any{
 	(*DesktopAuthServiceRevokeOtherSessionsResponse)(nil), // 15: syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse
 	(*DesktopAuthServiceLogoutRequest)(nil),               // 16: syncnest.desktop.v1.DesktopAuthServiceLogoutRequest
 	(*DesktopAuthServiceLogoutResponse)(nil),              // 17: syncnest.desktop.v1.DesktopAuthServiceLogoutResponse
-	(*timestamppb.Timestamp)(nil),                         // 18: google.protobuf.Timestamp
+	(*BeginDevicePairingRequest)(nil),                     // 18: syncnest.desktop.v1.BeginDevicePairingRequest
+	(*BeginDevicePairingResponse)(nil),                    // 19: syncnest.desktop.v1.BeginDevicePairingResponse
+	(*GetDevicePairingRequest)(nil),                       // 20: syncnest.desktop.v1.GetDevicePairingRequest
+	(*GetDevicePairingResponse)(nil),                      // 21: syncnest.desktop.v1.GetDevicePairingResponse
+	(*ApproveDevicePairingRequest)(nil),                   // 22: syncnest.desktop.v1.ApproveDevicePairingRequest
+	(*ApproveDevicePairingResponse)(nil),                  // 23: syncnest.desktop.v1.ApproveDevicePairingResponse
+	(*CompleteDevicePairingRequest)(nil),                  // 24: syncnest.desktop.v1.CompleteDevicePairingRequest
+	(*CompleteDevicePairingResponse)(nil),                 // 25: syncnest.desktop.v1.CompleteDevicePairingResponse
+	(*timestamppb.Timestamp)(nil),                         // 26: google.protobuf.Timestamp
 }
 var file_desktop_v1_auth_proto_depIdxs = []int32{
-	18, // 0: syncnest.desktop.v1.DesktopSession.created_at:type_name -> google.protobuf.Timestamp
-	18, // 1: syncnest.desktop.v1.DesktopSession.last_seen_at:type_name -> google.protobuf.Timestamp
-	18, // 2: syncnest.desktop.v1.DesktopSession.expires_at:type_name -> google.protobuf.Timestamp
+	26, // 0: syncnest.desktop.v1.DesktopSession.created_at:type_name -> google.protobuf.Timestamp
+	26, // 1: syncnest.desktop.v1.DesktopSession.last_seen_at:type_name -> google.protobuf.Timestamp
+	26, // 2: syncnest.desktop.v1.DesktopSession.expires_at:type_name -> google.protobuf.Timestamp
 	0,  // 3: syncnest.desktop.v1.DesktopAuthServiceLoginResponse.user:type_name -> syncnest.desktop.v1.DesktopUser
-	18, // 4: syncnest.desktop.v1.DesktopAuthServiceLoginResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
-	18, // 5: syncnest.desktop.v1.DesktopAuthServiceLoginResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
-	18, // 6: syncnest.desktop.v1.DesktopAuthServiceRefreshTokenResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
-	18, // 7: syncnest.desktop.v1.DesktopAuthServiceRefreshTokenResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 4: syncnest.desktop.v1.DesktopAuthServiceLoginResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 5: syncnest.desktop.v1.DesktopAuthServiceLoginResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 6: syncnest.desktop.v1.DesktopAuthServiceRefreshTokenResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 7: syncnest.desktop.v1.DesktopAuthServiceRefreshTokenResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
 	0,  // 8: syncnest.desktop.v1.DesktopAuthServiceGetCurrentUserResponse.user:type_name -> syncnest.desktop.v1.DesktopUser
 	0,  // 9: syncnest.desktop.v1.DesktopAuthServiceChangePasswordResponse.user:type_name -> syncnest.desktop.v1.DesktopUser
-	18, // 10: syncnest.desktop.v1.DesktopAuthServiceChangePasswordResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
-	18, // 11: syncnest.desktop.v1.DesktopAuthServiceChangePasswordResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 10: syncnest.desktop.v1.DesktopAuthServiceChangePasswordResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 11: syncnest.desktop.v1.DesktopAuthServiceChangePasswordResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
 	1,  // 12: syncnest.desktop.v1.DesktopAuthServiceListSessionsResponse.sessions:type_name -> syncnest.desktop.v1.DesktopSession
-	18, // 13: syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
-	18, // 14: syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
-	2,  // 15: syncnest.desktop.v1.DesktopAuthService.Login:input_type -> syncnest.desktop.v1.DesktopAuthServiceLoginRequest
-	4,  // 16: syncnest.desktop.v1.DesktopAuthService.RefreshToken:input_type -> syncnest.desktop.v1.DesktopAuthServiceRefreshTokenRequest
-	6,  // 17: syncnest.desktop.v1.DesktopAuthService.GetCurrentUser:input_type -> syncnest.desktop.v1.DesktopAuthServiceGetCurrentUserRequest
-	8,  // 18: syncnest.desktop.v1.DesktopAuthService.ChangePassword:input_type -> syncnest.desktop.v1.DesktopAuthServiceChangePasswordRequest
-	10, // 19: syncnest.desktop.v1.DesktopAuthService.ListSessions:input_type -> syncnest.desktop.v1.DesktopAuthServiceListSessionsRequest
-	12, // 20: syncnest.desktop.v1.DesktopAuthService.RevokeSession:input_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeSessionRequest
-	14, // 21: syncnest.desktop.v1.DesktopAuthService.RevokeOtherSessions:input_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsRequest
-	16, // 22: syncnest.desktop.v1.DesktopAuthService.Logout:input_type -> syncnest.desktop.v1.DesktopAuthServiceLogoutRequest
-	3,  // 23: syncnest.desktop.v1.DesktopAuthService.Login:output_type -> syncnest.desktop.v1.DesktopAuthServiceLoginResponse
-	5,  // 24: syncnest.desktop.v1.DesktopAuthService.RefreshToken:output_type -> syncnest.desktop.v1.DesktopAuthServiceRefreshTokenResponse
-	7,  // 25: syncnest.desktop.v1.DesktopAuthService.GetCurrentUser:output_type -> syncnest.desktop.v1.DesktopAuthServiceGetCurrentUserResponse
-	9,  // 26: syncnest.desktop.v1.DesktopAuthService.ChangePassword:output_type -> syncnest.desktop.v1.DesktopAuthServiceChangePasswordResponse
-	11, // 27: syncnest.desktop.v1.DesktopAuthService.ListSessions:output_type -> syncnest.desktop.v1.DesktopAuthServiceListSessionsResponse
-	13, // 28: syncnest.desktop.v1.DesktopAuthService.RevokeSession:output_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeSessionResponse
-	15, // 29: syncnest.desktop.v1.DesktopAuthService.RevokeOtherSessions:output_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse
-	17, // 30: syncnest.desktop.v1.DesktopAuthService.Logout:output_type -> syncnest.desktop.v1.DesktopAuthServiceLogoutResponse
-	23, // [23:31] is the sub-list for method output_type
-	15, // [15:23] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	26, // 13: syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse.access_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 14: syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse.refresh_token_expires_at:type_name -> google.protobuf.Timestamp
+	26, // 15: syncnest.desktop.v1.BeginDevicePairingResponse.expires_at:type_name -> google.protobuf.Timestamp
+	26, // 16: syncnest.desktop.v1.GetDevicePairingResponse.expires_at:type_name -> google.protobuf.Timestamp
+	26, // 17: syncnest.desktop.v1.CompleteDevicePairingResponse.expires_at:type_name -> google.protobuf.Timestamp
+	2,  // 18: syncnest.desktop.v1.DesktopAuthService.Login:input_type -> syncnest.desktop.v1.DesktopAuthServiceLoginRequest
+	4,  // 19: syncnest.desktop.v1.DesktopAuthService.RefreshToken:input_type -> syncnest.desktop.v1.DesktopAuthServiceRefreshTokenRequest
+	6,  // 20: syncnest.desktop.v1.DesktopAuthService.GetCurrentUser:input_type -> syncnest.desktop.v1.DesktopAuthServiceGetCurrentUserRequest
+	8,  // 21: syncnest.desktop.v1.DesktopAuthService.ChangePassword:input_type -> syncnest.desktop.v1.DesktopAuthServiceChangePasswordRequest
+	10, // 22: syncnest.desktop.v1.DesktopAuthService.ListSessions:input_type -> syncnest.desktop.v1.DesktopAuthServiceListSessionsRequest
+	12, // 23: syncnest.desktop.v1.DesktopAuthService.RevokeSession:input_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeSessionRequest
+	14, // 24: syncnest.desktop.v1.DesktopAuthService.RevokeOtherSessions:input_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsRequest
+	16, // 25: syncnest.desktop.v1.DesktopAuthService.Logout:input_type -> syncnest.desktop.v1.DesktopAuthServiceLogoutRequest
+	18, // 26: syncnest.desktop.v1.DesktopAuthService.BeginDevicePairing:input_type -> syncnest.desktop.v1.BeginDevicePairingRequest
+	20, // 27: syncnest.desktop.v1.DesktopAuthService.GetDevicePairing:input_type -> syncnest.desktop.v1.GetDevicePairingRequest
+	22, // 28: syncnest.desktop.v1.DesktopAuthService.ApproveDevicePairing:input_type -> syncnest.desktop.v1.ApproveDevicePairingRequest
+	24, // 29: syncnest.desktop.v1.DesktopAuthService.CompleteDevicePairing:input_type -> syncnest.desktop.v1.CompleteDevicePairingRequest
+	3,  // 30: syncnest.desktop.v1.DesktopAuthService.Login:output_type -> syncnest.desktop.v1.DesktopAuthServiceLoginResponse
+	5,  // 31: syncnest.desktop.v1.DesktopAuthService.RefreshToken:output_type -> syncnest.desktop.v1.DesktopAuthServiceRefreshTokenResponse
+	7,  // 32: syncnest.desktop.v1.DesktopAuthService.GetCurrentUser:output_type -> syncnest.desktop.v1.DesktopAuthServiceGetCurrentUserResponse
+	9,  // 33: syncnest.desktop.v1.DesktopAuthService.ChangePassword:output_type -> syncnest.desktop.v1.DesktopAuthServiceChangePasswordResponse
+	11, // 34: syncnest.desktop.v1.DesktopAuthService.ListSessions:output_type -> syncnest.desktop.v1.DesktopAuthServiceListSessionsResponse
+	13, // 35: syncnest.desktop.v1.DesktopAuthService.RevokeSession:output_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeSessionResponse
+	15, // 36: syncnest.desktop.v1.DesktopAuthService.RevokeOtherSessions:output_type -> syncnest.desktop.v1.DesktopAuthServiceRevokeOtherSessionsResponse
+	17, // 37: syncnest.desktop.v1.DesktopAuthService.Logout:output_type -> syncnest.desktop.v1.DesktopAuthServiceLogoutResponse
+	19, // 38: syncnest.desktop.v1.DesktopAuthService.BeginDevicePairing:output_type -> syncnest.desktop.v1.BeginDevicePairingResponse
+	21, // 39: syncnest.desktop.v1.DesktopAuthService.GetDevicePairing:output_type -> syncnest.desktop.v1.GetDevicePairingResponse
+	23, // 40: syncnest.desktop.v1.DesktopAuthService.ApproveDevicePairing:output_type -> syncnest.desktop.v1.ApproveDevicePairingResponse
+	25, // 41: syncnest.desktop.v1.DesktopAuthService.CompleteDevicePairing:output_type -> syncnest.desktop.v1.CompleteDevicePairingResponse
+	30, // [30:42] is the sub-list for method output_type
+	18, // [18:30] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_desktop_v1_auth_proto_init() }
@@ -1174,7 +1699,7 @@ func file_desktop_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_desktop_v1_auth_proto_rawDesc), len(file_desktop_v1_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   18,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
