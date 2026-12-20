@@ -59,7 +59,7 @@ export function EncryptionDialog({ unlock, onCancel, onConfirm }: Props) {
               <input autoFocus readOnly value={backup} onFocus={(event) => event.currentTarget.select()} />
             </label>
             <label className="encryption-option">
-              <input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} /> 我已安全备份恢复密钥
+              <span><input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} /> 我已安全备份恢复密钥</span>
             </label>
           </>
         ) : (
