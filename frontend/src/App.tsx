@@ -3404,6 +3404,13 @@ function App() {
                         </label>
                       </div>
                     </section>
+                    {deviceSessionError && (
+                      <p className="settings-error" role="alert"><CircleAlert size={14} />{deviceSessionError}</p>
+                    )}
+                    {deviceSessionNotice && (
+                      <p className="settings-success" role="status"><CheckCircle2 size={14} />{deviceSessionNotice}</p>
+                    )}
+
                     <div className="session-toolbar">
                       <span className="session-count">
                         <Laptop size={14} />
@@ -3495,13 +3502,6 @@ function App() {
                         ))
                       )}
                     </div>
-
-                    {deviceSessionError && (
-                      <p className="settings-error" role="alert"><CircleAlert size={14} />{deviceSessionError}</p>
-                    )}
-                    {deviceSessionNotice && (
-                      <p className="settings-success" role="status"><CheckCircle2 size={14} />{deviceSessionNotice}</p>
-                    )}
                   </>
                 )}
 
